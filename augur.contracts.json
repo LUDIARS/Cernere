@@ -371,6 +371,15 @@
       "module": "server/src/auth/contracts/access-review-origin.contract.ts",
       "mode": "observe",
       "sample": 1
+    },
+    {
+      "id": "C-42",
+      "criterion": "C-42 verifyViteLock(lock): frontend の親レンジを維持し、公開済みの Vite 8.2.6 と、その要求を満たす Rolldown および必須の推移依存をロックする",
+      "symbol": "verifyViteLock",
+      "file": "server/scripts/verify-vite-lock.mjs",
+      "module": "server/scripts/vite-lock.contract.mjs",
+      "mode": "observe",
+      "sample": 1
     }
   ]
 }

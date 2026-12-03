@@ -15,7 +15,7 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["tests/**/*.test.ts"],
+    include: ["tests/**/*.test.ts", "scripts/verify-vite-lock.test.mjs"],
     environment: "node",
     setupFiles: ["tests/setup.ts"],
     // 認証ユニットテスト用の決定的な値。本番では絶対に使わない。
