@@ -27,6 +27,8 @@ export interface OidcClientPublic {
   redirectUris: string[];
   scopes: string[];
   isActive: boolean;
+  tokenEndpointAuthMethod: string;
+  mcpOnly: boolean;
   /** 同意の移行モード (管理者所有、既定 off) */
   consentMode: ConsentMode;
   /** 同意の宣言 (管理者所有)。未宣言は null */
@@ -47,6 +49,8 @@ function toPublic(row: typeof schema.oidcClients.$inferSelect): OidcClientPublic
     redirectUris: (row.redirectUris as string[]) ?? [],
     scopes: (row.scopes as string[]) ?? [],
     isActive: row.isActive,
+    tokenEndpointAuthMethod: row.tokenEndpointAuthMethod,
+    mcpOnly: row.mcpOnly,
     consentMode: readConsentMode(row.consentMode),
     consent: row.consent ?? null,
     lastUsedAt: row.lastUsedAt ? row.lastUsedAt.toISOString() : null,
@@ -86,31 +90,49 @@ function normalizeScopes(input: unknown): string[] {
   return scopes;
 }
 
+function validateMcpRedirectUris(uris: readonly string[]): void {
+  for (const uri of uris) {
+    const url = new URL(uri);
+    if (uri.includes("#") || url.username || url.password || (url.protocol !== "https:"
+      && !(url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname)))) {
+      throw AppError.badRequest("Invalid MCP redirect_uri");
+    }
+  }
+}
+
 export interface RegisterResult {
   client: OidcClientPublic;
   /** 平文 client_secret。 ここでしか取得できない。 */
-  clientSecret: string;
+  clientSecret: string | null;
 }
 
 /** 新規 RP を登録する。 戻り値の clientSecret は再取得不可。 */
 export async function registerClient(
   p: Record<string, unknown> | undefined,
   createdBy: string | null,
+  dcr?: { mcpOnly: true; tokenEndpointAuthMethod: "none" | "client_secret_basic" | "client_secret_post" },
 ): Promise<RegisterResult> {
   const name = typeof p?.name === "string" ? p.name.trim() : "";
   if (!name) throw AppError.badRequest("name is required");
 
   const redirectUris = normalizeRedirectUris(p?.redirectUris ?? p?.redirect_uris);
   const scopes = normalizeScopes(p?.scopes);
+  const tokenEndpointAuthMethod = dcr?.tokenEndpointAuthMethod ?? p?.token_endpoint_auth_method ?? "client_secret_basic";
+  if (tokenEndpointAuthMethod !== "none" && tokenEndpointAuthMethod !== "client_secret_basic"
+    && tokenEndpointAuthMethod !== "client_secret_post") throw AppError.badRequest("Invalid token_endpoint_auth_method");
+  const mcpOnly = !!dcr || p?.mcp_only === true || tokenEndpointAuthMethod === "none";
+  if (mcpOnly) validateMcpRedirectUris(redirectUris);
 
   // client_id は推測困難な公開識別子。 client_secret は高エントロピー乱数。
   const clientId = `oidc_${randomBytes(12).toString("hex")}`;
-  const clientSecret = randomBytes(32).toString("base64url");
-  const clientSecretHash = await bcrypt.hash(clientSecret, 12);
+  const clientSecret = tokenEndpointAuthMethod === "none" ? null : randomBytes(32).toString("base64url");
+  const clientSecretHash = clientSecret ? await bcrypt.hash(clientSecret, 12) : "";
 
   const rows = await db.insert(schema.oidcClients).values({
     clientId,
     clientSecretHash,
+    tokenEndpointAuthMethod,
+    mcpOnly,
     name,
     redirectUris,
     scopes,
@@ -130,7 +152,8 @@ export async function getClientByClientId(clientId: string): Promise<OidcClientR
   const rows = await db.select().from(schema.oidcClients)
     .where(eq(schema.oidcClients.clientId, clientId)).limit(1);
   if (rows.length === 0) return null;
-  return { ...toPublic(rows[0]), clientSecretHash: rows[0].clientSecretHash };
+  const row = rows[0];
+  return { ...toPublic(row), clientSecretHash: row.clientSecretHash };
 }
 
 /** client_secret を検証する (bcrypt)。 */
@@ -146,6 +169,7 @@ export function isRedirectUriAllowed(record: OidcClientRecord, redirectUri: stri
 export async function rotateSecret(clientId: string): Promise<{ client: OidcClientPublic; clientSecret: string }> {
   const existing = await getClientByClientId(clientId);
   if (!existing) throw AppError.notFound("OIDC client not found");
+  if (existing.tokenEndpointAuthMethod === "none") throw AppError.badRequest("Public clients have no secret");
   const clientSecret = randomBytes(32).toString("base64url");
   const clientSecretHash = await bcrypt.hash(clientSecret, 12);
   const rows = await db.update(schema.oidcClients)
@@ -156,6 +180,9 @@ export async function rotateSecret(clientId: string): Promise<{ client: OidcClie
 
 export async function updateRedirectUris(clientId: string, input: unknown): Promise<OidcClientPublic> {
   const redirectUris = normalizeRedirectUris(input);
+  const client = await getClientByClientId(clientId);
+  if (!client) throw AppError.notFound("OIDC client not found");
+  if (client.mcpOnly) validateMcpRedirectUris(redirectUris);
   const rows = await db.update(schema.oidcClients)
     .set({ redirectUris, updatedAt: new Date() })
     .where(eq(schema.oidcClients.clientId, clientId)).returning();

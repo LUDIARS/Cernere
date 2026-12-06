@@ -12,6 +12,7 @@ import { randomBytes } from "node:crypto";
 import type { UserSessionState } from "../auth/user-session-state.js";
 import type { EnterpriseGrant, OidcAuthenticationPolicy } from "../enterprise/oidc-policy.js";
 import { redis } from "../redis.js";
+import type { McpAuthorization } from "../mcp-oauth/connectors.js";
 import { ACCESS_TOKEN_TTL_SEC, AUTH_CODE_TTL_SEC, AUTH_REQUEST_TTL_SEC } from "./scopes.js";
 
 export interface AuthRequestRecord extends OidcAuthenticationPolicy {
@@ -22,6 +23,7 @@ export interface AuthRequestRecord extends OidcAuthenticationPolicy {
   nonce?: string;
   codeChallenge?: string;
   codeChallengeMethod?: string;
+  mcp?: McpAuthorization & { deviceId?: string };
 }
 
 export interface AuthCodeRecord {
@@ -32,6 +34,7 @@ export interface AuthCodeRecord {
   nonce?: string;
   codeChallenge?: string;
   userId: string;
+  mcp?: McpAuthorization & { subject: string; deviceId?: string };
   /** 企業接続経由の付与。 authorization.authentication が認証事実の唯一の正本。 */
   enterprise?: EnterpriseGrant;
 }

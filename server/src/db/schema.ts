@@ -10,6 +10,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 export * from './workload-schema.js';
+export * from './mcp-schema.js';
 
 // drizzle 標準には bytea 型がないので簡易 custom type で代用 (= raw Buffer / Uint8Array)
 const bytea = customType<{ data: Buffer; default: false }>({
@@ -737,6 +738,8 @@ export const oidcClients = pgTable("oidc_clients", {
   id: uuid("id").primaryKey().defaultRandom(),
   clientId: text("client_id").notNull().unique(),
   clientSecretHash: text("client_secret_hash").notNull(),
+  tokenEndpointAuthMethod: text("token_endpoint_auth_method").notNull().default("client_secret_basic"),
+  mcpOnly: boolean("mcp_only").notNull().default(false),
   name: text("name").notNull(),
   // 許可する redirect_uri の完全一致リスト (例: Cloudflare の callback URL)
   redirectUris: jsonb("redirect_uris").notNull().default([]),

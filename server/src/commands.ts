@@ -90,7 +90,7 @@ export async function dispatch(
         method,
         // 機密値 (token/secret/password 等) はキー名ベースでマスクしてから記録する。
         // Rejected workload input may hide a private key in a nominally public field.
-        params: module === "workload_authority" ? { redacted: true } : redactSensitive(params),
+        params: module === "workload_authority" || module === "mcp_device" ? { redacted: true } : redactSensitive(params),
         status,
         error: error ?? null,
       });
@@ -158,6 +158,19 @@ async function execute(
     case "profile": return profileCmd(userId, action, payload);
     case "managed_project": return managedProjectCmd(userId, action, payload);
     case "oidc_client": return oidcClientCmd(userId, action, payload);
+    case "mcp_connector": {
+      await requireSystemAdmin(userId);
+      const { mcpConnectorCommand } = await import("./mcp-oauth/connector-command.js");
+      return mcpConnectorCommand(action, payload);
+    }
+    case "mcp_grant": {
+      const { mcpGrantCommand } = await import("./mcp-oauth/grant-command.js");
+      return mcpGrantCommand(userId, action, payload, requireSystemAdmin);
+    }
+    case "mcp_device": {
+      const { mcpDeviceCommand } = await import("./mcp-oauth/device-command.js");
+      return mcpDeviceCommand(userId, action, payload);
+    }
     case "edge_idp": return edgeIdpCmd(userId, action, payload);
     case "oidc_keys": return oidcKeysCmd(userId, action, payload);
     case "consent": {

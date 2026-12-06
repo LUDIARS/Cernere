@@ -5,6 +5,7 @@
  */
 
 import { config } from "../config.js";
+import { MCP_CHALLENGE_PATH } from "../mcp-oauth/policy.js";
 export { verifyPkceS256 } from "../lib/crypto/pkce.js";
 
 export const SUPPORTED_SCOPES = ["openid", "email", "profile"] as const;
@@ -82,11 +83,17 @@ export function discoveryDocument(): Record<string, unknown> {
     userinfo_endpoint: `${issuer}/oidc/userinfo`,
     jwks_uri: `${issuer}/.well-known/jwks.json`,
     response_types_supported: [...SUPPORTED_RESPONSE_TYPES],
-    grant_types_supported: ["authorization_code"],
+    registration_endpoint: `${issuer}/oidc/register`,
+    introspection_endpoint: `${issuer}/oidc/introspect`,
+    introspection_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
+    revocation_endpoint: `${issuer}/oidc/revoke`,
+    revocation_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post", "none"],
+    mcp_refresh_challenge_endpoint: `${issuer}${MCP_CHALLENGE_PATH}`,
+    grant_types_supported: ["authorization_code", "refresh_token"],
     subject_types_supported: ["public"],
     id_token_signing_alg_values_supported: ["RS256"],
     scopes_supported: [...SUPPORTED_SCOPES],
-    token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
+    token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post", "none"],
     code_challenge_methods_supported: ["S256"],
     claims_supported: [
       "sub", "iss", "aud", "exp", "iat", "nonce",

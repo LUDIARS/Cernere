@@ -47,6 +47,12 @@ export const protectedActionSchema = z.enum([
   "consent.decide",
   "consent.revoke",
   "oidc_client.update_consent",
+  "mcp_connector.create",
+  "mcp_connector.update_permissions",
+  "mcp_connector.set_active",
+  "mcp_grant.revoke",
+  "mcp_device.register",
+  "mcp_device.revoke",
   // アカウント連携 (spec/plan/2026-10-15-account-federation-design.md §4)。HTTP (/api/federation/*) だけで使う。
   "federation.approve",
   "federation.join",
@@ -102,6 +108,12 @@ const protectedWsActions = new Set<ProtectedAction>([
   "consent.decide",
   "consent.revoke",
   "oidc_client.update_consent",
+  "mcp_connector.create",
+  "mcp_connector.update_permissions",
+  "mcp_connector.set_active",
+  "mcp_grant.revoke",
+  "mcp_device.register",
+  "mcp_device.revoke",
   "discord_bot.update",
 ]);
 
@@ -155,6 +167,17 @@ export function resolveWsActionTarget(
     case "oidc_client.disable":
     case "oidc_client.update_consent":
       return target(parsedAction.data, requiredString(p, "clientId"));
+    case "mcp_connector.create":
+      return target(parsedAction.data, requiredString(p, "project_key"));
+    case "mcp_connector.update_permissions":
+    case "mcp_connector.set_active":
+      return target(parsedAction.data, requiredString(p, "connector_id"));
+    case "mcp_grant.revoke":
+      return target(parsedAction.data, requiredString(p, "grant_id"));
+    case "mcp_device.register":
+      return target(parsedAction.data, requiredString(p, "public_key"));
+    case "mcp_device.revoke":
+      return target(parsedAction.data, requiredString(p, "device_id"));
     // 同意の変更・取り消しは対象サービス単位で束ねる (取り消しはそのサービスの利用停止)。
     case "consent.decide":
     case "consent.revoke":

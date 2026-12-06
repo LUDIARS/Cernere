@@ -52,6 +52,7 @@ export function OidcConsentPage() {
     let cancelled = false;
     setLoadingInfo(true);
     setInfo(null);
+    setSelected(new Set());
     setError("");
     oidc.getRequest(requestId)
       .then((result) => {
@@ -87,7 +88,9 @@ export function OidcConsentPage() {
     setError("");
     try {
       const recommended = info?.consent ? [...selected] : undefined;
-      const { redirectTo } = kind === "approve" ? await oidc.approve(requestId, recommended) : await oidc.deny(requestId);
+      const { redirectTo } = kind === "approve"
+        ? await oidc.approve(requestId, recommended, info?.mcp ? [...selected] : undefined)
+        : await oidc.deny(requestId);
       window.location.href = redirectTo;
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "処理に失敗しました");
@@ -134,7 +137,29 @@ export function OidcConsentPage() {
               ログイン中: <strong style={{ color: "var(--text)" }}>{user.name}</strong>（{user.email}）
             </div>
 
-            {info.consent ? (
+            {info.mcp ? (
+              <fieldset disabled={busy || info.reauthenticationRequired} style={{ margin: "1rem 0" }}>
+                <legend>サービスの操作権限</legend>
+                <p><strong>{info.mcp.projectKey}</strong></p>
+                <p style={{ overflowWrap: "anywhere" }}>{info.mcp.resource}</p>
+                {info.mcp.permissions.map((permission) => (
+                  <label key={permission} style={{ display: "block", padding: "0.25rem 0" }}>
+                    <input
+                      type="checkbox"
+                      checked={selected.has(permission)}
+                      onChange={(event) => {
+                        const checked = event.target.checked;
+                        setSelected((previous) => {
+                          const next = new Set(previous);
+                          if (checked) next.add(permission); else next.delete(permission);
+                          return next;
+                        });
+                      }}
+                    />{" "}{permission}
+                  </label>
+                ))}
+              </fieldset>
+            ) : info.consent ? (
               <PermissionList
                 view={info.consent.view}
                 selected={selected}
@@ -176,7 +201,7 @@ export function OidcConsentPage() {
                 type="button"
                 className="primary"
                 onClick={() => act("approve")}
-                disabled={busy || info.reauthenticationRequired}
+                disabled={busy || info.reauthenticationRequired || (!!info.mcp && selected.size === 0)}
                 style={{ flex: 1, padding: "0.6rem" }}
               >
                 {busy ? "処理中..." : "許可する"}

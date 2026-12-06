@@ -25,6 +25,10 @@ const hmr = publicHost
 
 // backend への経路。dev server と preview (拠点の静的配信) で同じものを使う。
 const proxy = {
+  "^/oidc/(?:authorize|token|userinfo|register|introspect|revoke|mcp/refresh/challenge)(?:\\?|$)": {
+    target: backendUrl,
+    changeOrigin: true,
+  },
   "/api": {
     target: backendUrl,
     changeOrigin: true,

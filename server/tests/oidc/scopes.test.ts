@@ -83,6 +83,11 @@ describe("discoveryDocument", () => {
     const issuer = d.issuer as string;
     expect(d.authorization_endpoint).toBe(`${issuer}/oidc/authorize`);
     expect(d.token_endpoint).toBe(`${issuer}/oidc/token`);
+    expect(d.registration_endpoint).toBe(`${issuer}/oidc/register`);
+    expect(d.introspection_endpoint).toBe(`${issuer}/oidc/introspect`);
+    expect(d.revocation_endpoint).toBe(`${issuer}/oidc/revoke`);
+    expect(d.mcp_refresh_challenge_endpoint).toBe(`${issuer}/oidc/mcp/refresh/challenge`);
+    expect(d.grant_types_supported).toEqual(["authorization_code", "refresh_token"]);
     expect(d.jwks_uri).toBe(`${issuer}/.well-known/jwks.json`);
   });
 });

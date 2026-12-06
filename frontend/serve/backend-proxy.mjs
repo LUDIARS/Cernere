@@ -4,13 +4,17 @@ import http from "node:http";
 import net from "node:net";
 
 const BACKEND_PREFIXES = ["/api", "/auth", "/ws/project", "/.well-known"];
+const OAUTH_PATHS = new Set([
+  "/oidc/authorize", "/oidc/token", "/oidc/userinfo", "/oidc/register",
+  "/oidc/introspect", "/oidc/revoke", "/oidc/mcp/refresh/challenge",
+]);
 const UPGRADE_PATHS = new Set(["/auth", "/auth/composite-ws", "/ws/project"]);
 const HOP_BY_HOP = ["connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer", "upgrade"];
 /** 本文を持たないはずのメソッド。本文付きは区切りが曖昧になる (request desync) ので受けない。 */
 const BODYLESS_METHODS = new Set(["GET", "HEAD", "DELETE", "OPTIONS"]);
 
 export function isBackendPath(pathname) {
-  return BACKEND_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + "/"));
+  return OAUTH_PATHS.has(pathname) || BACKEND_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + "/"));
 }
 
 export function isUpgradePath(pathname) {

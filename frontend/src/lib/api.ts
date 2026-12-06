@@ -302,6 +302,7 @@ export interface OidcConsentInfo {
   authenticationMessage?: string;
   /** サービスの権限確認 (consent_mode warn/enforce の RP)。off の RP は null で従来の表示 */
   consent: { mode: "warn" | "enforce"; satisfied: boolean; view: ConsentView } | null;
+  mcp?: { projectKey: string; resource: string; permissions: string[] };
 }
 
 export const oidc = {
@@ -317,13 +318,13 @@ export const oidc = {
   },
 
   /** recommended: 許可した推奨の権限キー。省略は保存済みの同意で進める (consent_mode off の RP は無視される) */
-  async approve(requestId: string, recommended?: string[]): Promise<{ redirectTo: string }> {
+  async approve(requestId: string, recommended?: string[], mcpPermissions?: string[]): Promise<{ redirectTo: string }> {
     const token = getAccessToken();
     const res = await fetch(`${API_BASE}/api/auth/oidc/approve`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       credentials: "include",
-      body: JSON.stringify({ request_id: requestId, ...(recommended ? { recommended } : {}) }),
+      body: JSON.stringify({ request_id: requestId, recommended, mcp_permissions: mcpPermissions }),
     });
     const data = await res.json() as { redirectTo: string; error?: string };
     if (!res.ok) throw new Error(data.error || "Authorization failed");

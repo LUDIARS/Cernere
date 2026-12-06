@@ -380,6 +380,33 @@
       "module": "server/scripts/vite-lock.contract.mjs",
       "mode": "observe",
       "sample": 1
+    },
+    {
+      "id": "C-43",
+      "criterion": "C-43 allowedDcrRedirect(uri, hosts): 許可ホストの HTTPS と指定ループバックの HTTP だけを受理し、fragment と userinfo を拒否する",
+      "symbol": "allowedDcrRedirect",
+      "file": "server/src/mcp-oauth/policy.ts",
+      "module": "server/src/mcp-oauth/contracts/dcr-redirect.contract.ts",
+      "mode": "observe",
+      "sample": 1
+    },
+    {
+      "id": "C-44",
+      "criterion": "C-44 effectiveMcpPermissions(requested, allowed, consented): 要求・コネクタ上限・本人の選択に共通する権限を重複なく返す",
+      "symbol": "effectiveMcpPermissions",
+      "file": "server/src/mcp-oauth/policy.ts",
+      "module": "server/src/mcp-oauth/contracts/permissions.contract.ts",
+      "mode": "observe",
+      "sample": 1
+    },
+    {
+      "id": "C-45",
+      "criterion": "C-45 matchesMcpAudience(grant, projectKey, resource): project が一致し、resource 指定時は登録値と完全一致する場合だけ許可する",
+      "symbol": "matchesMcpAudience",
+      "file": "server/src/mcp-oauth/policy.ts",
+      "module": "server/src/mcp-oauth/contracts/audience.contract.ts",
+      "mode": "observe",
+      "sample": 1
     }
   ]
 }

@@ -23,6 +23,12 @@ import { devLog } from "../logging/dev-logger.js";
 import { assertUserSessionCurrent, currentUserSessionState, type UserSessionState } from "../auth/user-session-state.js";
 import { requireServiceAccess, resolveServiceSubject, serviceSubjectId } from "../federation/subject.js";
 import { readAuthenticationEvidence } from "../lib/authentication-evidence.js";
+import { isPkceS256Challenge } from "../lib/crypto/pkce.js";
+import { connectorPermissions, currentMcpConnector, parseMcpPermissions, selectMcpConnector, type McpAuthorization } from "../mcp-oauth/connectors.js";
+import { readMcpDevice } from "../mcp-oauth/devices.js";
+import { issueMcpTokens, rotateMcpTokens, type McpTokenParams } from "../mcp-oauth/exchange.js";
+import { isMcpDeviceId } from "../mcp-oauth/refresh-challenge.js";
+import type { McpTokenResponse } from "../mcp-oauth/token-store.js";
 import { oidcConsentInfo, settleOidcConsent, withoutDeniedScopes, type OidcConsentInfo } from "../consent/oidc-consent.js";
 import {
   getClientByClientId,
@@ -51,17 +57,8 @@ import {
   putAuthRequest,
 } from "./store.js";
 
-/** token / userinfo エンドポイントが返す OAuth 形式エラー。 */
-export class OidcError extends Error {
-  constructor(
-    public readonly error: string,
-    public readonly description: string,
-    public readonly httpStatus = 400,
-  ) {
-    super(description);
-    this.name = "OidcError";
-  }
-}
+import { OidcError } from "./error.js";
+export { OidcError } from "./error.js";
 
 // ── 共通ヘルパー ────────────────────────────────────────────
 
@@ -133,8 +130,26 @@ export async function createAuthorization(q: URLSearchParams): Promise<Authorize
     };
   }
 
-  const requested = parseScope(q.get("scope") ?? undefined);
-  if (!requested.includes("openid")) {
+  const rawScope = q.get("scope") ?? "";
+  const requested = parseScope(rawScope);
+  const mcpPermissions = parseMcpPermissions(rawScope);
+  const resource = q.get("resource") ?? undefined;
+  const projectKey = q.get("target_project_key") ?? undefined;
+  const deviceId = q.get("device_id") ?? undefined;
+  const useMcp = client.mcpOnly || projectKey !== undefined || (resource !== undefined && !requested.includes("openid"));
+  let mcp: (McpAuthorization & { deviceId?: string }) | undefined;
+  let scope = intersectScopes(requested, client.scopes);
+  if (useMcp) {
+    const connector = resource && q.getAll("resource").length === 1
+      ? await selectMcpConnector(client, resource, projectKey) : null;
+    if (!connector) return { kind: "redirect", url: appendQuery(redirectUri, { error: "invalid_target", state }) };
+    if (deviceId !== undefined && !isMcpDeviceId(deviceId)) {
+      return { kind: "redirect", url: appendQuery(redirectUri, { error: "invalid_request", state }) };
+    }
+    scope = connectorPermissions(mcpPermissions, connector);
+    if (!scope.length) return { kind: "redirect", url: appendQuery(redirectUri, { error: "invalid_scope", state }) };
+    mcp = { connectorId: connector.connectorId, projectKey: connector.projectKey, resource: connector.resource, deviceId };
+  } else if (!requested.includes("openid")) {
     return {
       kind: "redirect",
       url: appendQuery(redirectUri, {
@@ -144,11 +159,10 @@ export async function createAuthorization(q: URLSearchParams): Promise<Authorize
       }),
     };
   }
-  const scope = intersectScopes(requested, client.scopes);
-
   const codeChallenge = q.get("code_challenge") ?? undefined;
   const codeChallengeMethod = q.get("code_challenge_method") ?? undefined;
-  if ((codeChallenge && (codeChallengeMethod !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(codeChallenge))) || (!codeChallenge && codeChallengeMethod)) {
+  if ((mcp || client.tokenEndpointAuthMethod === "none" || codeChallenge || codeChallengeMethod)
+    && (codeChallengeMethod !== "S256" || !isPkceS256Challenge(codeChallenge))) {
     return {
       kind: "redirect",
       url: appendQuery(redirectUri, {
@@ -179,6 +193,7 @@ export async function createAuthorization(q: URLSearchParams): Promise<Authorize
     nonce: q.get("nonce") ?? undefined,
     codeChallenge,
     codeChallengeMethod,
+    mcp,
   });
 
   devLog("oidc.authorize.created", { clientId, requestId, scope });
@@ -195,6 +210,7 @@ export interface ConsentInfo {
   authenticationMessage?: string;
   /** サービスの権限確認 (必須/推奨・誰が読めるか)。consent_mode off の RP は null (従来の表示) */
   consent: OidcConsentInfo | null;
+  mcp?: { projectKey: string; resource: string; permissions: string[] };
 }
 
 export async function getConsentInfo(requestId: string, claims?: JwtClaims): Promise<ConsentInfo | null> {
@@ -202,6 +218,8 @@ export async function getConsentInfo(requestId: string, claims?: JwtClaims): Pro
   if (!req) return null;
   const client = await getClientByClientId(req.clientId);
   if (!client?.isActive || !isRedirectUriAllowed(client, req.redirectUri)) return null;
+  const connector = req.mcp && await currentMcpConnector(req.mcp, req.clientId);
+  if (req.mcp && !connector) return null;
   let authenticationMessage: string | undefined;
   if (claims) {
     try { await checkOidcAuthentication(req.clientId, claims.sub, claims.authentication, req); }
@@ -212,13 +230,16 @@ export async function getConsentInfo(requestId: string, claims?: JwtClaims): Pro
   }
   return { clientName: client.name, scopes: req.scope, redirectUri: req.redirectUri,
     reauthenticationRequired: !claims || !!authenticationMessage, authenticationMessage,
-    consent: await oidcConsentInfo(req.clientId, claims ? await serviceSubjectId(claims.sub) : null) };
+    consent: connector ? null : await oidcConsentInfo(req.clientId, claims ? await serviceSubjectId(claims.sub) : null),
+    mcp: connector ? { projectKey: connector.projectKey, resource: connector.resource,
+      permissions: connectorPermissions(req.scope, connector) } : undefined };
 }
 
 /** 承認は main の provenance 検査 (authEpoch/デバイス失効) と、 企業接続ポリシーの両方を通す。
  *  source には検証済み JwtClaims をそのまま渡す (exp を見てログインセッション切れも弾く)。 */
 export async function approveAuthorization(requestId: string, userId: string, authentication?: unknown,
-  source?: UserSessionState & { exp?: number }, chosenRecommended?: readonly string[]): Promise<{ redirectTo: string }> {
+  source?: UserSessionState & { exp?: number }, chosenRecommended?: readonly string[],
+  chosenMcpPermissions?: readonly string[]): Promise<{ redirectTo: string }> {
   if (source?.exp !== undefined && source.exp * 1000 <= Date.now()) throw AppError.unauthorized("Login session expired");
   const authorization = source ?? { ...await currentUserSessionState(userId), authentication: readAuthenticationEvidence(authentication) };
   if (authorization.sub !== userId) throw AppError.unauthorized("OIDC session user mismatch");
@@ -232,7 +253,19 @@ export async function approveAuthorization(requestId: string, userId: string, au
   const facts = await checkOidcAuthentication(req.clientId, userId, authorization.authentication, req);
   // 同意 (consent_mode warn/enforce の RP): 判断を保存し、拒否した scope は code に載せない。
   // 同意記録は連携番号で持つ (どのアカウントで入っても同じ同意)。
-  const scope = await settleOidcConsent(subject, req.clientId, req.scope, chosenRecommended);
+  let scope: string[];
+  if (req.mcp) {
+    const connector = await currentMcpConnector(req.mcp, req.clientId);
+    // Enterprise connections have their own session lifetime and claim contract.
+    if (!connector || facts.enterprise) throw AppError.forbidden("MCP authorization is unavailable for this client");
+    if (req.mcp.deviceId && !await readMcpDevice(req.mcp.deviceId, userId, req.mcp.projectKey, authorization.authEpoch ?? 0)) {
+      throw AppError.forbidden("MCP device is not available for this user");
+    }
+    scope = connectorPermissions(req.scope, connector, chosenMcpPermissions ?? []);
+    if (!scope.length) throw AppError.badRequest("Select at least one MCP permission");
+  } else {
+    scope = await settleOidcConsent(subject, req.clientId, req.scope, chosenRecommended);
+  }
   if (!await consumeAuthRequest(requestId)) throw AppError.badRequest("Authorization request already used");
 
   const code = await putAuthCode({
@@ -244,6 +277,7 @@ export async function approveAuthorization(requestId: string, userId: string, au
     userId,
     authorization,
     enterprise: facts.enterprise,
+    mcp: req.mcp ? { ...req.mcp, subject } : undefined,
   });
 
   devLog("oidc.authorize.approved", { clientId: req.clientId, userId, requestId });
@@ -264,12 +298,13 @@ export async function denyAuthorization(requestId: string): Promise<{ redirectTo
 
 // ── token ───────────────────────────────────────────────────
 
-export interface TokenRequestParams {
+export interface TokenRequestParams extends McpTokenParams {
   grantType?: string;
   code?: string;
   redirectUri?: string;
   clientId?: string;
   clientSecret?: string;
+  clientAuthMethod?: "client_secret_basic" | "client_secret_post";
   codeVerifier?: string;
 }
 
@@ -282,22 +317,32 @@ export interface TokenResponse {
 }
 
 /** client を認証する。 client_secret_basic / post の両方を受ける。 */
-async function authenticateClient(params: TokenRequestParams): Promise<OidcClientRecord> {
+export async function authenticateClient(params: TokenRequestParams): Promise<OidcClientRecord> {
   const { clientId, clientSecret } = params;
   if (!clientId) throw new OidcError("invalid_client", "client_id is required", 401);
   const client = await getClientByClientId(clientId);
   if (!client || !client.isActive) {
     throw new OidcError("invalid_client", "unknown or inactive client", 401);
   }
-  if (!clientSecret) throw new OidcError("invalid_client", "client_secret is required", 401);
+  if (client.tokenEndpointAuthMethod === "none") {
+    if (!params.clientAuthMethod && clientSecret === undefined) return client;
+    throw new OidcError("invalid_client", "Public clients must omit client credentials", 401);
+  }
+  if (!clientSecret || (client.mcpOnly && client.tokenEndpointAuthMethod !== params.clientAuthMethod)) {
+    throw new OidcError("invalid_client", "Client authentication failed", 401);
+  }
   const ok = await verifyClientSecret(client, clientSecret);
   if (!ok) throw new OidcError("invalid_client", "invalid client credentials", 401);
   return client;
 }
 
-export async function exchangeToken(params: TokenRequestParams): Promise<TokenResponse> {
+export async function exchangeToken(params: TokenRequestParams): Promise<TokenResponse | McpTokenResponse> {
+  if (params.grantType === "refresh_token") {
+    const client = await authenticateClient(params);
+    return rotateMcpTokens(client.clientId, params);
+  }
   if (params.grantType !== "authorization_code") {
-    throw new OidcError("unsupported_grant_type", "only authorization_code is supported");
+    throw new OidcError("unsupported_grant_type", "Supported grants are authorization_code and refresh_token");
   }
   if (!params.code) throw new OidcError("invalid_request", "code is required");
 
@@ -320,12 +365,16 @@ export async function exchangeToken(params: TokenRequestParams): Promise<TokenRe
   catch { throw new OidcError("invalid_grant", "authentication expired or authorization changed"); }
 
   // PKCE: code_challenge があれば code_verifier 必須。
+  if (record.mcp && !record.codeChallenge) throw new OidcError("invalid_grant", "PKCE is required");
   if (record.codeChallenge) {
     if (!params.codeVerifier) throw new OidcError("invalid_grant", "code_verifier is required");
     if (!verifyPkceS256(params.codeVerifier, record.codeChallenge)) {
       throw new OidcError("invalid_grant", "PKCE verification failed");
     }
   }
+
+  if (record.mcp) return issueMcpTokens(record, params);
+  if (client.mcpOnly || client.tokenEndpointAuthMethod === "none") throw new OidcError("invalid_grant", "MCP authorization is required");
 
   const user = await loadClaimUser(record.userId);
   if (!user) throw new OidcError("invalid_grant", "user no longer exists");

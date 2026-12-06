@@ -38,7 +38,9 @@ import {
   handleOidcConsentInfo,
   handleOidcApprove,
   handleOidcDeny,
+  handleMcpOidcPost,
 } from "./http/oidc-handler.js";
+import { MCP_CHALLENGE_PATH } from "./mcp-oauth/policy.js";
 import { devLog, devError } from "./logging/dev-logger.js";
 import { AppError } from "./error.js";
 import {
@@ -308,6 +310,15 @@ export function createApp() {
   registerGlabGithubRoutes(app, { readBody, jsonResponse, classifyError });
 
   // ── CORS preflight ──────────────────────────────────────
+  for (const path of ["/oidc/token", "/oidc/register", "/oidc/introspect", "/oidc/revoke", MCP_CHALLENGE_PATH]) {
+    app.options(path, (res) => {
+      res.cork(() => res.writeStatus("204 No Content")
+        .writeHeader("Access-Control-Allow-Origin", "*")
+        .writeHeader("Access-Control-Allow-Methods", "POST, OPTIONS")
+        .writeHeader("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        .end());
+    });
+  }
   app.options("/*", (res) => {
     res.cork(() => {
       res.writeStatus("204 No Content")
@@ -927,9 +938,14 @@ export function createApp() {
   // ── OIDC Provider (OpenID Connect IdP) ───────────────────
   // Cernere を IdP とする RP (Cloudflare Access 等) 向け。 spec/feature/oidc-provider.md。
   app.get("/.well-known/openid-configuration", (res) => handleOidcDiscovery(res));
+  app.get("/.well-known/oauth-authorization-server", (res) => handleOidcDiscovery(res));
   app.get("/.well-known/jwks.json", (res) => handleOidcJwks(res));
   app.get("/oidc/authorize", (res, req) => handleOidcAuthorize(res, req));
   app.post("/oidc/token", (res, req) => handleOidcToken(res, req));
+  app.post("/oidc/register", (res, req) => handleMcpOidcPost("register", res, req));
+  app.post("/oidc/introspect", (res, req) => handleMcpOidcPost("introspect", res, req));
+  app.post("/oidc/revoke", (res, req) => handleMcpOidcPost("revoke", res, req));
+  app.post(MCP_CHALLENGE_PATH, (res, req) => handleMcpOidcPost("challenge", res, req));
   app.get("/oidc/userinfo", (res, req) => handleOidcUserinfo(res, req));
   // consent はフロント (/oidc/consent) が仲介する。
   app.get("/api/auth/oidc/request", (res, req) => handleOidcConsentInfo(res, req));

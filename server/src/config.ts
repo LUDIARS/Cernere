@@ -51,6 +51,7 @@ export const config = {
   oidcIssuer: env("CERNERE_OIDC_ISSUER",
     env("CERNERE_PUBLIC_URL", `http://localhost:${env("LISTEN_PORT", "8080")}`))
     .replace(/\/+$/, ""),
+  mcpDcrAllowedHosts: process.env.CERNERE_MCP_DCR_ALLOWED_HOSTS,
 
   // GitHub OAuth
   githubClientId: env("GITHUB_CLIENT_ID", ""),

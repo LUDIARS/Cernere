@@ -40,6 +40,12 @@ export type ProtectedAction =
   | "oidc_client.update_redirect_uris"
   | "oidc_client.disable"
   | "oidc_client.update_consent"
+  | "mcp_connector.create"
+  | "mcp_connector.update_permissions"
+  | "mcp_connector.set_active"
+  | "mcp_grant.revoke"
+  | "mcp_device.register"
+  | "mcp_device.revoke"
   | "consent.decide"
   | "consent.revoke"
   | "federation.approve"
@@ -119,6 +125,17 @@ export function resolveBrowserActionTarget(
     case "oidc_client.disable":
     case "oidc_client.update_consent":
       return { action: name, resource: requiredString(p, "clientId") };
+    case "mcp_connector.create":
+      return { action: name, resource: requiredString(p, "project_key") };
+    case "mcp_connector.update_permissions":
+    case "mcp_connector.set_active":
+      return { action: name, resource: requiredString(p, "connector_id") };
+    case "mcp_grant.revoke":
+      return { action: name, resource: requiredString(p, "grant_id") };
+    case "mcp_device.register":
+      return { action: name, resource: requiredString(p, "public_key") };
+    case "mcp_device.revoke":
+      return { action: name, resource: requiredString(p, "device_id") };
     // サービスの権限 (同意) の変更・取り消しはサービス単位で本人確認する。
     case "consent.decide":
     case "consent.revoke":
