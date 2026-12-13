@@ -70,6 +70,25 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 
 hiredis・uWebSockets・ORM・CBOR / WebAuthn / bcrypt のライブラリは入れない (前例と同じ「外から取ってくるコードは入れない」)。
 
+### C++ 化の方針 (2026-12-13 に決定)
+
+- **Portus と Lorica は、サービスごとに必要なものを使う。**
+  - Lorica は段階 1 から使っている (`Lorica::boundary` と `lorica_harden_target`)。
+  - Portus は段階 2 以降で、Portus にある部品が要るところに使う。候補は次の 2 つ。
+    - `portus/aws` (SigV4): SES でのメール送信。§7-4 の資格情報の連鎖も Portus の認証情報チェーンに合わせる。
+    - `portus/net` (タイムアウト・リダイレクト禁止・証明書検証つきの HTTPS クライアント): OAuth のトークン交換、
+      Google / GitHub / Cloudflare の JWKS 取得、Discord / GitHub App の呼び出し。
+  - 段階 1 の HTTP / WS 待ち受け・Redis・libpq は Lapilli / Boost.Beast のまま置き換えない。
+    Portus の WS 待ち受けは単一の poll ループなので、Cernere の常時接続 (最大 10000 本) には今の構成を残す。
+- **UI は移植しない。** `frontend/` などのブラウザ側のコードは対象外 (§7-5)。Gn は使っていないので要らない。移植作業はこのまま続ける。
+- Portus を取り込むときの注意 (2026-12-13 時点):
+  - Portus の main (`a3cf046`) は、`1f2a862` 以降に入った Augur の契約差し込み (`augur-inject`) のせいで
+    `cpp/src/log/sink.cpp` がビルドできない (`'::augur' has not been declared`)。
+  - その前の `9a73450` なら、Lorica `cab4f12` でビルドでき、テストも通る (この環境で確認した)。
+  - Portus は Lorica を `find_package(Lorica 0.1 CONFIG)` で探す (`FetchContent` を足さない方針)。
+    一方 Cernere は Lapilli 経由の `add_subdirectory` で Lorica を取り込んでいる。そのため取り込む段階で、
+    Lorica をインストール済みのパッケージとして渡す形にそろえる。
+
 ## 2. 内部の仕組みの棚卸し
 
 ### 2.1 起動順 (index.ts / bootstrap.ts)
@@ -249,7 +268,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
    `fido-u2f` / `tpm` / `android-key` / `apple` まで移すか。現状は MDS もルート証明書も設定していないので、
    後者を移しても信頼の根拠は増えない。前者を推す。
 4. **SES の資格情報**: SDK の既定の連鎖 (env・ECS / IMDS のロール) のどこまでを C++ で持つか。env だけを推す。
-5. **frontend / packages**: `frontend/` (React)・`packages/*` (SDK)・`site/` は移植の対象外 (ブラウザ・利用側のコード)。
+5. ~~**frontend / packages**~~ → **決定 (2026-12-13)**: UI は移植しない。`frontend/` (React)・`packages/*` (SDK)・`site/` は対象外。
 6. **CLAUDE.md の migration の表**: 表は `42P01` / `42704` をスキップ対象に挙げるが、実装 (`migration-files.ts`) は
    意図して外している。C++ 版は実装に合わせた。表を直すかどうか。
 7. **Lorica の版**: Lapilli が `cab4f12` に固定したまま、Lorica の main は互換を崩している。Lapilli の追随を待つか。
