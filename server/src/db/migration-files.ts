@@ -46,6 +46,45 @@ export function migrationVersion(file: string): string {
   return file.replace(".sql", "");
 }
 
+/** 番号の重複を解くために改名した migration (旧 version → 新 version) を書いたファイル (migrations/ に置く)。 */
+export const RENAMED_MIGRATIONS_FILE = "renamed-migrations.json";
+
+/** renamed-migrations.json → 旧 version と新 version の組。形が崩れていれば例外。 */
+export function parseRenamedMigrations(manifest: string | undefined): Array<[string, string]> {
+  if (manifest === undefined) return [];
+  const parsed = JSON.parse(manifest) as { renames?: unknown };
+  const renames = parsed.renames ?? {};
+  if (typeof renames !== "object" || renames === null || Array.isArray(renames)) {
+    throw new Error(`${RENAMED_MIGRATIONS_FILE}: "renames" must be an object`);
+  }
+  const pairs: Array<[string, string]> = [];
+  for (const [from, to] of Object.entries(renames as Record<string, unknown>)) {
+    if (typeof to !== "string" || to === "" || to === from) {
+      throw new Error(`${RENAMED_MIGRATIONS_FILE}: "${from}" must map to another version`);
+    }
+    pairs.push([from, to]);
+  }
+  return pairs;
+}
+
+/** migrations ディレクトリの renamed-migrations.json を読む (無ければ空)。 */
+export function renamedMigrationsIn(migrationsDir: string): Array<[string, string]> {
+  const manifestPath = path.join(migrationsDir, RENAMED_MIGRATIONS_FILE);
+  return parseRenamedMigrations(fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, "utf-8") : undefined);
+}
+
+/** 適用済みの version の集合に改名を当てる (dry-run 用。DB は書き換えない)。 */
+export function applyRenames(applied: ReadonlySet<string>, renames: ReadonlyArray<[string, string]>): Set<string> {
+  const result = new Set(applied);
+  for (const [from, to] of renames) {
+    if (result.has(from)) {
+      result.delete(from);
+      result.add(to);
+    }
+  }
+  return result;
+}
+
 /** 利用先の登録状態を前提にする migration のまとまりを書いたファイル (migrations/ に置く)。 */
 export const CONSUMER_MIGRATIONS_FILE = "consumer-migrations.json";
 

@@ -95,3 +95,27 @@ LAPILLI_TEST("migration skip: unknown names and broken manifests are errors") {
 	LAPILLI_CHECK(throws("glab", std::string("{not json")));
 	LAPILLI_CHECK(throws("glab", std::nullopt));
 }
+
+// ── renamed-migrations.json (migration-files.ts の parseRenamedMigrations と同じ) ──
+
+LAPILLI_TEST("renamed migrations: pairs, empty, and broken manifests") {
+	const auto pairs = cr::io::parse_renamed_migrations(std::string(R"({"description":"x","renames":{"061_a":"087_a"}})"));
+	LAPILLI_CHECK_EQ(pairs.size(), std::size_t{1});
+	LAPILLI_CHECK_EQ(pairs.at(0).first, std::string("061_a"));
+	LAPILLI_CHECK_EQ(pairs.at(0).second, std::string("087_a"));
+	LAPILLI_CHECK(cr::io::parse_renamed_migrations(std::nullopt).empty());
+	LAPILLI_CHECK(cr::io::parse_renamed_migrations(std::string("{}")).empty());
+	const auto throws = [](const std::string& manifest) {
+		try {
+			cr::io::parse_renamed_migrations(manifest);
+		} catch (const std::runtime_error&) {
+			return true;
+		}
+		return false;
+	};
+	LAPILLI_CHECK(throws(R"({"renames":[]})"));
+	LAPILLI_CHECK(throws(R"({"renames":{"a":"a"}})"));
+	LAPILLI_CHECK(throws(R"({"renames":{"a":1}})"));
+	LAPILLI_CHECK(throws(R"({"renames":{"a":""}})"));
+	LAPILLI_CHECK(throws("[1]"));
+}

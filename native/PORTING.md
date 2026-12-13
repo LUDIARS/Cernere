@@ -151,6 +151,12 @@ CLAUDE.md の表には `42P01` / `42704` もあるが、実装は意図して外
 Node 版 (`skippedMigrationsFromEnv`、`migrate` と `migrate:dry-run`) と C++ 版 (`io::skipped_migrations_from`、`cernere-migrate`) は同じ規則。
 手順は `spec/setup/server-bootstrap.md`「新しい環境の migration」。
 
+番号の重複を解くために改名した migration は `migrations/renamed-migrations.json` に旧 → 新で書く
+(今は `061_workload_authority` → `087_workload_authority`。`061_di_impression_request_scope` と番号が重なっていた)。
+ランナーは適用の前に `_migrations` の旧 version の記録を新 version へ移す (適用日時は引き継ぐ。新の記録が既にあれば旧を消すだけ)。
+`migrate:dry-run` は DB を書き換えず、旧 version の記録を新 version の適用済みとみなす。Node 版と C++ 版で同じ規則。
+087 は後ろの migration から参照されておらず、空の DB に新しい順で当てたスキーマは旧い順で当てたものと一致する (pg_dump で確認)。
+
 ## 3. 外から届く受け口の一覧 (移植の単位)
 
 認証の記号: JWT = HS256 の利用者トークン、ProjTok = project の HS256 トークン、ToolTok、PASETO、

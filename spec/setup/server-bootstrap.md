@@ -33,6 +33,12 @@
 - 知らない名前や存在しない version を書くと、起動時の migration が失敗する (綴りの誤りで黙って適用しないため)。
 - `npm --prefix server run migrate:dry-run` と C++ 版の `cernere-migrate` も同じ値に従う。
 
+### 改名した migration
+
+番号の重複を解くために改名した migration は `migrations/renamed-migrations.json` に旧 version → 新 version で書く
+(例: `061_workload_authority` → `087_workload_authority`)。起動時の migration は、適用済みの旧 version の記録を新 version へ書き換えてから進むので、
+適用済みの環境で同じ migration が流れ直すことはない (ログ: `[migrate] Renamed applied migration: 旧 -> 新`)。手で `_migrations` を直す必要はない。
+
 ## 拠点への導入 (Excubitor bootstrap)
 
 別拠点へは Excubitor の `action=bootstrap` で clone・セットアップします (契約の正本は Castra の `.agents/skills/service-bootstrap/SKILL.md`)。

@@ -134,3 +134,30 @@ LAPILLI_TEST("upstream finding: 075 GLab consolidation refuses an empty database
 	const auto r = db().query("SELECT max(version) AS v FROM _migrations");
 	LAPILLI_CHECK(r.at(0, "v") == std::optional<std::string>("074_education_lab_signup_fields"));
 }
+
+LAPILLI_TEST("renamed migration: an old applied record moves to the new version without re-running") {
+	reset_schema();
+	const std::filesystem::path dir = test::env_or_empty("CR_MIGRATIONS_DIR");
+	const auto skip = io::skipped_migrations_from(dir, test::kFreshDbSkip);
+	io::run_migrations(db(), dir, [](const std::string&) {}, skip);
+	// 改名前の環境を作る: 087 の記録を旧 version (061_workload_authority) に戻す。
+	db().query("UPDATE _migrations SET version = '061_workload_authority', applied_at = '2026-10-09T00:00:00Z' "
+	           "WHERE version = '087_workload_authority'");
+	std::vector<std::string> log;
+	const auto r = io::run_migrations(db(), dir, [&](const std::string& l) { log.push_back(l); }, skip);
+	LAPILLI_CHECK_EQ(r.renamed_records, std::size_t{1});
+	LAPILLI_CHECK_EQ(r.applied, std::size_t{0});
+	LAPILLI_CHECK(std::find(log.begin(), log.end(), "[migrate] Renamed applied migration: 061_workload_authority -> 087_workload_authority") != log.end());
+	const auto rec = db().query("SELECT version, to_char(applied_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS d FROM _migrations "
+	                            "WHERE version LIKE '%workload_authority'");
+	LAPILLI_CHECK_EQ(rec.size(), std::size_t{1});
+	LAPILLI_CHECK(rec.at(0, "version") == std::optional<std::string>("087_workload_authority"));
+	LAPILLI_CHECK(rec.at(0, "d") == std::optional<std::string>("2026-10-09"));  // 適用日時は引き継ぐ
+	// 旧と新の両方の記録があっても、旧を消すだけ (何度流しても同じ)。
+	db().query("INSERT INTO _migrations (version) VALUES ('061_workload_authority')");
+	const auto again = io::run_migrations(db(), dir, [](const std::string&) {}, skip);
+	LAPILLI_CHECK_EQ(again.renamed_records, std::size_t{1});
+	LAPILLI_CHECK_EQ(again.applied, std::size_t{0});
+	LAPILLI_CHECK(db().query("SELECT count(*) AS n FROM _migrations WHERE version LIKE '%workload_authority'").at(0, "n") ==
+	              std::optional<std::string>("1"));
+}

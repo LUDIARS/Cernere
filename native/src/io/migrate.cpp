@@ -94,6 +94,34 @@ std::vector<std::string> list_migration_files(const fs::path& dir) {
 	return files;
 }
 
+std::vector<std::pair<std::string, std::string>> parse_renamed_migrations(const std::optional<std::string>& manifest) {
+	std::vector<std::pair<std::string, std::string>> pairs;
+	if (!manifest) return pairs;
+	nlohmann::json parsed;
+	try {
+		parsed = nlohmann::json::parse(*manifest);
+	} catch (const nlohmann::json::exception&) {
+		throw std::runtime_error(std::string(renamed_migrations_file) + ": invalid JSON");
+	}
+	if (!parsed.is_object()) throw std::runtime_error(std::string(renamed_migrations_file) + ": must be an object");
+	if (!parsed.contains("renames")) return pairs;
+	const auto& renames = parsed["renames"];
+	if (!renames.is_object()) throw std::runtime_error(std::string(renamed_migrations_file) + ": \"renames\" must be an object");
+	for (const auto& [from, to] : renames.items()) {
+		if (!to.is_string() || to.get<std::string>().empty() || to.get<std::string>() == from) {
+			throw std::runtime_error(std::string(renamed_migrations_file) + ": \"" + from + "\" must map to another version");
+		}
+		pairs.emplace_back(from, to.get<std::string>());
+	}
+	return pairs;
+}
+
+std::vector<std::pair<std::string, std::string>> renamed_migrations_in(const fs::path& dir) {
+	std::error_code ec;
+	if (!fs::exists(dir / renamed_migrations_file, ec)) return {};
+	return parse_renamed_migrations(lapilli::fs::read_file_or_throw(dir / renamed_migrations_file, max_manifest_bytes));
+}
+
 std::set<std::string> resolve_skipped_migrations(std::string_view raw, const std::vector<std::string>& known_versions,
                                                  const std::optional<std::string>& consumer_manifest) {
 	std::set<std::string> skipped;
@@ -159,16 +187,32 @@ MigrateResult run_migrations(Database& db, const fs::path& dir, const MigrateLog
 	result.imported_from_sqlx = import_from_sqlx(db);
 	if (result.imported_from_sqlx > 0) log("[migrate] Imported " + std::to_string(result.imported_from_sqlx) + " version(s) from _sqlx_migrations");
 
-	std::set<std::string> applied;
-	const auto rows = db.query("SELECT version FROM _migrations ORDER BY version");
-	for (std::size_t i = 0; i < rows.size(); ++i) applied.insert(rows.at(i, "version").value_or(""));
-
 	std::error_code ec;
 	if (!fs::exists(dir, ec)) {
 		log("[migrate] Migrations directory not found: " + dir.string());
 		log("[migrate] Skipping migrations");
 		return result;
 	}
+	// 番号の重複を解くために改名した migration は、適用済みの記録も新しい version へ移す (何度流しても同じ結果)。
+	for (const auto& [from, to] : renamed_migrations_in(dir)) {
+		bool moved = false;
+		db.transaction([&, from = from, to = to](Database& tx) {
+			const auto old = tx.query("DELETE FROM _migrations WHERE version = $1 RETURNING applied_at::text AS applied_at", {from});
+			if (old.empty()) return;
+			tx.query("INSERT INTO _migrations (version, applied_at) VALUES ($1, $2::timestamptz) ON CONFLICT (version) DO NOTHING",
+			         {to, old.at(0, "applied_at")});
+			moved = true;
+		});
+		if (moved) {
+			log("[migrate] Renamed applied migration: " + from + " -> " + to);
+			++result.renamed_records;
+		}
+	}
+
+	std::set<std::string> applied;
+	const auto rows = db.query("SELECT version FROM _migrations ORDER BY version");
+	for (std::size_t i = 0; i < rows.size(); ++i) applied.insert(rows.at(i, "version").value_or(""));
+
 	const auto files = list_migration_files(dir);
 	result.total_files = files.size();
 	for (const auto& file : files) {

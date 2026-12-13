@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "io/pg.hpp"
@@ -19,7 +20,8 @@ struct MigrateResult {
 	std::size_t total_files = 0;
 	std::size_t applied = 0;
 	std::size_t imported_from_sqlx = 0;
-	std::size_t skipped_migrations = 0;  // CERNERE_MIGRATIONS_SKIP で飛ばした (記録しない) ファイル
+	std::size_t skipped_migrations = 0;
+	std::size_t renamed_records = 0;  // renamed-migrations.json で新しい version へ移した適用済みの記録  // CERNERE_MIGRATIONS_SKIP で飛ばした (記録しない) ファイル
 	std::vector<std::string> skipped_statements;  // "<SQLSTATE>: <文の先頭 80 字>"
 };
 
@@ -27,6 +29,14 @@ struct MigrateResult {
 std::filesystem::path resolve_migrations_dir(const std::filesystem::path& cwd);
 /** *.sql をファイル名順に (JS の sort と同じ UTF-16 順。ファイル名は ASCII なのでバイト順と一致)。 */
 std::vector<std::string> list_migration_files(const std::filesystem::path& dir);
+
+/** 番号の重複を解くために改名した migration (旧 version → 新 version) を書いたファイル (migrations/ に置く)。 */
+inline constexpr const char* renamed_migrations_file = "renamed-migrations.json";
+
+/** renamed-migrations.json → (旧, 新) の組 (migration-files.ts の parseRenamedMigrations と同じ)。形の崩れは std::runtime_error。 */
+std::vector<std::pair<std::string, std::string>> parse_renamed_migrations(const std::optional<std::string>& manifest);
+/** migrations ディレクトリの renamed-migrations.json を読む (無ければ空)。 */
+std::vector<std::pair<std::string, std::string>> renamed_migrations_in(const std::filesystem::path& dir);
 
 /** 利用先の登録状態を前提にする migration のまとまりを書いたファイル (migrations/ に置く)。 */
 inline constexpr const char* consumer_migrations_file = "consumer-migrations.json";
@@ -44,6 +54,7 @@ std::set<std::string> skipped_migrations_from(const std::filesystem::path& dir, 
 /**
  * 適用する。ディレクトリが無ければ何もしない (Node 版と同じ)。失敗は DbError / std::runtime_error。
  * skip にある version は適用せず _migrations にも記録しない。
+ * 適用の前に、renamed-migrations.json の旧 version の記録を新 version へ書き換える (流し直さない)。
  */
 MigrateResult run_migrations(Database& db, const std::filesystem::path& dir, const MigrateLog& log,
                              const std::set<std::string>& skip = {});

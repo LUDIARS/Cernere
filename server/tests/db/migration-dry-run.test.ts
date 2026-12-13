@@ -82,13 +82,13 @@ describe('migration dry-run', () => {
     expect(blocked).toHaveLength(6);
   });
 
-  it('accepts every repository migration as transactional (including 061 workload authority)', () => {
+  it('accepts every repository migration as transactional (including 087 workload authority)', () => {
     const dir = new URL('../../../migrations/', import.meta.url);
     const all = readdirSync(dir).filter(f => f.endsWith('.sql')).map(file => ({
       version: file.replace('.sql', ''),
       statements: splitStatements(readFileSync(new URL(file, dir), 'utf8')),
     }));
-    expect(all.some(m => m.version === '061_workload_authority')).toBe(true);
+    expect(all.some(m => m.version === '087_workload_authority')).toBe(true);
     expect(findNonTransactional(all)).toEqual([]);
   });
 });
