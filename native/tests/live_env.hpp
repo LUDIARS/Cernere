@@ -5,11 +5,8 @@
 //   CR_MIGRATIONS_DIR     ctest が渡す (リポジトリの migrations/)
 
 #include <cstdlib>
-#include <filesystem>
 #include <iostream>
 #include <string>
-
-#include <unistd.h>
 
 namespace cr::test {
 
@@ -29,24 +26,9 @@ struct RequireEnv {
 	}
 };
 
-// 空の DB に通るマイグレーションだけを一時ディレクトリへ写す。
-// 075〜079 (GLab 統合) は本番の登録状態 (glab が active, project_data_glab がある) を前提にしており、
-// 空の DB では Node のランナーでも P0001 で止まる (PORTING.md §7-8)。
-inline constexpr const char* kFreshDbLastMigration = "074";
-
-inline std::filesystem::path fresh_db_migrations_dir() {
-	namespace fs = std::filesystem;
-	const fs::path src = env_or_empty("CR_MIGRATIONS_DIR");
-	const fs::path dst = fs::temp_directory_path() / ("cr-fresh-migrations-" + std::to_string(::getpid()));
-	fs::remove_all(dst);
-	fs::create_directories(dst);
-	for (const auto& entry : fs::directory_iterator(src)) {
-		const std::string name = entry.path().filename().string();
-		if (entry.path().extension() == ".sql" && name.substr(0, 3) <= kFreshDbLastMigration) {
-			fs::copy_file(entry.path(), dst / name);
-		}
-	}
-	return dst;
-}
+// 空の DB で飛ばす migration のまとまり。075〜079 (GLab 統合) は利用先の登録状態 (glab が active) を前提にしており、
+// 空の DB では Node のランナーでも P0001 で止まる。本番と同じく CERNERE_MIGRATIONS_SKIP=glab で飛ばす
+// (migrations/consumer-migrations.json、PORTING.md §2.4)。
+inline constexpr const char* kFreshDbSkip = "glab";
 
 } // namespace cr::test

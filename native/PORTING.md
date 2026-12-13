@@ -145,6 +145,12 @@ Node 版 (`db/migrate.ts` + `db/migration-files.ts`) と同じ規則:
 CLAUDE.md の表には `42P01` / `42704` もあるが、実装は意図して外している (テーブルの未作成を隠さない、
 `migration-files.ts` のコメント)。C++ 版は実装に合わせた。表との食い違いは §7-6。
 
+利用先サービスの登録状態を前提にする migration (GLab 統合の 075〜079) は、`CERNERE_MIGRATIONS_SKIP` で飛ばせる (§7-9 の決定)。
+まとまりは `migrations/consumer-migrations.json` に書く (今は `glab` = 075〜079)。値はまとまりの名前か version のカンマ区切り。
+飛ばしたものは適用せず `_migrations` にも記録しない。知らない名前・存在しない version は失敗にする。
+Node 版 (`skippedMigrationsFromEnv`、`migrate` と `migrate:dry-run`) と C++ 版 (`io::skipped_migrations_from`、`cernere-migrate`) は同じ規則。
+手順は `spec/setup/server-bootstrap.md`「新しい環境の migration」。
+
 ## 3. 外から届く受け口の一覧 (移植の単位)
 
 認証の記号: JWT = HS256 の利用者トークン、ProjTok = project の HS256 トークン、ToolTok、PASETO、
@@ -215,8 +221,6 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   Node 版と並べて動かす間は、リバースプロキシで経路ごとに振り分ける (§6)。
 - `/auth` の upgrade でトークンを確かめる途中に DB が落ちていたら 503 で断る。Node 版は `resolveWsAuth` が
   `null` を返し、その接続をゲストとして受けていた (認証済みのつもりの利用者が黙ってゲストになる)。
-- relay の連携範囲は「同じ連携の現メンバー」だけ。Node 版の `accountIdsForSubjectOrUser` は `subject_id` でも
-  引くので、連携から外れた founder が元の連携のメンバーへ relay できる。C++ 版はこれを再現しない (§7-8)。
 - サーバを止めるとき (`WsServer::stop`) は生きている接続をすべて切り、後始末 (`ustate` を `session_expired` に
   するところまで) が済むのを最大 5 秒待ってから止める。
 
@@ -241,9 +245,10 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `tests/ws/guest-limits.test.ts` | `core_guest_slots_tests` | |
 | `tests/http/client-ip.test.ts`・`tests/http/listen-host.test.ts` | `core_client_ip_tests` | |
 | `tests/redis-db.test.ts`・`tests/redis-session-expiry.test.ts`・`tests/lib/env-bootstrap.test.ts` (一部) | `core_env_tests`・`live_redis_tests` | 実際の Redis (`CR_TEST_REDIS_URL`) |
-| `tests/federation/relay-group.test.ts` (relay の範囲) | `app_session_registry_tests`・`live_ws_tests` | 連携の範囲は §4 の違いを参照 |
+| `tests/federation/relay-group.test.ts` (relay の範囲) | `app_session_registry_tests`・`live_ws_tests` | 連携から外れた founder も元の連携へ届く (Node 版と同じ、§7-8) |
 | `tests/lib/redact.test.ts` | `live_ws_tests` (operation_logs の伏せ字) | |
-| (TS 側に相当なし: migration は実 DB で試していない) | `live_pg_tests` | 実際の Postgres (`CR_TEST_DATABASE_URL`) に 001〜074 を 2 回適用 (冪等)・075 が空の DB で止まることの固定 (§7-9) |
+| `tests/db/migration-skip.test.ts` (追加) | `core_sql_split_tests` | `CERNERE_MIGRATIONS_SKIP` の解釈 (まとまり・version・誤りは例外) |
+| (TS 側に相当なし: migration は実 DB で試していない) | `live_pg_tests` | 実際の Postgres (`CR_TEST_DATABASE_URL`) に全 migration を `CERNERE_MIGRATIONS_SKIP=glab` で 2 回適用 (冪等・飛ばしたものは記録しない)・飛ばさなければ 075 で止まることの固定 (§7-9) |
 | (TS 側に相当なし: WS はソケット越しに試していない) | `live_ws_tests` | JWT で接続 → connected → ping/pong → module_request → operation_logs → relay → セッション ID で再接続 → 失効で 1008 → 切断で `session_expired` → ゲスト枠 → 1009 |
 
 段階 1 の結果 (GCC 13, `-Wall -Wextra -Wpedantic` + Lorica の hardening で警告 0):
@@ -261,8 +266,8 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 
 ## 7. 人間の判断が要ること
 
-1. **規約**: `RULE_TECH_STACK.md` の「サーバは TypeScript」と、C++ 移植の前例 (6 サービス) の扱い。
-   Cernere を C++ 化するなら RULE 側に追記が要る (AIFormat の PR)。
+1. ~~**規約**~~ → **決定 (2026-12-13)**: 規約そのものを変える。AIFormat の `RULE_TECH_STACK.md` に
+   サーバの C++ を足す (AIFormat の PR)。Cernere の C++ 版はその規約に従う。
 2. **ServiceMap**: 役割は変わらないので追記は不要と判断した。技術スタックの欄を足すなら LUDIARS の PR。
 3. **WebAuthn の attestation**: `none` と `packed` (自己署名) だけを受け付けるか、
    `fido-u2f` / `tpm` / `android-key` / `apple` まで移すか。現状は MDS もルート証明書も設定していないので、
@@ -272,16 +277,13 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 6. **CLAUDE.md の migration の表**: 表は `42P01` / `42704` をスキップ対象に挙げるが、実装 (`migration-files.ts`) は
    意図して外している。C++ 版は実装に合わせた。表を直すかどうか。
 7. **Lorica の版**: Lapilli が `cab4f12` に固定したまま、Lorica の main は互換を崩している。Lapilli の追随を待つか。
-8. **relay の連携範囲**: Node 版は連携から外れた founder にも (`subject_id` が残っているため) 元の連携への relay を
-   許している。意図した仕様か、取り残しか。C++ 版は「現メンバーだけ」にした (§4)。仕様なら C++ 版を合わせる。
-9. **migration 075〜079 は空の DB に通らない** (C++ 版の差ではなく、上流の現状):
-   075 は「`EducationLab` が active なら `glab` (storage_slug `glab`) も登録済み」を前提にしているが、
-   001〜074 は `EducationLab` だけを登録し `glab` を登録しない。そのため新しい環境では 075 が
-   `GLab consolidation rolled back (SQLSTATE P0001)` で止まり、Node のランナー (`migration-files.ts` も P0001 を
-   無視しない) でも同じく止まる。`EducationLab` の行を手で消しても 078 (`Profile consolidation requires the
-   active source registration`) で止まる。新しい環境を作る手順 (glab の登録を先にする seed か、075〜079 に
-   「新しい環境なら何もしない」分岐を足す新しい migration 番号の追加) を決める必要がある。
-   C++ のテストは 001〜074 だけを当て、075 が止まることをテスト (`live_pg_tests`) で固定した。上流が直れば落ちて知らせる。
+8. ~~**relay の連携範囲**~~ → **決定 (2026-12-13)**: 元の実装 (Node 版) を踏襲する。連携から外れた founder も、
+   自分の id が連携の番号に残っている間は元の連携のメンバーへ relay できる (`relay_group`、`live_ws_tests` で固定)。
+9. ~~**migration 075〜079 は空の DB に通らない**~~ → **決定 (2026-12-13)**: 利用先の migration に依存しないよう、飛ばせるようにする。
+   075 は「`EducationLab` が active なら `glab` も登録済み」を前提にしており (001〜074 は `glab` を登録しない)、
+   空の DB では Node のランナーでも `GLab consolidation rolled back (SQLSTATE P0001)` で止まる。
+   既存の migration は書き換えず、`CERNERE_MIGRATIONS_SKIP=glab` で 075〜079 を飛ばす仕組みを Node 版と C++ 版の両方に足した (§2.4)。
+   飛ばさなければ 075 で止まることは `live_pg_tests` で固定している。
 
 ## 8. 本社での手順
 

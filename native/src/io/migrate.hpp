@@ -3,7 +3,10 @@
 
 #include <filesystem>
 #include <functional>
+#include <optional>
+#include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "io/pg.hpp"
@@ -16,6 +19,7 @@ struct MigrateResult {
 	std::size_t total_files = 0;
 	std::size_t applied = 0;
 	std::size_t imported_from_sqlx = 0;
+	std::size_t skipped_migrations = 0;  // CERNERE_MIGRATIONS_SKIP で飛ばした (記録しない) ファイル
 	std::vector<std::string> skipped_statements;  // "<SQLSTATE>: <文の先頭 80 字>"
 };
 
@@ -24,7 +28,24 @@ std::filesystem::path resolve_migrations_dir(const std::filesystem::path& cwd);
 /** *.sql をファイル名順に (JS の sort と同じ UTF-16 順。ファイル名は ASCII なのでバイト順と一致)。 */
 std::vector<std::string> list_migration_files(const std::filesystem::path& dir);
 
-/** 適用する。ディレクトリが無ければ何もしない (Node 版と同じ)。失敗は DbError / std::runtime_error。 */
-MigrateResult run_migrations(Database& db, const std::filesystem::path& dir, const MigrateLog& log);
+/** 利用先の登録状態を前提にする migration のまとまりを書いたファイル (migrations/ に置く)。 */
+inline constexpr const char* consumer_migrations_file = "consumer-migrations.json";
+
+/**
+ * CERNERE_MIGRATIONS_SKIP (カンマ区切り) → 適用しない version の集合 (migration-files.ts の resolveSkippedMigrations と同じ)。
+ * 各要素は consumer-migrations.json のまとまりの名前 (例: glab) か version そのもの。
+ * 知らない名前・存在しない version・形の崩れた manifest は std::runtime_error (綴りの誤りで黙って適用しない)。
+ */
+std::set<std::string> resolve_skipped_migrations(std::string_view raw, const std::vector<std::string>& known_versions,
+                                                 const std::optional<std::string>& consumer_manifest);
+/** migrations ディレクトリの manifest とファイル一覧から resolve_skipped_migrations する。 */
+std::set<std::string> skipped_migrations_from(const std::filesystem::path& dir, std::string_view raw);
+
+/**
+ * 適用する。ディレクトリが無ければ何もしない (Node 版と同じ)。失敗は DbError / std::runtime_error。
+ * skip にある version は適用せず _migrations にも記録しない。
+ */
+MigrateResult run_migrations(Database& db, const std::filesystem::path& dir, const MigrateLog& log,
+                             const std::set<std::string>& skip = {});
 
 } // namespace cr::io

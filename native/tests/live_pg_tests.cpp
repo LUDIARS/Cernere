@@ -1,6 +1,7 @@
 // io/pg と io/migrate を実際の Postgres で: 全 migration を空の DB に 2 回適用 (2 回目は何もしない)、
 // 失敗する文で止まる、_sqlx_migrations の取り込み、パラメータと NULL、取引の ROLLBACK。
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 
@@ -60,17 +61,24 @@ LAPILLI_TEST("transaction rolls back on exception") {
 	LAPILLI_CHECK(db().query("SELECT count(*) AS n FROM t").at(0, "n") == std::optional<std::string>("0"));
 }
 
-LAPILLI_TEST("repository migrations up to 074 apply on an empty database, twice") {
+LAPILLI_TEST("all repository migrations apply on an empty database with CERNERE_MIGRATIONS_SKIP=glab, twice") {
 	reset_schema();
-	const std::filesystem::path dir = test::fresh_db_migrations_dir();
+	const std::filesystem::path dir = test::env_or_empty("CR_MIGRATIONS_DIR");
+	const auto skip = io::skipped_migrations_from(dir, test::kFreshDbSkip);
+	LAPILLI_CHECK_EQ(skip.size(), std::size_t{5});
 	std::vector<std::string> log;
-	const auto first = io::run_migrations(db(), dir, [&](const std::string& l) { log.push_back(l); });
-	LAPILLI_CHECK(first.total_files > 60);
-	LAPILLI_CHECK_EQ(first.applied, first.total_files);
-	const auto second = io::run_migrations(db(), dir, [](const std::string&) {});
+	const auto first = io::run_migrations(db(), dir, [&](const std::string& l) { log.push_back(l); }, skip);
+	LAPILLI_CHECK(first.total_files > 70);
+	LAPILLI_CHECK_EQ(first.skipped_migrations, std::size_t{5});
+	LAPILLI_CHECK_EQ(first.applied + first.skipped_migrations, first.total_files);
+	LAPILLI_CHECK(std::find(log.begin(), log.end(), "[migrate] Skipped by CERNERE_MIGRATIONS_SKIP: 075_consolidate_glab_registration.sql") != log.end());
+	const auto second = io::run_migrations(db(), dir, [](const std::string&) {}, skip);
 	LAPILLI_CHECK_EQ(second.applied, std::size_t{0});
 	const auto n = db().query("SELECT count(*) AS n FROM _migrations");
-	LAPILLI_CHECK(n.at(0, "n") == std::optional<std::string>(std::to_string(first.total_files)));
+	LAPILLI_CHECK(n.at(0, "n") == std::optional<std::string>(std::to_string(first.applied)));
+	// 飛ばしたものは記録しない (後で利用先を登録してから外せば適用できる)。
+	const auto rec = db().query("SELECT count(*) AS n FROM _migrations WHERE left(version, 3) BETWEEN '075' AND '079'");
+	LAPILLI_CHECK(rec.at(0, "n") == std::optional<std::string>("0"));
 	// 主要な表ができている。
 	for (const char* table : {"users", "operation_logs", "user_profiles", "account_federations", "account_federation_members"}) {
 		const auto r = db().query("SELECT to_regclass($1)::text AS t", {std::string(table)});

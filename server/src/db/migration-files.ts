@@ -46,6 +46,52 @@ export function migrationVersion(file: string): string {
   return file.replace(".sql", "");
 }
 
+/** 利用先の登録状態を前提にする migration のまとまりを書いたファイル (migrations/ に置く)。 */
+export const CONSUMER_MIGRATIONS_FILE = "consumer-migrations.json";
+
+/**
+ * CERNERE_MIGRATIONS_SKIP (カンマ区切り) → 適用しない migration の version の集合。
+ * 各要素は consumer-migrations.json のまとまりの名前 (例: glab) か、version そのもの。
+ * 綴りの誤りで黙って何も飛ばさないよう、知らない名前・存在しない version は例外にする。
+ */
+export function resolveSkippedMigrations(
+  raw: string | undefined,
+  knownVersions: readonly string[],
+  consumerManifest: string | undefined,
+): Set<string> {
+  const skipped = new Set<string>();
+  const entries = (raw ?? "").split(",").map((e) => e.trim()).filter((e) => e.length > 0);
+  if (entries.length === 0) return skipped;
+  const known = new Set(knownVersions);
+  let groups: Record<string, unknown> = {};
+  if (consumerManifest !== undefined) {
+    const parsed = JSON.parse(consumerManifest) as { groups?: unknown };
+    if (parsed.groups !== undefined && (typeof parsed.groups !== "object" || parsed.groups === null || Array.isArray(parsed.groups))) {
+      throw new Error(`${CONSUMER_MIGRATIONS_FILE}: "groups" must be an object`);
+    }
+    groups = (parsed.groups ?? {}) as Record<string, unknown>;
+  }
+  for (const entry of entries) {
+    const versions = Object.prototype.hasOwnProperty.call(groups, entry) ? groups[entry] : [entry];
+    if (!Array.isArray(versions) || versions.some((v) => typeof v !== "string")) {
+      throw new Error(`${CONSUMER_MIGRATIONS_FILE}: group "${entry}" must be a list of versions`);
+    }
+    for (const version of versions as string[]) {
+      if (!known.has(version)) throw new Error(`CERNERE_MIGRATIONS_SKIP: unknown migration or group "${version}"`);
+      skipped.add(version);
+    }
+  }
+  return skipped;
+}
+
+/** migrations ディレクトリと環境変数から、適用しない version の集合を作る。 */
+export function skippedMigrationsFromEnv(migrationsDir: string, raw: string | undefined = process.env.CERNERE_MIGRATIONS_SKIP): Set<string> {
+  if (!raw || raw.trim() === "") return new Set();
+  const manifestPath = path.join(migrationsDir, CONSUMER_MIGRATIONS_FILE);
+  const manifest = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, "utf-8") : undefined;
+  return resolveSkippedMigrations(raw, listMigrationFiles(migrationsDir).map(migrationVersion), manifest);
+}
+
 /**
  * SQL テキストをステートメントに分割。
  *

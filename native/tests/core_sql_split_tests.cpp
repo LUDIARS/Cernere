@@ -1,6 +1,10 @@
 // core/sql_split: db/migration-files.ts の splitStatements / isIgnorableMigrationError と同じ結果。
 
+#include <set>
+#include <stdexcept>
+
 #include "core/sql_split.hpp"
+#include "io/migrate.hpp"
 #include "lapilli/test/check.hpp"
 
 namespace sql = cr::core::sql;
@@ -54,4 +58,40 @@ LAPILLI_TEST("ignorable SQLSTATEs match migration-files.ts") {
 LAPILLI_TEST("migration version") {
 	LAPILLI_CHECK_EQ(sql::migration_version("001_initial.sql"), std::string("001_initial"));
 	LAPILLI_CHECK_EQ(sql::migration_version("027_education-lab_vantan_user_profile.sql"), std::string("027_education-lab_vantan_user_profile"));
+}
+
+// ── CERNERE_MIGRATIONS_SKIP (migration-files.ts の resolveSkippedMigrations と同じ) ──
+
+namespace {
+const std::vector<std::string> kKnown = {"074_a", "075_b", "076_c", "080_d"};
+const std::optional<std::string> kManifest = std::string(R"({"description":"x","groups":{"glab":["075_b","076_c"]}})");
+} // namespace
+
+LAPILLI_TEST("migration skip: empty means nothing; groups and versions mix") {
+	LAPILLI_CHECK(cr::io::resolve_skipped_migrations("", kKnown, kManifest).empty());
+	LAPILLI_CHECK(cr::io::resolve_skipped_migrations(" , ", kKnown, kManifest).empty());
+	const auto glab = cr::io::resolve_skipped_migrations("glab", kKnown, kManifest);
+	LAPILLI_CHECK((glab == std::set<std::string>{"075_b", "076_c"}));
+	const auto mixed = cr::io::resolve_skipped_migrations(" 080_d ,glab", kKnown, kManifest);
+	LAPILLI_CHECK_EQ(mixed.size(), std::size_t{3});
+	// manifest が無くても version は指せる。
+	LAPILLI_CHECK_EQ(cr::io::resolve_skipped_migrations("074_a", kKnown, std::nullopt).size(), std::size_t{1});
+}
+
+LAPILLI_TEST("migration skip: unknown names and broken manifests are errors") {
+	const auto throws = [](std::string_view raw, const std::optional<std::string>& manifest) {
+		try {
+			cr::io::resolve_skipped_migrations(raw, kKnown, manifest);
+		} catch (const std::runtime_error&) {
+			return true;
+		}
+		return false;
+	};
+	LAPILLI_CHECK(throws("glba", kManifest));
+	LAPILLI_CHECK(throws("999_x", kManifest));
+	LAPILLI_CHECK(throws("glab", std::string(R"({"groups":{"glab":["999_missing"]}})")));
+	LAPILLI_CHECK(throws("glab", std::string(R"({"groups":{"glab":"075_b"}})")));
+	LAPILLI_CHECK(throws("glab", std::string(R"({"groups":[]})")));
+	LAPILLI_CHECK(throws("glab", std::string("{not json")));
+	LAPILLI_CHECK(throws("glab", std::nullopt));
 }

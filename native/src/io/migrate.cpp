@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <set>
+#include <stdexcept>
+
+#include <nlohmann/json.hpp>
 
 #include "core/sql_split.hpp"
 #include "lapilli/fs.hpp"
@@ -15,6 +18,14 @@ namespace {
 
 // 1 ファイルの上限 (最大の既存 migration は数十 KiB)。
 constexpr std::size_t max_migration_bytes = 4 * 1024 * 1024;
+constexpr std::size_t max_manifest_bytes = 64 * 1024;
+
+std::string trim(std::string_view s) {
+	const auto first = s.find_first_not_of(" \t\r\n");
+	if (first == std::string_view::npos) return {};
+	const auto last = s.find_last_not_of(" \t\r\n");
+	return std::string(s.substr(first, last - first + 1));
+}
 
 std::string head80(const std::string& stmt) {
 	// JS の slice(0, 80) は UTF-16 単位。
@@ -83,7 +94,66 @@ std::vector<std::string> list_migration_files(const fs::path& dir) {
 	return files;
 }
 
-MigrateResult run_migrations(Database& db, const fs::path& dir, const MigrateLog& log) {
+std::set<std::string> resolve_skipped_migrations(std::string_view raw, const std::vector<std::string>& known_versions,
+                                                 const std::optional<std::string>& consumer_manifest) {
+	std::set<std::string> skipped;
+	std::vector<std::string> entries;
+	std::size_t start = 0;
+	while (start <= raw.size()) {
+		const auto comma = raw.find(',', start);
+		const auto end = comma == std::string_view::npos ? raw.size() : comma;
+		auto entry = trim(raw.substr(start, end - start));
+		if (!entry.empty()) entries.push_back(std::move(entry));
+		if (comma == std::string_view::npos) break;
+		start = comma + 1;
+	}
+	if (entries.empty()) return skipped;
+	const std::set<std::string> known(known_versions.begin(), known_versions.end());
+	nlohmann::json groups = nlohmann::json::object();
+	if (consumer_manifest) {
+		nlohmann::json parsed;
+		try {
+			parsed = nlohmann::json::parse(*consumer_manifest);
+		} catch (const nlohmann::json::exception&) {
+			throw std::runtime_error(std::string(consumer_migrations_file) + ": invalid JSON");
+		}
+		if (!parsed.is_object()) throw std::runtime_error(std::string(consumer_migrations_file) + ": must be an object");
+		if (parsed.contains("groups")) {
+			if (!parsed["groups"].is_object()) throw std::runtime_error(std::string(consumer_migrations_file) + ": \"groups\" must be an object");
+			groups = parsed["groups"];
+		}
+	}
+	for (const auto& entry : entries) {
+		std::vector<std::string> versions;
+		if (groups.contains(entry)) {
+			const auto& list = groups[entry];
+			if (!list.is_array()) throw std::runtime_error(std::string(consumer_migrations_file) + ": group \"" + entry + "\" must be a list of versions");
+			for (const auto& v : list) {
+				if (!v.is_string()) throw std::runtime_error(std::string(consumer_migrations_file) + ": group \"" + entry + "\" must be a list of versions");
+				versions.push_back(v.get<std::string>());
+			}
+		} else {
+			versions.push_back(entry);
+		}
+		for (const auto& version : versions) {
+			if (known.count(version) == 0) throw std::runtime_error("CERNERE_MIGRATIONS_SKIP: unknown migration or group \"" + version + "\"");
+			skipped.insert(version);
+		}
+	}
+	return skipped;
+}
+
+std::set<std::string> skipped_migrations_from(const fs::path& dir, std::string_view raw) {
+	if (trim(raw).empty()) return {};
+	std::vector<std::string> versions;
+	for (const auto& file : list_migration_files(dir)) versions.push_back(core::sql::migration_version(file));
+	std::optional<std::string> manifest;
+	std::error_code ec;
+	if (fs::exists(dir / consumer_migrations_file, ec)) manifest = lapilli::fs::read_file_or_throw(dir / consumer_migrations_file, max_manifest_bytes);
+	return resolve_skipped_migrations(raw, versions, manifest);
+}
+
+MigrateResult run_migrations(Database& db, const fs::path& dir, const MigrateLog& log, const std::set<std::string>& skip) {
 	MigrateResult result;
 	db.query("CREATE TABLE IF NOT EXISTS _migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())");
 	result.imported_from_sqlx = import_from_sqlx(db);
@@ -104,6 +174,11 @@ MigrateResult run_migrations(Database& db, const fs::path& dir, const MigrateLog
 	for (const auto& file : files) {
 		const std::string version = core::sql::migration_version(file);
 		if (applied.count(version) != 0) continue;
+		if (skip.count(version) != 0) {
+			log("[migrate] Skipped by CERNERE_MIGRATIONS_SKIP: " + file);
+			++result.skipped_migrations;
+			continue;
+		}
 		const auto text = lapilli::fs::read_file_or_throw(dir / file, max_migration_bytes);
 		log("[migrate] Applying: " + file);
 		for (const auto& stmt : core::sql::split_statements(text)) {
@@ -126,7 +201,10 @@ MigrateResult run_migrations(Database& db, const fs::path& dir, const MigrateLog
 	if (result.applied > 0) {
 		log("[migrate] Applied " + std::to_string(result.applied) + " migration(s)");
 	} else {
-		log("[migrate] All " + std::to_string(files.size()) + " migrations already applied");
+		const std::string note = result.skipped_migrations > 0
+		                             ? " (" + std::to_string(result.skipped_migrations) + " skipped by CERNERE_MIGRATIONS_SKIP)"
+		                             : std::string();
+		log("[migrate] All " + std::to_string(files.size() - result.skipped_migrations) + " migrations already applied" + note);
 	}
 	return result;
 }

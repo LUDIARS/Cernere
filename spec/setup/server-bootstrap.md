@@ -17,6 +17,22 @@
 `npm run dev` / `dev:server` / `dev:front` は注入済み環境向けです。`.env` 生成や dotenv 経由の読み込みは行いません。サービス操作は Excubitor 経由で行います。
 `LISTEN_PORT` が待受ポート、`FRONTEND_URL` がブラウザの origin です。`LISTEN_ADDR` は config が読みません。
 
+### 新しい環境の migration (利用先の migration を飛ばす)
+
+起動時の migration には、利用先サービスの登録状態を前提にするものがある (例: GLab 統合の 075〜079 は `glab` の登録が済んでいる前提)。
+これを空の DB に流すと `GLab consolidation rolled back (SQLSTATE P0001)` などで止まる。
+利用先の登録なしで新しい環境を立ち上げるときは、`CERNERE_MIGRATIONS_SKIP` で飛ばす。
+
+| 値 | 意味 |
+|---|---|
+| (未設定) | 全 migration を適用する (従来どおり) |
+| `glab` | `migrations/consumer-migrations.json` の `glab` に並ぶ migration (075〜079) を飛ばす |
+| `glab,074_education_lab_signup_fields` | まとまりの名前と version をカンマ区切りで混ぜられる |
+
+- 飛ばした migration は適用せず、`_migrations` にも記録しない。利用先を登録してから外せば、次の起動で適用される。
+- 知らない名前や存在しない version を書くと、起動時の migration が失敗する (綴りの誤りで黙って適用しないため)。
+- `npm --prefix server run migrate:dry-run` と C++ 版の `cernere-migrate` も同じ値に従う。
+
 ## 拠点への導入 (Excubitor bootstrap)
 
 別拠点へは Excubitor の `action=bootstrap` で clone・セットアップします (契約の正本は Castra の `.agents/skills/service-bootstrap/SKILL.md`)。
@@ -69,3 +85,4 @@ workload 認証局の `POST /api/workload/*` は別ポートの HTTPS 待受だ�
 | port を変えても反映されない | catalog と `LISTEN_PORT` を確認する。 |
 | `Workload TLS listener requires ...` | workload TLS の 3 設定を全て揃えるか全て外す ([workload-deploy.md](workload-deploy.md))。 |
 | 起動時に `[migrate] Failed to apply` | 直前 build に戻し、`npm --prefix server run migrate:dry-run` で再現する ([workload-deploy.md](workload-deploy.md))。 |
+| 新しい環境で `GLab consolidation rolled back (SQLSTATE P0001)` | 利用先 (GLab) の登録がない。`CERNERE_MIGRATIONS_SKIP=glab` で飛ばす (上の「新しい環境の migration」)。 |

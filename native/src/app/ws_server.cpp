@@ -503,24 +503,33 @@ private:
 
 	/**
 	 * 連携しているアカウントのセッションも同じ利用者として届ける (account-federation §3)。
-	 * 連携の番号 (subject) と全アカウント。連携していなければ自分だけ。
-	 * Node 版は連携から外れた founder にも旧連携のアカウントを返す (accountIdsForSubjectOrUser が subject_id でも引く) が、
-	 * C++ 版は所属している連携だけを見る (PORTING.md §4・§7-8)。
+	 * Node 版 (handler.ts) と同じく subject は serviceSubjectId、宛先は accountIdsForSubjectOrUser:
+	 *   - 連携に属していれば、その連携の番号と全メンバー
+	 *   - 属していなくても、自分の id が連携の番号のまま残っていれば (外れた founder) その連携の全メンバー
+	 *   - どちらでもなければ自分だけ
 	 */
 	RelayGroup relay_group(const std::string& user_id) {
-		RelayGroup group{user_id, {user_id}};
-		const auto rows = server_->deps.db.query(
-		    "SELECT f.subject_id::text AS subject_id, m2.user_id::text AS member "
-		    "FROM account_federation_members m "
-		    "JOIN account_federations f ON f.id = m.federation_id "
-		    "JOIN account_federation_members m2 ON m2.federation_id = f.id "
-		    "WHERE m.user_id = $1",
+		auto& db = server_->deps.db;
+		const auto members_of = [&db](const std::string& federation_id) {
+			std::vector<std::string> ids;
+			const auto rows = db.query(
+			    "SELECT user_id::text AS member FROM account_federation_members WHERE federation_id = $1", {federation_id});
+			for (std::size_t i = 0; i < rows.size(); ++i) ids.push_back(rows.at(i, "member").value_or(""));
+			return ids;
+		};
+		const auto membership = db.query(
+		    "SELECT f.id::text AS federation_id, f.subject_id::text AS subject_id "
+		    "FROM account_federation_members m JOIN account_federations f ON f.id = m.federation_id "
+		    "WHERE m.user_id = $1 LIMIT 1",
 		    {user_id});
-		if (rows.empty()) return group;
-		group.subject = rows.at(0, "subject_id").value_or(user_id);
-		group.account_ids.clear();
-		for (std::size_t i = 0; i < rows.size(); ++i) group.account_ids.push_back(rows.at(i, "member").value_or(""));
-		return group;
+		if (!membership.empty()) {
+			return RelayGroup{membership.at(0, "subject_id").value_or(user_id),
+			                  members_of(membership.at(0, "federation_id").value_or(""))};
+		}
+		const auto owned = db.query("SELECT id::text AS federation_id FROM account_federations WHERE subject_id = $1 LIMIT 1",
+		                            {user_id});
+		if (owned.empty()) return RelayGroup{user_id, {user_id}};
+		return RelayGroup{user_id, members_of(owned.at(0, "federation_id").value_or(""))};
 	}
 
 	struct Task {

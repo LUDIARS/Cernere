@@ -2,6 +2,7 @@
 // JWT で接続 → connected、ping/pong、module_request (profile)、operation_logs、relay の範囲、session_id での再接続、
 // 失効 (auth_epoch の変更) で 1008、ゲストの制限と 429、/health・404。
 
+#include <filesystem>
 #include <thread>
 
 #include <boost/asio/connect.hpp>
@@ -38,6 +39,9 @@ namespace {
 const std::string user_a = "aaaaaaaa-0000-4000-8000-000000000001";
 const std::string user_b = "bbbbbbbb-0000-4000-8000-000000000002";
 const std::string user_f = "ffffffff-0000-4000-8000-000000000003";
+// 外れた founder: user_c の id を番号に持つ連携に、user_c 自身は属していない (メンバーは user_d だけ)。
+const std::string user_c = "cccccccc-1111-4000-8000-000000000004";
+const std::string user_d = "dddddddd-0000-4000-8000-000000000005";
 
 struct World {
 	app::Config config;
@@ -53,9 +57,11 @@ struct World {
 		config.jwt_secret = "live-ws-secret";
 		config.frontend_url = "http://localhost:5173";
 		db.exec_script("DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;");
-		io::run_migrations(db, test::fresh_db_migrations_dir(), [](const std::string&) {});
+		const std::filesystem::path migrations = test::env_or_empty("CR_MIGRATIONS_DIR");
+		io::run_migrations(db, migrations, [](const std::string&) {}, io::skipped_migrations_from(migrations, test::kFreshDbSkip));
 		for (const auto& [id, login, status] : {std::tuple{user_a, "alice", "active"}, std::tuple{user_b, "bob", "active"},
-		                                        std::tuple{user_f, "alice2", "active"}}) {
+		                                        std::tuple{user_f, "alice2", "active"}, std::tuple{user_c, "carol", "active"},
+		                                        std::tuple{user_d, "dave", "active"}}) {
 			db.query("INSERT INTO users (id, login, display_name, role, access_status) VALUES ($1, $2, $2, 'general', $3)",
 			         {id, std::string(login), std::string(status)});
 		}
@@ -66,6 +72,10 @@ struct World {
 			db.query("INSERT INTO account_federation_members (federation_id, user_id, joined_via) VALUES ($1, $2, $3)",
 			         {std::string("cccccccc-0000-4000-8000-000000000009"), u, std::string(via)});
 		}
+		db.query("INSERT INTO account_federations (id, subject_id, primary_user_id) VALUES ($1, $2, $3)",
+		         {std::string("cccccccc-0000-4000-8000-00000000000a"), user_c, user_d});
+		db.query("INSERT INTO account_federation_members (federation_id, user_id, joined_via) VALUES ($1, $2, 'qr_new_device')",
+		         {std::string("cccccccc-0000-4000-8000-00000000000a"), user_d});
 		sessions = std::make_unique<app::SessionStore>(redis, db, config);
 		dispatcher = std::make_unique<app::Dispatcher>(db, *sessions, config);
 		app::register_phase1_commands(*dispatcher);
@@ -270,6 +280,20 @@ LAPILLI_TEST("relay: own sessions and federated account; other users refused") {
 	LAPILLI_CHECK_EQ(a1.read_skip_ping()["code"].get<std::string>(), std::string("relay_forbidden"));
 	// b1 には何も届いていない: 次に届くのは ping だけ。
 	LAPILLI_CHECK_EQ(b1.read()["type"].get<std::string>(), std::string("ping"));
+}
+
+LAPILLI_TEST("relay: a detached founder still reaches its former federation (same as Node)") {
+	auto& w = world();
+	Client c1, d1;
+	c1.connect(w.port, "/auth", "bearer, " + w.token_for(user_c));
+	const std::string sid_c1 = c1.read()["session_id"].get<std::string>();
+	d1.connect(w.port, "/auth", "bearer, " + w.token_for(user_d));
+	d1.read();
+	c1.send(Json{{"type", "relay"}, {"target", Json{{"user", user_d}}}, {"payload", 7}});
+	const Json got = d1.read_skip_ping();
+	LAPILLI_CHECK_EQ(got["type"].get<std::string>(), std::string("relayed"));
+	LAPILLI_CHECK_EQ(got["from_session"].get<std::string>(), sid_c1);
+	LAPILLI_CHECK(got["payload"] == 7);
 }
 
 LAPILLI_TEST("reconnect with session id, and revocation closes with 1008") {

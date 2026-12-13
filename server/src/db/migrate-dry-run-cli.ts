@@ -12,7 +12,7 @@ import path from "node:path";
 import postgres from "postgres";
 import { config } from "../config.js";
 import { dryRunMigrations, type PendingMigration } from "./migration-dry-run.js";
-import { listMigrationFiles, migrationVersion, resolveMigrationsDir, splitStatements } from "./migration-files.js";
+import { listMigrationFiles, migrationVersion, resolveMigrationsDir, skippedMigrationsFromEnv, splitStatements } from "./migration-files.js";
 
 async function appliedVersions(sql: postgres.Sql): Promise<Set<string>> {
   const [{ present }] = await sql<{ present: boolean }[]>`
@@ -24,8 +24,9 @@ async function appliedVersions(sql: postgres.Sql): Promise<Set<string>> {
 }
 
 function pendingMigrations(dir: string, applied: ReadonlySet<string>): PendingMigration[] {
+  const skipped = skippedMigrationsFromEnv(dir);
   return listMigrationFiles(dir)
-    .filter((file) => !applied.has(migrationVersion(file)))
+    .filter((file) => !applied.has(migrationVersion(file)) && !skipped.has(migrationVersion(file)))
     .map((file) => ({
       version: migrationVersion(file),
       statements: splitStatements(fs.readFileSync(path.join(dir, file), "utf-8")),

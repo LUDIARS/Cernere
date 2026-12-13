@@ -17,6 +17,7 @@ import {
   isIgnorableMigrationError,
   listMigrationFiles,
   resolveMigrationsDir,
+  skippedMigrationsFromEnv,
   splitStatements,
 } from "./migration-files.js";
 
@@ -50,11 +51,17 @@ export async function runMigrations(): Promise<void> {
     }
 
     const files = listMigrationFiles(migrationsDir);
+    // 利用先の登録状態を前提にする migration は CERNERE_MIGRATIONS_SKIP で飛ばせる (記録しない)。
+    const skipped = skippedMigrationsFromEnv(migrationsDir);
 
     let appliedCount = 0;
     for (const file of files) {
       const version = file.replace(".sql", "");
       if (appliedSet.has(version)) {
+        continue;
+      }
+      if (skipped.has(version)) {
+        console.log(`[migrate] Skipped by CERNERE_MIGRATIONS_SKIP: ${file}`);
         continue;
       }
 
@@ -89,7 +96,8 @@ export async function runMigrations(): Promise<void> {
     if (appliedCount > 0) {
       console.log(`[migrate] Applied ${appliedCount} migration(s)`);
     } else {
-      console.log(`[migrate] All ${files.length} migrations already applied`);
+      const note = skipped.size > 0 ? ` (${skipped.size} skipped by CERNERE_MIGRATIONS_SKIP)` : "";
+      console.log(`[migrate] All ${files.length - skipped.size} migrations already applied${note}`);
     }
   } finally {
     await sql.end();

@@ -1,0 +1,12 @@
+{
+  "description": "利用先サービス (consumer) の登録状態を前提にする migration のまとまり。CERNERE_MIGRATIONS_SKIP にまとまりの名前 (または version) を並べると、その migration を適用せず _migrations にも記録しない。新しい環境を利用先の登録なしで立ち上げるためのもの。",
+  "groups": {
+    "glab": [
+      "075_consolidate_glab_registration",
+      "076_glab_signup_field_history",
+      "077_remove_retired_educationlab",
+      "078_glab_profile_columns",
+      "079_glab_alumni_registration"
+    ]
+  }
+}
