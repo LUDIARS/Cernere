@@ -1,0 +1,59 @@
+// cernere-server: C++ 版の常駐サーバ (段階 1 の範囲は PORTING.md §5)。
+// 起動順は index.ts に合わせる: 設定 (足りなければ拒否) → Postgres / Redis の疎通 → 待受。
+// migration は起動時には流さない (cernere-migrate を先に。Node 版との並行稼働中に二重に適用しないため)。
+
+#include <iostream>
+
+#include "app/config.hpp"
+#include "app/dispatch.hpp"
+#include "app/session_registry.hpp"
+#include "app/session_store.hpp"
+#include "app/ws_server.hpp"
+#include "io/pg.hpp"
+#include "io/redis.hpp"
+
+int main() {
+	using namespace cr;
+	try {
+		const app::Config config = app::load_config(core::process_env());
+		io::PgPool db(config.database_url);
+		if (!db.ping()) {
+			std::cerr << "[cernere] database is not reachable\n";
+			return 1;
+		}
+		io::Redis redis(io::parse_redis_url(config.redis_url, config.redis_db));
+		if (!redis.ping()) {
+			std::cerr << "[cernere] redis is not reachable\n";
+			return 1;
+		}
+		std::cout << "[redis] Connected" << std::endl;
+		app::SessionStore sessions(redis, db, config);
+		app::SessionRegistry registry;
+		app::Dispatcher dispatcher(db, sessions, config);
+		app::register_phase1_commands(dispatcher);
+
+		app::WsServer server({config, db, redis, sessions, dispatcher, registry});
+		const auto port = static_cast<unsigned short>(config.listen_port);
+		if (config.listen_hosts.empty()) {
+			server.listen("0.0.0.0", port);
+			try {
+				server.listen("::", port);
+			} catch (const std::exception&) {
+				// IPv6 が無い環境では IPv4 だけで待ち受ける。
+			}
+			std::cout << "[cernere] listening on http://localhost:" << port << std::endl;
+		} else {
+			for (const auto& host : config.listen_hosts) {
+				server.listen(host, port);
+				std::cout << "[cernere] listening on http://" << (host.find(':') != std::string::npos ? "[" + host + "]" : host)
+				          << ":" << port << std::endl;
+			}
+		}
+		server.start();
+		server.run_until_signal();
+		return 0;
+	} catch (const std::exception& e) {
+		std::cerr << "[cernere] fatal: " << e.what() << "\n";
+		return 1;
+	}
+}

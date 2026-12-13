@@ -1,0 +1,65 @@
+// core/env と app/config: config.ts / redis-db.ts の規則。
+
+#include <map>
+
+#include "app/config.hpp"
+#include "core/env.hpp"
+#include "lapilli/test/check.hpp"
+
+using namespace cr;
+
+namespace {
+
+core::EnvSource env_of(std::map<std::string, std::string> values) {
+	return [values = std::move(values)](const std::string& key) -> std::optional<std::string> {
+		const auto it = values.find(key);
+		if (it == values.end()) return std::nullopt;
+		return it->second;
+	};
+}
+
+} // namespace
+
+LAPILLI_TEST("env helpers") {
+	const auto env = env_of({{"A", "x"}, {"EMPTY", ""}, {"B1", "1"}, {"BT", "true"}, {"BY", "yes"}, {"N", "42"}, {"BADN", "42x"}});
+	LAPILLI_CHECK_EQ(core::env_string(env, "A", std::nullopt), std::string("x"));
+	LAPILLI_CHECK_EQ(core::env_string(env, "EMPTY", std::string("fb")), std::string(""));
+	LAPILLI_CHECK_EQ(core::env_string(env, "MISSING", std::string("fb")), std::string("fb"));
+	LAPILLI_CHECK_THROWS_AS(core::env_string(env, "MISSING", std::nullopt), core::ConfigError);
+	LAPILLI_CHECK(core::env_bool(env, "B1") && core::env_bool(env, "BT") && !core::env_bool(env, "BY"));
+	LAPILLI_CHECK(core::env_bool(env, "EMPTY", true));
+	LAPILLI_CHECK_EQ(core::env_int(env, "N", 1, 1, 65535), 42LL);
+	LAPILLI_CHECK_EQ(core::env_int(env, "MISSING", 8080, 1, 65535), 8080LL);
+	LAPILLI_CHECK_THROWS_AS(core::env_int(env, "BADN", 1, 1, 65535), core::ConfigError);
+	LAPILLI_CHECK_THROWS_AS(core::env_int(env_of({{"P", "65536"}}), "P", 1, 1, 65535), core::ConfigError);
+	LAPILLI_CHECK_THROWS_AS(core::env_int(env_of({{"P", "99999999999999999999999"}}), "P", 1, 1, 65535), core::ConfigError);
+}
+
+LAPILLI_TEST("REDIS_DB") {
+	LAPILLI_CHECK(!app::read_redis_db(env_of({})));
+	LAPILLI_CHECK(!app::read_redis_db(env_of({{"REDIS_DB", "  "}})));
+	LAPILLI_CHECK(app::read_redis_db(env_of({{"REDIS_DB", "15"}})) == std::optional<int>(15));
+	LAPILLI_CHECK_THROWS_AS(app::read_redis_db(env_of({{"REDIS_DB", "16"}})), core::ConfigError);
+	LAPILLI_CHECK_THROWS_AS(app::read_redis_db(env_of({{"REDIS_DB", "-1"}})), core::ConfigError);
+	LAPILLI_CHECK_THROWS_AS(app::read_redis_db(env_of({{"REDIS_DB", "1.5"}})), core::ConfigError);
+}
+
+LAPILLI_TEST("config: JWT_SECRET has no fallback") {
+	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of({})), core::ConfigError);
+	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of({{"JWT_SECRET", ""}})), core::ConfigError);
+	const auto c = app::load_config(env_of({{"JWT_SECRET", "s"}}));
+	LAPILLI_CHECK_EQ(c.listen_port, 8080);
+	LAPILLI_CHECK(c.is_development && !c.is_production);
+	LAPILLI_CHECK_EQ(c.redis_url, std::string("redis://127.0.0.1:6379"));
+}
+
+LAPILLI_TEST("config: production requires LISTEN_HOST; device sessions are refused in this build") {
+	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of({{"JWT_SECRET", "s"}, {"CERNERE_ENV", "production"}})), core::ConfigError);
+	const auto prod = app::load_config(env_of({{"JWT_SECRET", "s"}, {"CERNERE_ENV", "prod"}, {"LISTEN_HOST", "127.0.0.1"}}));
+	LAPILLI_CHECK(prod.is_production && !prod.is_development);
+	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of({{"JWT_SECRET", "s"}, {"CERNERE_DEVICE_SESSIONS_ENABLED", "true"}})), core::ConfigError);
+	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of({{"JWT_SECRET", "s"}, {"CERNERE_TRUSTED_PROXIES", "x"}})), core::ConfigError);
+	// APP_ENV が CERNERE_ENV の代わりに読まれる。
+	const auto test = app::load_config(env_of({{"JWT_SECRET", "s"}, {"APP_ENV", "test"}}));
+	LAPILLI_CHECK(!test.is_production && !test.is_development);
+}

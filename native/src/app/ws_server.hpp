@@ -1,0 +1,67 @@
+#pragma once
+// HTTP と /auth WebSocket の受け口 (uWebSockets.js の app.ts / ws/handler.ts の置き換え。Boost.Beast)。
+//
+// スレッドの分け方: ネットワーク I/O は io_context (各接続の strand)、Redis / Postgres を使う処理は worker の
+// thread_pool で行う。1 接続の受信・イベント配送・ping は接続ごとの待ち行列で 1 つずつ順に処理する
+// (session-registry.ts の「ソケットごとに直列化し、届ける直前に再検証」と同じ順序の保証)。
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "app/config.hpp"
+#include "app/dispatch.hpp"
+#include "app/session_registry.hpp"
+#include "app/session_store.hpp"
+#include "core/guest_slots.hpp"
+
+namespace cr::app {
+
+struct ServerLimits {
+	std::size_t http_header_bytes = 16 * 1024;
+	std::size_t http_body_bytes = 256 * 1024;
+	/** /auth の 1 メッセージ (app.ts の maxPayloadLength)。 */
+	std::size_t ws_max_message_bytes = 1024 * 1024;
+	std::chrono::seconds ws_idle_timeout{120};
+	std::chrono::milliseconds ping_interval{30'000};
+	/** 1 接続で処理待ちにできるメッセージ・イベントの数。超えたら 1008 で切る。 */
+	std::size_t ws_max_pending = 64;
+	std::size_t max_connections = 10'000;
+	core::GuestLimits guest;
+	unsigned io_threads = 2;
+	unsigned worker_threads = 8;
+};
+
+struct ServerDeps {
+	const Config& config;
+	io::Database& db;
+	io::Redis& redis;
+	SessionStore& sessions;
+	Dispatcher& dispatcher;
+	SessionRegistry& registry;
+};
+
+class WsServer {
+public:
+	WsServer(ServerDeps deps, ServerLimits limits = {});
+	~WsServer();
+	WsServer(const WsServer&) = delete;
+	WsServer& operator=(const WsServer&) = delete;
+
+	/** host:port で待ち受ける (port 0 は空きポート)。実際のポートを返す。失敗は std::runtime_error。 */
+	unsigned short listen(const std::string& host, unsigned short port);
+	/** I/O スレッドと worker を動かす (戻る)。 */
+	void start();
+	/** 止めて、スレッドを待つ。 */
+	void stop();
+	/** SIGINT / SIGTERM まで待ってから止める。 */
+	void run_until_signal();
+
+	struct Impl;
+
+private:
+	std::shared_ptr<Impl> impl_;
+};
+
+} // namespace cr::app

@@ -1,0 +1,796 @@
+#include "app/ws_server.hpp"
+
+#include <atomic>
+#include <deque>
+#include <functional>
+#include <iostream>
+#include <mutex>
+#include <unordered_map>
+#include <optional>
+#include <thread>
+
+#include <boost/asio/bind_executor.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/ip/v6_only.hpp>
+#include <openssl/crypto.h>
+#include <boost/asio/post.hpp>
+#include <boost/asio/signal_set.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/strand.hpp>
+#include <boost/beast/core.hpp>
+#include <boost/beast/http.hpp>
+#include <boost/beast/websocket.hpp>
+
+#include "core/client_ip.hpp"
+#include "core/jwt.hpp"
+#include "core/time.hpp"
+#include "core/ws_protocol.hpp"
+#include "lapilli/url.hpp"
+
+namespace cr::app {
+
+namespace asio = boost::asio;
+namespace beast = boost::beast;
+namespace http = beast::http;
+namespace websocket = beast::websocket;
+using tcp = asio::ip::tcp;
+
+namespace {
+
+using Request = http::request<http::string_body>;
+using Response = http::response<http::string_body>;
+
+Response json_response(const Config& config, http::status status, const Json& body, unsigned version, bool keep_alive) {
+	Response res{status, version};
+	res.set(http::field::content_type, "application/json");
+	res.set(http::field::access_control_allow_origin, config.frontend_url);
+	res.set(http::field::access_control_allow_credentials, "true");
+	res.keep_alive(keep_alive);
+	res.body() = lapilli::json::stringify(body);
+	res.prepare_payload();
+	return res;
+}
+
+Response text_response(http::status status, std::string body, unsigned version) {
+	Response res{status, version};
+	res.set(http::field::content_type, "text/plain");
+	res.keep_alive(false);
+	res.body() = std::move(body);
+	res.prepare_payload();
+	return res;
+}
+
+std::string peer_address(const tcp::socket& socket) {
+	boost::system::error_code ec;
+	const auto ep = socket.remote_endpoint(ec);
+	return ec ? std::string() : ep.address().to_string();
+}
+
+void log_line(const std::string& line) {
+	// 1 行ずつ書く (複数スレッドの行が混ざらないよう 1 回の書き込みで)。
+	std::cout << (line + "\n") << std::flush;
+}
+
+} // namespace
+
+// ── 共有の状態 ───────────────────────────────────────────────
+
+struct WsServer::Impl : std::enable_shared_from_this<WsServer::Impl> {
+	Impl(ServerDeps d, ServerLimits l) : deps(d), limits(l), guests(l.guest) {}
+
+	ServerDeps deps;
+	ServerLimits limits;
+	asio::io_context ioc;
+	std::optional<asio::executor_work_guard<asio::io_context::executor_type>> guard;
+	// 仕事 (DB / Redis を待つ処理) 用。thread_pool ではなく自前のスレッドにして、
+	// 終わるときに OpenSSL のスレッドごとの状態を解放する (OPENSSL_thread_stop)。
+	asio::io_context workers;
+	std::optional<asio::executor_work_guard<asio::io_context::executor_type>> workers_guard;
+	std::vector<std::thread> worker_threads;
+	std::vector<std::thread> threads;
+	std::vector<std::shared_ptr<tcp::acceptor>> acceptors;
+	core::GuestSlots guests;
+	std::atomic<std::size_t> connections{0};
+	std::atomic<bool> stopping{false};
+
+	// 止めるときに切る接続の一覧 (HTTP / WS)。値はその接続のソケットを自分の executor で閉じる関数。
+	// 閉じないまま io_context を止めると、待ち中の handler → 接続 → Impl → io_context の循環で残る。
+	std::mutex live_mu;
+	std::uint64_t next_live_id = 0;
+	std::unordered_map<std::uint64_t, std::function<void()>> live;
+
+	std::uint64_t track(std::function<void()> abort) {
+		std::lock_guard lock(live_mu);
+		const auto id = ++next_live_id;
+		live.emplace(id, std::move(abort));
+		return id;
+	}
+	void untrack(std::uint64_t id) {
+		std::lock_guard lock(live_mu);
+		live.erase(id);
+	}
+	void abort_all() {
+		std::vector<std::function<void()>> aborts;
+		{
+			std::lock_guard lock(live_mu);
+			for (auto& [id, fn] : live) aborts.push_back(fn);
+		}
+		for (auto& fn : aborts) fn();
+	}
+
+	void do_accept(const std::shared_ptr<tcp::acceptor>& acceptor);
+	asio::io_context& pool() { return workers; }
+};
+
+namespace {
+
+// 接続数の数え上げ (HTTP / WS どちらでも 1 本)。
+struct ConnectionSlot {
+	std::shared_ptr<WsServer::Impl> server;
+	explicit ConnectionSlot(std::shared_ptr<WsServer::Impl> s) : server(std::move(s)) {}
+	ConnectionSlot(const ConnectionSlot&) = delete;
+	ConnectionSlot& operator=(const ConnectionSlot&) = delete;
+	~ConnectionSlot() { server->connections.fetch_sub(1); }
+};
+
+// ── /auth WebSocket の 1 接続 ─────────────────────────────────
+
+class WsSession final : public SessionSink, public std::enable_shared_from_this<WsSession> {
+public:
+	struct Identity {
+		std::string user_id;
+		std::string session_id;
+		bool is_guest = false;
+		std::optional<std::string> guest_source; // ゲスト枠を取った接続元 (閉じる・昇格で返す)
+		std::optional<std::string> ip;
+	};
+
+	WsSession(std::shared_ptr<WsServer::Impl> server, std::unique_ptr<ConnectionSlot> slot, beast::tcp_stream&& stream,
+	          Identity identity)
+	    : server_(std::move(server)), slot_(std::move(slot)), ws_(std::move(stream)), ping_timer_(ws_.get_executor()),
+	      guest_timer_(ws_.get_executor()), id_(std::move(identity)) {}
+	WsSession(const WsSession&) = delete;
+	WsSession& operator=(const WsSession&) = delete;
+	~WsSession() override {
+		if (live_id_ != 0) server_->untrack(live_id_);
+	}
+
+	void accept(Request req, std::optional<std::string> echo_protocol) {
+		live_id_ = server_->track([weak = weak_from_this()] {
+			if (auto self = weak.lock()) self->abort();
+		});
+		if (server_->stopping.load()) {
+			if (id_.guest_source) server_->guests.release(*id_.guest_source);
+			beast::error_code ignored;
+			beast::get_lowest_layer(ws_).socket().close(ignored);
+			return;
+		}
+		beast::get_lowest_layer(ws_).expires_never();
+		websocket::stream_base::timeout timeouts{};
+		timeouts.handshake_timeout = std::chrono::seconds(30);
+		timeouts.idle_timeout = server_->limits.ws_idle_timeout;
+		timeouts.keep_alive_pings = false;
+		ws_.set_option(timeouts);
+		ws_.set_option(websocket::stream_base::decorator([echo = std::move(echo_protocol)](websocket::response_type& res) {
+			// 値を含む生ヘッダは返さず、認識したスキーム名だけを echo する (app.ts と同じ)。
+			if (echo) res.set(http::field::sec_websocket_protocol, *echo);
+		}));
+		ws_.read_message_max(server_->limits.ws_max_message_bytes);
+		ws_.text(true);
+		ws_.async_accept(req, beast::bind_front_handler(&WsSession::on_accept, shared_from_this()));
+	}
+
+	// SessionSink: 他のセッションからのイベント (relay など)。届ける直前にセッションを再検証する。
+	void deliver(Json message) override {
+		auto self = shared_from_this();
+		enqueue([self, message = std::move(message)]() mutable {
+			if (self->closed_.load()) return;
+			try {
+				const auto session = self->server_->deps.sessions.get_session(self->id_.session_id);
+				if (self->closed_.load()) return;
+				if (!session || session->user_id != self->id_.user_id) {
+					self->close(1008, "Session revoked");
+					return;
+				}
+				self->send(message);
+			} catch (const std::exception&) {
+				// 認可を確かめられないときは届けない (session-registry.ts と同じ)。
+			}
+		}, false);
+	}
+
+	void close(int code, const std::string& reason) override {
+		auto self = shared_from_this();
+		asio::post(ws_.get_executor(), [self, code, reason] {
+			if (self->closed_.load() || self->closing_) return;
+			self->closing_ = true;
+			self->close_reason_ = websocket::close_reason(static_cast<websocket::close_code>(code), reason);
+			if (self->write_queue_.empty()) self->do_close();
+		});
+	}
+
+private:
+	// サーバを止めるとき: ソケットを閉じ、待ち中の読み書き・タイマーを終わらせる (後始末は on_closed が行う)。
+	void abort() {
+		asio::post(ws_.get_executor(), [self = shared_from_this()] {
+			beast::error_code ignored;
+			beast::get_lowest_layer(self->ws_).socket().close(ignored);
+			self->ping_timer_.cancel();
+			self->guest_timer_.cancel();
+		});
+	}
+
+	// ── 接続ごとの処理待ち行列 (worker で 1 つずつ) ──
+	void enqueue(std::function<void()> task, bool counts) {
+		bool start = false;
+		{
+			std::lock_guard lock(inbox_mu_);
+			if (counts && pending_messages_ >= server_->limits.ws_max_pending) {
+				overflow_ = true;
+			} else {
+				if (counts) ++pending_messages_;
+				inbox_.push_back({std::move(task), counts});
+				if (!draining_) {
+					draining_ = true;
+					start = true;
+				}
+			}
+		}
+		if (overflow_) {
+			close(1008, "Too many pending messages");
+			return;
+		}
+		if (start) asio::post(server_->pool(), [self = shared_from_this()] { self->drain(); });
+	}
+
+	void drain() {
+		for (;;) {
+			Task task;
+			{
+				std::lock_guard lock(inbox_mu_);
+				if (inbox_.empty()) {
+					draining_ = false;
+					return;
+				}
+				task = std::move(inbox_.front());
+				inbox_.pop_front();
+				if (task.counts) --pending_messages_;
+			}
+			try {
+				task.fn();
+			} catch (const std::exception& e) {
+				log_line(std::string("[ws] task failed: ") + e.what());
+			}
+		}
+	}
+
+	// ── 送信 (worker から呼ぶ。strand に移して書き込み待ち行列へ) ──
+	void send(const Json& message) {
+		auto text = std::make_shared<std::string>(lapilli::json::stringify(message));
+		auto self = shared_from_this();
+		asio::post(ws_.get_executor(), [self, text] {
+			if (self->closed_.load() || self->closing_) return;
+			self->write_queue_.push_back(text);
+			if (self->write_queue_.size() == 1) self->do_write();
+		});
+	}
+
+	void do_write() {
+		ws_.async_write(asio::buffer(*write_queue_.front()), beast::bind_front_handler(&WsSession::on_write, shared_from_this()));
+	}
+
+	void on_write(beast::error_code ec, std::size_t) {
+		if (ec) return on_closed();
+		write_queue_.pop_front();
+		if (!write_queue_.empty()) return do_write();
+		if (closing_) do_close();
+	}
+
+	void do_close() {
+		ws_.async_close(close_reason_, [self = shared_from_this()](beast::error_code) { self->on_closed(); });
+	}
+
+	void on_accept(beast::error_code ec) {
+		if (ec) {
+			// 握手に失敗したゲストの枠は返す。
+			if (id_.guest_source) server_->guests.release(*id_.guest_source);
+			return;
+		}
+		auto self = shared_from_this();
+		enqueue([self] { self->on_open(); }, false);
+		do_read();
+	}
+
+	void on_open() {
+		if (id_.is_guest) {
+			send(core::ws::guest_connected_message(id_.session_id));
+			auto self = shared_from_this();
+			asio::post(ws_.get_executor(), [self] {
+				self->guest_timer_.expires_after(self->server_->limits.guest.lifetime);
+				self->guest_timer_.async_wait([self](beast::error_code ec) {
+					if (ec) return;
+					if (!self->closed_.load() && self->id_.is_guest && !self->promoted_) self->close(1008, "Guest session expired");
+				});
+			});
+			return;
+		}
+		server_->deps.registry.register_session(id_.session_id, id_.user_id, shared_from_this());
+		UserFullState state;
+		state.user_id = id_.user_id;
+		state.session_id = id_.session_id;
+		state.last_ping_at = static_cast<double>(core::now_ms() / 1000);
+		try {
+			server_->deps.sessions.set_user_state(state);
+		} catch (const std::exception& e) {
+			log_line(std::string("[ws] set_user_state failed: ") + e.what());
+		}
+		send(core::ws::connected_message(id_.session_id, state.to_json()));
+		log_line("[ws] connect user=" + id_.user_id + " sid=" + id_.session_id);
+		start_ping();
+	}
+
+	void start_ping() {
+		auto self = shared_from_this();
+		asio::post(ws_.get_executor(), [self] { self->arm_ping(); });
+	}
+
+	void arm_ping() {
+		if (closed_.load()) return;
+		ping_timer_.expires_after(server_->limits.ping_interval);
+		ping_timer_.async_wait([self = shared_from_this()](beast::error_code ec) {
+			if (ec || self->closed_.load()) return;
+			self->enqueue([self] {
+				try {
+					if (self->session_is_active()) self->send(core::ws::ping_message(core::now_ms() / 1000));
+				} catch (const std::exception&) {
+					// 認可・状態の読み取りに失敗したときは ping を送らない (handler.ts と同じ)。
+				}
+			}, false);
+			self->arm_ping();
+		});
+	}
+
+	/** sessionIsActive: Redis のセッションが同じ利用者のものか。違えば削除して 1008。DB 障害は投げる。 */
+	bool session_is_active() {
+		const auto session = server_->deps.sessions.get_session(id_.session_id);
+		if (closed_.load()) return false;
+		if (session && session->user_id == id_.user_id) return true;
+		server_->deps.sessions.delete_session(id_.session_id);
+		if (!closed_.load()) close(1008, "Session revoked");
+		return false;
+	}
+
+	void do_read() {
+		ws_.async_read(read_buffer_, beast::bind_front_handler(&WsSession::on_read, shared_from_this()));
+	}
+
+	void on_read(beast::error_code ec, std::size_t) {
+		if (ec) {
+			// message too big は 1009 で閉じる (uWS の maxPayloadLength と同じ扱い)。
+			if (ec == websocket::error::message_too_big && !closing_) {
+				closing_ = true;
+				close_reason_ = websocket::close_reason(websocket::close_code::too_big, "Message too large");
+				if (write_queue_.empty()) do_close();
+				return;
+			}
+			return on_closed();
+		}
+		auto text = beast::buffers_to_string(read_buffer_.data());
+		read_buffer_.consume(read_buffer_.size());
+		auto self = shared_from_this();
+		enqueue([self, text = std::move(text)] { self->handle_message(text); }, true);
+		do_read();
+	}
+
+	void on_closed() {
+		if (closed_.exchange(true)) return;
+		ping_timer_.cancel();
+		guest_timer_.cancel();
+		write_queue_.clear();
+		auto self = shared_from_this();
+		enqueue([self] { self->on_close_task(); }, false);
+	}
+
+	void on_close_task() {
+		if (id_.guest_source) {
+			server_->guests.release(*id_.guest_source);
+			id_.guest_source.reset();
+		}
+		if (id_.is_guest && !promoted_) return;
+		server_->deps.registry.unregister(id_.session_id);
+		log_line("[ws] disconnect user=" + id_.user_id + " sid=" + id_.session_id);
+		// ustate は利用者 1 つの鍵なので、他に生きているセッションがあれば落とさない。
+		if (!server_->deps.registry.is_online(id_.user_id)) {
+			try {
+				server_->deps.sessions.update_user_state_field(id_.user_id, "session_expired");
+			} catch (const std::exception& e) {
+				log_line(std::string("[ws] update_user_state failed: ") + e.what());
+			}
+		}
+	}
+
+	// ── 受信 (worker) ──
+	void handle_message(const std::string& text) {
+		if (closed_.load()) return;
+		const bool guest = id_.is_guest && !promoted_;
+		if (guest && text.size() > server_->limits.guest.max_message_bytes) {
+			close(1009, "Message too large");
+			return;
+		}
+		const auto msg = core::ws::parse_client_message(text, server_->limits.ws_max_message_bytes);
+		if (!msg) {
+			send(core::ws::error_message("invalid_message", "Failed to parse message"));
+			return;
+		}
+		using Type = core::ws::ClientMessage::Type;
+		if (guest) {
+			if (msg->type == Type::relay) {
+				send(core::ws::error_message("guest_restricted", "Guest sessions cannot use relay"));
+			} else if (msg->type == Type::module_request) {
+				if (msg->module != "auth") {
+					send(core::ws::error_message("guest_restricted", "Guest sessions can only use 'auth' module. Got '" + msg->module + "'"));
+				} else {
+					// ゲストの auth.mfa-verify / mfa-send-code (昇格) は段階 2 (PORTING.md §3.2)。
+					send(core::ws::error_message("auth_error", "Guest authentication is not available in this server build"));
+				}
+			}
+			return;
+		}
+		try {
+			if (!session_is_active()) return;
+		} catch (const std::exception&) {
+			return;
+		}
+		switch (msg->type) {
+		case Type::pong:
+			try {
+				server_->deps.sessions.update_last_ping(id_.user_id, msg->ts);
+			} catch (const std::exception&) {
+			}
+			return;
+		case Type::module_request:
+			return handle_module_request(*msg);
+		case Type::relay:
+			return handle_relay(*msg);
+		case Type::unknown:
+			return;
+		}
+	}
+
+	void handle_module_request(const core::ws::ClientMessage& msg) {
+		const auto t0 = core::now_ms();
+		Json ids = Json::object();
+		if (msg.payload.is_object()) {
+			for (const char* k : {"projectKey", "key", "moduleKey", "id", "groupId"}) {
+				if (const auto it = msg.payload.find(k); it != msg.payload.end() && it->is_string()) ids[k] = *it;
+			}
+		}
+		const auto action_log = [&](const std::string& status, const std::optional<std::string>& error) {
+			Json line = Json::object();
+			line["ts"] = core::to_iso8601(core::now_ms());
+			line["userId"] = id_.user_id;
+			line["sessionId"] = id_.session_id;
+			line["module"] = msg.module;
+			line["action"] = msg.action;
+			for (const auto& [k, v] : ids.items()) line[k] = v;
+			line["status"] = status;
+			if (error) line["error"] = *error;
+			line["durationMs"] = core::now_ms() - t0;
+			log_line("[action] " + lapilli::json::stringify(line));
+		};
+		try {
+			Json result = server_->deps.dispatcher.dispatch(id_.user_id, id_.session_id, msg.module, msg.action, msg.payload);
+			send(core::ws::module_response(msg.module, msg.action, std::move(result)));
+			action_log("ok", std::nullopt);
+		} catch (const std::exception& e) {
+			send(core::ws::error_message("command_error", e.what()));
+			action_log("error", std::string(e.what()));
+		}
+	}
+
+	void handle_relay(const core::ws::ClientMessage& msg) {
+		RelayGroup group;
+		try {
+			group = relay_group(id_.user_id);
+		} catch (const std::exception&) {
+			send(core::ws::error_message("relay_forbidden", "Relay is limited to your own sessions"));
+			return;
+		}
+		if (!server_->deps.registry.relay(id_.session_id, id_.user_id, msg.target, msg.payload, group)) {
+			send(core::ws::error_message("relay_forbidden", "Relay is limited to your own sessions"));
+		}
+	}
+
+	/**
+	 * 連携しているアカウントのセッションも同じ利用者として届ける (account-federation §3)。
+	 * 連携の番号 (subject) と全アカウント。連携していなければ自分だけ。
+	 * Node 版は連携から外れた founder にも旧連携のアカウントを返す (accountIdsForSubjectOrUser が subject_id でも引く) が、
+	 * C++ 版は所属している連携だけを見る (PORTING.md §4・§7-8)。
+	 */
+	RelayGroup relay_group(const std::string& user_id) {
+		RelayGroup group{user_id, {user_id}};
+		const auto rows = server_->deps.db.query(
+		    "SELECT f.subject_id::text AS subject_id, m2.user_id::text AS member "
+		    "FROM account_federation_members m "
+		    "JOIN account_federations f ON f.id = m.federation_id "
+		    "JOIN account_federation_members m2 ON m2.federation_id = f.id "
+		    "WHERE m.user_id = $1",
+		    {user_id});
+		if (rows.empty()) return group;
+		group.subject = rows.at(0, "subject_id").value_or(user_id);
+		group.account_ids.clear();
+		for (std::size_t i = 0; i < rows.size(); ++i) group.account_ids.push_back(rows.at(i, "member").value_or(""));
+		return group;
+	}
+
+	struct Task {
+		std::function<void()> fn;
+		bool counts = false;
+	};
+
+	std::shared_ptr<WsServer::Impl> server_;
+	std::unique_ptr<ConnectionSlot> slot_;
+	websocket::stream<beast::tcp_stream> ws_;
+	beast::flat_buffer read_buffer_;
+	asio::steady_timer ping_timer_;
+	asio::steady_timer guest_timer_;
+	// strand の中だけで触る。
+	std::deque<std::shared_ptr<std::string>> write_queue_;
+	bool closing_ = false;
+	websocket::close_reason close_reason_;
+	std::atomic<bool> closed_{false};
+	// worker の待ち行列の中だけで触る (待ち行列の mutex が順序を作る)。
+	Identity id_;
+	bool promoted_ = false;
+	std::uint64_t live_id_ = 0;
+	std::mutex inbox_mu_;
+	std::deque<Task> inbox_;
+	std::size_t pending_messages_ = 0;
+	bool draining_ = false;
+	std::atomic<bool> overflow_{false};
+};
+
+// ── HTTP の 1 接続 ────────────────────────────────────────────
+
+class HttpSession : public std::enable_shared_from_this<HttpSession> {
+public:
+	HttpSession(std::shared_ptr<WsServer::Impl> server, std::unique_ptr<ConnectionSlot> slot, tcp::socket&& socket)
+	    : server_(std::move(server)), slot_(std::move(slot)), stream_(std::move(socket)) {}
+	HttpSession(const HttpSession&) = delete;
+	HttpSession& operator=(const HttpSession&) = delete;
+	~HttpSession() {
+		if (live_id_ != 0) server_->untrack(live_id_);
+	}
+
+	void start() {
+		live_id_ = server_->track([weak = weak_from_this()] {
+			if (auto self = weak.lock()) {
+				asio::post(self->stream_.get_executor(), [self] {
+					beast::error_code ignored;
+					self->stream_.socket().close(ignored);
+				});
+			}
+		});
+		asio::dispatch(stream_.get_executor(), beast::bind_front_handler(&HttpSession::do_read, shared_from_this()));
+	}
+
+private:
+	void do_read() {
+		parser_.emplace();
+		parser_->header_limit(static_cast<std::uint32_t>(server_->limits.http_header_bytes));
+		parser_->body_limit(server_->limits.http_body_bytes);
+		stream_.expires_after(std::chrono::seconds(30));
+		http::async_read(stream_, buffer_, *parser_, beast::bind_front_handler(&HttpSession::on_read, shared_from_this()));
+	}
+
+	void on_read(beast::error_code ec, std::size_t) {
+		if (ec == http::error::end_of_stream) return shutdown();
+		if (ec == http::error::header_limit) return write(text_response(http::status::request_header_fields_too_large, "Header too large", 11));
+		if (ec == http::error::body_limit) return write(text_response(http::status::payload_too_large, "Payload too large", 11));
+		if (ec) return;
+		Request req = parser_->release();
+		if (websocket::is_upgrade(req)) return handle_upgrade(std::move(req));
+		return write(handle_http(req));
+	}
+
+	Response handle_http(const Request& req) {
+		const Config& config = server_->deps.config;
+		const std::string target(req.target());
+		const std::string path = target.substr(0, target.find('?'));
+		if (req.method() == http::verb::options) {
+			Response res{http::status::no_content, req.version()};
+			res.set(http::field::access_control_allow_origin, config.frontend_url);
+			res.set(http::field::access_control_allow_methods, "GET, POST, PUT, DELETE, OPTIONS");
+			res.set(http::field::access_control_allow_headers,
+			        "Content-Type, Authorization, X-Cernere-Action-Proof, X-Cernere-Rotation-Id, X-Cernere-Step-Up");
+			res.set(http::field::access_control_allow_credentials, "true");
+			res.keep_alive(req.keep_alive());
+			res.prepare_payload();
+			return res;
+		}
+		if (req.method() == http::verb::get && path == "/health") {
+			Json body = Json::object();
+			body["status"] = "ok";
+			body["service"] = "cernere";
+			body["version"] = config.version;
+			body["timestamp"] = core::to_iso8601(core::now_ms());
+			return json_response(config, http::status::ok, body, req.version(), req.keep_alive());
+		}
+		return json_response(config, http::status::not_found, Json{{"error", "Not found"}}, req.version(), req.keep_alive());
+	}
+
+	void write(Response res) {
+		auto sp = std::make_shared<Response>(std::move(res));
+		http::async_write(stream_, *sp, [self = shared_from_this(), sp](beast::error_code ec, std::size_t) {
+			if (ec) return;
+			if (!sp->keep_alive()) return self->shutdown();
+			self->do_read();
+		});
+	}
+
+	void shutdown() {
+		beast::error_code ec;
+		stream_.socket().shutdown(tcp::socket::shutdown_send, ec);
+	}
+
+	void handle_upgrade(Request req) {
+		const Config& config = server_->deps.config;
+		const std::string target(req.target());
+		const auto qpos = target.find('?');
+		const std::string path = target.substr(0, qpos);
+		if (path != "/auth") {
+			// 未知のパスへの upgrade は 404 で断る (PORTING.md §4)。
+			return write(json_response(config, http::status::not_found, Json{{"error", "Not found"}}, req.version(), false));
+		}
+		const auto query = qpos == std::string::npos ? lapilli::url::QueryList{} : lapilli::url::parse_query(target.substr(qpos + 1));
+		const auto proto = core::ws::parse_auth_protocol(std::string(req[http::field::sec_websocket_protocol]));
+		std::optional<std::string> token;
+		std::optional<std::string> session_id;
+		if (const auto it = proto.creds.find("bearer"); it != proto.creds.end()) token = it->second;
+		else token = lapilli::url::query_get(query, "token");
+		if (const auto it = proto.creds.find("session"); it != proto.creds.end()) session_id = it->second;
+		else session_id = lapilli::url::query_get(query, "session_id");
+		if (token && token->size() > core::jwt::max_token_bytes) token.reset();
+		const std::string cf(req["cf-connecting-ip"]);
+		const auto ip = core::resolve_client_ip(peer_address(stream_.socket()),
+		                                        cf.empty() ? std::nullopt : std::optional<std::string_view>(cf),
+		                                        config.trusted_proxies);
+		auto self = shared_from_this();
+		auto request = std::make_shared<Request>(std::move(req));
+		asio::post(server_->pool(), [self, request, token, session_id, ip, echo = proto.echo] {
+			std::optional<SessionStore::WsAuth> auth;
+			bool failed = false;
+			try {
+				auth = self->server_->deps.sessions.resolve_ws_auth(token, session_id);
+			} catch (const std::exception& e) {
+				log_line(std::string("[ws] upgrade auth failed: ") + e.what());
+				failed = true;
+			}
+			asio::post(self->stream_.get_executor(), [self, request, auth, failed, ip, echo] {
+				self->finish_upgrade(std::move(*request), auth, failed, ip, echo);
+			});
+		});
+	}
+
+	void finish_upgrade(Request req, const std::optional<SessionStore::WsAuth>& auth, bool failed,
+	                    const std::optional<std::string>& ip, const std::optional<std::string>& echo) {
+		if (failed) {
+			// DB / Redis の障害は 503 (資格情報を捨てさせない)。
+			return write(text_response(http::status::service_unavailable, "Service unavailable", req.version()));
+		}
+		WsSession::Identity identity;
+		identity.ip = ip;
+		if (auth) {
+			identity.user_id = auth->user_id;
+			identity.session_id = auth->session_id;
+		} else {
+			const std::string source = ip.value_or("anon");
+			if (!server_->guests.acquire(source)) {
+				return write(text_response(http::status::too_many_requests, "Too many guest connections", req.version()));
+			}
+			identity.is_guest = true;
+			identity.guest_source = source;
+			identity.session_id = "guest_" + random_uuid();
+		}
+		auto ws = std::make_shared<WsSession>(server_, std::move(slot_), std::move(stream_), std::move(identity));
+		ws->accept(std::move(req), echo);
+	}
+
+	std::shared_ptr<WsServer::Impl> server_;
+	std::unique_ptr<ConnectionSlot> slot_;
+	beast::tcp_stream stream_;
+	beast::flat_buffer buffer_;
+	std::optional<http::request_parser<http::string_body>> parser_;
+	std::uint64_t live_id_ = 0;
+};
+
+} // namespace
+
+void WsServer::Impl::do_accept(const std::shared_ptr<tcp::acceptor>& acceptor) {
+	acceptor->async_accept(asio::make_strand(ioc), [self = shared_from_this(), acceptor](beast::error_code ec, tcp::socket socket) {
+		if (ec) {
+			if (!self->stopping.load() && acceptor->is_open()) self->do_accept(acceptor);
+			return;
+		}
+		if (self->connections.fetch_add(1) >= self->limits.max_connections) {
+			self->connections.fetch_sub(1);
+			beast::error_code ignored;
+			socket.close(ignored);
+		} else {
+			auto slot = std::make_unique<ConnectionSlot>(self);
+			std::make_shared<HttpSession>(self, std::move(slot), std::move(socket))->start();
+		}
+		self->do_accept(acceptor);
+	});
+}
+
+WsServer::WsServer(ServerDeps deps, ServerLimits limits) : impl_(std::make_shared<Impl>(deps, limits)) {}
+
+WsServer::~WsServer() { stop(); }
+
+unsigned short WsServer::listen(const std::string& host, unsigned short port) {
+	const auto address = asio::ip::make_address(host == "localhost" ? "127.0.0.1" : host);
+	auto acceptor = std::make_shared<tcp::acceptor>(impl_->ioc);
+	const tcp::endpoint endpoint(address, port);
+	acceptor->open(endpoint.protocol());
+	acceptor->set_option(asio::socket_base::reuse_address(true));
+	if (address.is_v6()) acceptor->set_option(asio::ip::v6_only(true));
+	acceptor->bind(endpoint);
+	acceptor->listen(asio::socket_base::max_listen_connections);
+	impl_->acceptors.push_back(acceptor);
+	impl_->do_accept(acceptor);
+	return acceptor->local_endpoint().port();
+}
+
+void WsServer::start() {
+	impl_->guard.emplace(impl_->ioc.get_executor());
+	impl_->workers_guard.emplace(impl_->workers.get_executor());
+	for (unsigned i = 0; i < impl_->limits.worker_threads; ++i) {
+		impl_->worker_threads.emplace_back([impl = impl_] {
+			impl->workers.run();
+			OPENSSL_thread_stop();
+		});
+	}
+	for (unsigned i = 0; i < impl_->limits.io_threads; ++i) {
+		impl_->threads.emplace_back([impl = impl_] {
+			impl->ioc.run();
+			OPENSSL_thread_stop();
+		});
+	}
+}
+
+void WsServer::stop() {
+	if (!impl_ || impl_->stopping.exchange(true)) return;
+	for (auto& a : impl_->acceptors) {
+		beast::error_code ec;
+		a->close(ec);
+	}
+	// 生きている接続を切り、後始末 (ustate の更新を含む) が済んで全部が解放されるまで待つ (最大 5 秒)。
+	if (!impl_->threads.empty()) {
+		impl_->abort_all();
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		while (impl_->connections.load() > 0 && std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+	}
+	impl_->guard.reset();
+	impl_->ioc.stop();
+	for (auto& t : impl_->threads) {
+		if (t.joinable()) t.join();
+	}
+	impl_->workers_guard.reset();
+	impl_->workers.stop();
+	for (auto& t : impl_->worker_threads) {
+		if (t.joinable()) t.join();
+	}
+}
+
+void WsServer::run_until_signal() {
+	asio::io_context signals_ctx;
+	asio::signal_set signals(signals_ctx, SIGINT, SIGTERM);
+	signals.async_wait([](beast::error_code, int) {});
+	signals_ctx.run();
+	stop();
+}
+
+} // namespace cr::app

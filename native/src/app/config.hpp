@@ -1,0 +1,37 @@
+#pragma once
+// サーバの設定 (server/src/config.ts と lib/env-bootstrap.ts の段階 1 で使う部分)。名前・既定値は Node 版と同じ。
+
+#include <cstdint>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "core/env.hpp"
+
+namespace cr::app {
+
+struct Config {
+	std::string database_url;
+	std::string redis_url;
+	std::optional<int> redis_db;
+	int listen_port = 8080;
+	/** 空 = 全インターフェース (Node 版と同じ)。 */
+	std::vector<std::string> listen_hosts;
+	std::string frontend_url;
+	std::string jwt_secret;
+	std::set<std::string> trusted_proxies;
+	bool device_sessions_enabled = false;
+	bool is_production = false;
+	bool is_development = true;
+	std::string version = "0.2.0";
+};
+
+/** 環境変数から読む。足りない・不正なら core::ConfigError (起動を拒否する)。 */
+Config load_config(const core::EnvSource& env);
+
+/** REDIS_DB (redis-db.ts): 未設定・空なら nullopt、0〜15 以外は ConfigError。 */
+std::optional<int> read_redis_db(const core::EnvSource& env);
+
+} // namespace cr::app

@@ -1,0 +1,123 @@
+# Cernere の C++ 版 (Node/TypeScript サーバの移植先)。移植の正本の対応表は PORTING.md。
+#
+# 依存は LUDIARS の C++ 移植 (job cpp-node-20261030) と同じ閉じた許可リスト:
+#   C++20 標準ライブラリ / OS API / Boost 1.87.0 のヘッダ (Asio・Beast) / nlohmann_json 3.11.3 /
+#   OpenSSL 3 / libpq / Lorica。共通部品は Lapilli native (Lapilli::core / crypto) から取る。
+# これ以外 (hiredis・uWebSockets・ORM 等) は足さない。Redis の RESP は io/redis で自前に持つ。
+cmake_minimum_required(VERSION 3.24)
+project(CernereNative VERSION 0.1.0 LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+include(FetchContent)
+include(CTest)
+if(PROJECT_IS_TOP_LEVEL)
+  set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+endif()
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+
+find_package(Threads REQUIRED)
+find_package(OpenSSL 3 REQUIRED)
+# libpq だけを使う (PostgreSQL のサーバのヘッダは要らない)。
+find_package(PostgreSQL REQUIRED)
+
+# Lapilli native。Lorica / nlohmann_json / Boost ヘッダは Lapilli の依存宣言 (固定の版・SHA256) を通して入る。
+# ローカルの checkout は -DLAPILLI_SOURCE_DIR=<Lapilli>、無ければ固定コミットを取得する。
+# Lorica は Lapilli が固定する cab4f12 に揃える (Lorica の main は input_budget の代入を削除済みで、
+# Lapilli の現行コードと組み合わせられない)。
+set(LAPILLI_SOURCE_DIR "" CACHE PATH "Local Lapilli checkout (empty = fetch the pinned commit)")
+set(LAPILLI_NATIVE_ONE_SHOT OFF CACHE BOOL "" FORCE)
+set(LAPILLI_NATIVE_TESTS OFF CACHE BOOL "" FORCE)
+if(LAPILLI_SOURCE_DIR)
+  add_subdirectory("${LAPILLI_SOURCE_DIR}/native" "${CMAKE_BINARY_DIR}/_deps/lapilli-build")
+else()
+  FetchContent_Declare(lapilli GIT_REPOSITORY https://github.com/LUDIARS/Lapilli.git
+    GIT_TAG f4aa7d5595478b1ff5208d9cd588f51432df95fb SOURCE_SUBDIR native)
+  FetchContent_MakeAvailable(lapilli)
+endif()
+
+if(MSVC)
+  set(CR_WARNINGS /W4 /permissive- /utf-8)
+else()
+  set(CR_WARNINGS -Wall -Wextra -Wpedantic)
+endif()
+
+set(CR_SANITIZE "" CACHE STRING "Sanitizers for test builds (address,undefined | thread | empty)")
+
+# cr_target(<target>): 警告・Lorica のハードニング・サニタイザを 1 か所で入れる。
+function(cr_target target)
+  target_compile_options(${target} PRIVATE ${CR_WARNINGS})
+  target_link_libraries(${target} PRIVATE Lorica::boundary)
+  lorica_harden_target(${target})
+  if(CR_SANITIZE)
+    target_compile_options(${target} PRIVATE -fsanitize=${CR_SANITIZE} -fno-omit-frame-pointer)
+    target_link_options(${target} PRIVATE -fsanitize=${CR_SANITIZE})
+  endif()
+endfunction()
+
+# 純粋な部品 (ネットワーク・DB に触らない)。
+add_library(cr_core STATIC
+  src/core/env.cpp
+  src/core/jwt.cpp
+  src/core/sql_split.cpp
+  src/core/ws_protocol.cpp
+  src/core/guest_slots.cpp
+  src/core/client_ip.cpp
+  src/core/time.cpp)
+target_include_directories(cr_core PUBLIC src)
+target_link_libraries(cr_core PUBLIC Lapilli::core Lapilli::crypto nlohmann_json::nlohmann_json)
+cr_target(cr_core)
+
+# 外部 I/O (Redis・Postgres・migration)。
+add_library(cr_io STATIC
+  src/io/redis.cpp
+  src/io/pg.cpp
+  src/io/migrate.cpp)
+target_link_libraries(cr_io PUBLIC cr_core PostgreSQL::PostgreSQL lapilli_boost OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+cr_target(cr_io)
+
+# サーバ本体 (セッション・WS・dispatch)。
+add_library(cr_app STATIC
+  src/app/config.cpp
+  src/app/user_session.cpp
+  src/app/session_store.cpp
+  src/app/session_registry.cpp
+  src/app/dispatch.cpp
+  src/app/ws_server.cpp)
+target_link_libraries(cr_app PUBLIC cr_io)
+cr_target(cr_app)
+
+add_executable(cernere-server src/app/server_main.cpp)
+target_link_libraries(cernere-server PRIVATE cr_app)
+cr_target(cernere-server)
+set_target_properties(cernere-server PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+add_executable(cernere-migrate src/app/migrate_main.cpp)
+target_link_libraries(cernere-migrate PRIVATE cr_app)
+cr_target(cernere-migrate)
+set_target_properties(cernere-migrate PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
+  # 外部サービスに繋がないテスト。
+  foreach(name core_jwt core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry)
+    add_executable(${name}_tests tests/${name}_tests.cpp)
+    target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
+    cr_target(${name}_tests)
+    add_test(NAME cernere.${name}_tests COMMAND ${name}_tests)
+  endforeach()
+  # 実際の Redis / Postgres を使うテスト。CR_TEST_REDIS_URL / CR_TEST_DATABASE_URL が無ければ skip (77)。
+  foreach(name live_redis live_pg live_ws)
+    add_executable(${name}_tests tests/${name}_tests.cpp)
+    target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
+    cr_target(${name}_tests)
+    add_test(NAME cernere.${name}_tests COMMAND ${name}_tests)
+    set_tests_properties(cernere.${name}_tests PROPERTIES SKIP_RETURN_CODE 77
+      ENVIRONMENT "CR_MIGRATIONS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../migrations")
+  endforeach()
+  # LeakSanitizer: OpenSSL のスレッドごとの状態だけを抑止する (tests/lsan.supp)。
+  if(CR_SANITIZE MATCHES "address")
+    get_property(cr_all_tests DIRECTORY PROPERTY TESTS)
+    set_property(TEST ${cr_all_tests} APPEND PROPERTY
+      ENVIRONMENT "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/lsan.supp:print_suppressions=0")
+  endif()
+endif()

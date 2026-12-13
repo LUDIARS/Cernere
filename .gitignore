@@ -19,3 +19,6 @@ logs/
 *.stackdump
 **/.pnpm-store/
 .env.bak*
+
+# C++ port (native/) build directories
+native/build*/
