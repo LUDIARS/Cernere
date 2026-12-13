@@ -267,7 +267,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 ## 7. 人間の判断が要ること
 
 1. ~~**規約**~~ → **決定 (2026-12-13)**: 規約そのものを変える。AIFormat の `RULE_TECH_STACK.md` に
-   サーバの C++ を足す (AIFormat の PR)。Cernere の C++ 版はその規約に従う。
+   サーバの C++ を足す (LUDIARS/AIFormat#3)。Cernere の C++ 版はその規約に従う。
 2. **ServiceMap**: 役割は変わらないので追記は不要と判断した。技術スタックの欄を足すなら LUDIARS の PR。
 3. **WebAuthn の attestation**: `none` と `packed` (自己署名) だけを受け付けるか、
    `fido-u2f` / `tpm` / `android-key` / `apple` まで移すか。現状は MDS もルート証明書も設定していないので、
