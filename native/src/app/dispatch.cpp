@@ -139,7 +139,7 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
 				throw AppError(403, "This account is waiting for approval. Request access from Cernere.", "approval_required");
 			}
 		}
-		CommandContext ctx{user_id, session_id, db_, sessions_, config_};
+		CommandContext ctx{user_id, session_id, db_, sessions_, config_, projects_};
 		Json result = execute(ctx, module, action, payload);
 		write_operation_log(user_id, session_id, method,
 		                    module == "workload_authority" || module == "mcp_device" ? Json{{"redacted", true}} : redact_sensitive(params),

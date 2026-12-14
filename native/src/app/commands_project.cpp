@@ -4,6 +4,7 @@
 
 #include "app/command_util.hpp"
 #include "app/commands_self.hpp"
+#include "core/time.hpp"
 
 namespace cr::app {
 
@@ -134,9 +135,97 @@ Json org_project_enable(CommandContext& ctx, const Json& p) {
 	return Json{{"ok", true}};
 }
 
+// ── managed_project (利用者の /auth から見る一覧と詳細) ───────────
+
+Json iso_or_null(const std::optional<std::int64_t>& ms) { return ms ? Json(core::to_iso8601(*ms)) : Json(nullptr); }
+
+/** extractFrontendUrl: schema_definition.endpoint.frontend_url が空でない文字列なら、それ以外は null。 */
+Json frontend_url(const Json& def) {
+	if (!def.is_object()) return nullptr;
+	const auto endpoint = def.find("endpoint");
+	if (endpoint == def.end() || !endpoint->is_object()) return nullptr;
+	const auto url = endpoint->find("frontend_url");
+	if (url == endpoint->end() || !url->is_string() || url->get_ref<const std::string&>().empty()) return nullptr;
+	return *url;
+}
+
+Json managed_list(CommandContext& ctx, const Json&) {
+	const auto rows = ctx.db.query("SELECT key, name, description, is_active, " + iso("created_at") +
+	                               " AS created_at, schema_definition::text AS schema_definition FROM managed_projects");
+	// 接続の登録簿 (このプロセスの /ws/project) から状態を足す。
+	const auto status = ctx.projects ? ctx.projects->all_status() : std::map<std::string, ProjectStatus>{};
+	Json out = Json::array();
+	for (std::size_t i = 0; i < rows.size(); ++i) {
+		const std::string key = rows.at(i, "key").value_or("");
+		Json p = Json::object();
+		p["key"] = key;
+		p["name"] = rows.at(i, "name").value_or("");
+		p["description"] = rows.at(i, "description").value_or("");
+		p["isActive"] = rows.at(i, "is_active") == std::optional<std::string>("t");
+		p["createdAt"] = rows.at(i, "created_at").value_or("");
+		p["frontendUrl"] = frontend_url(parse_jsonb(rows.at(i, "schema_definition")));
+		const auto s = status.find(key);
+		p["connectionCount"] = s == status.end() ? 0 : s->second.connection_count;
+		p["lastConnectedAt"] = s == status.end() ? Json(nullptr) : iso_or_null(s->second.last_connected_at_ms);
+		p["lastDisconnectedAt"] = s == status.end() ? Json(nullptr) : iso_or_null(s->second.last_disconnected_at_ms);
+		out.push_back(std::move(p));
+	}
+	return out;
+}
+
+/** user_data.columns を module ごとに ({name, type, description}。無い項目はキーごと出さない)。 */
+Json columns_by_module(const Json& def) {
+	Json out = Json::object();
+	if (!def.is_object()) return out;
+	const auto user_data = def.find("user_data");
+	if (user_data == def.end() || !user_data->is_object()) return out;
+	const auto columns = user_data->find("columns");
+	if (columns == user_data->end() || !columns->is_object()) return out;
+	for (const auto& [name, col] : columns->items()) {
+		std::string module = "default";
+		Json entry{{"name", name}};
+		if (col.is_object()) {
+			if (const auto m = col.find("module"); m != col.end() && !m->is_null()) module = m->is_string() ? m->get<std::string>() : m->dump();
+			if (const auto t = col.find("type"); t != col.end()) entry["type"] = *t;
+			if (const auto d = col.find("description"); d != col.end()) entry["description"] = *d;
+		}
+		if (!out.contains(module)) out[module] = Json::array();
+		out[module].push_back(std::move(entry));
+	}
+	return out;
+}
+
+Json managed_get(CommandContext& ctx, const Json& p) {
+	const std::string key = require_str(p, "key");
+	const auto rows = ctx.db.query("SELECT key, name, description, client_id, schema_definition::text AS schema_definition, is_active, " +
+	                                   iso("created_at") + " AS created_at, " + iso("updated_at") +
+	                                   " AS updated_at FROM managed_projects WHERE key = $1 LIMIT 1",
+	                               {key});
+	if (rows.empty()) throw AppError(404, "Project not found");
+	const Json def = parse_jsonb(rows.at(0, "schema_definition"));
+	Json out = Json::object();
+	out["key"] = rows.at(0, "key").value_or("");
+	out["name"] = rows.at(0, "name").value_or("");
+	out["description"] = rows.at(0, "description").value_or("");
+	out["clientId"] = rows.at(0, "client_id").value_or("");
+	out["schemaDefinition"] = def;
+	out["columnsByModule"] = columns_by_module(def);
+	out["isActive"] = rows.at(0, "is_active") == std::optional<std::string>("t");
+	out["createdAt"] = rows.at(0, "created_at").value_or("");
+	out["updatedAt"] = rows.at(0, "updated_at").value_or("");
+	return out;
+}
+
 } // namespace
 
 void register_project_commands(Dispatcher& d) {
+	// templates / get_template は service/ のファイルと ProjectDefinition の検査、それ以外は admin・proof・データ操作で後の段階。
+	d.declare_module("managed_project", "Unknown managed_project action", true,
+	                 {"templates", "get_template", "register", "delete", "update_schema", "rotate_secret", "definition_history",
+	                  "list_optouts", "optout", "remove_optout", "my_data", "my_data_all", "overview", "open_url", "connections"});
+	d.add("managed_project", "list", managed_list);
+	d.add("managed_project", "get", managed_get);
+
 	d.declare_module("project_definition", "Unknown project_definition action", true, {"delete"});
 	d.add("project_definition", "list", definition_list);
 	d.add("project_definition", "get", definition_get);

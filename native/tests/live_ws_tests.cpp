@@ -1,7 +1,8 @@
 // /auth WebSocket を端から端まで (実際の Postgres / Redis、127.0.0.1 の C++ サーバ、Beast のクライアント):
 // JWT で接続 → connected、ping/pong、module_request (profile)、operation_logs、relay の範囲、session_id での再接続、
 // 失効 (auth_epoch の変更) で 1008、ゲストの制限と 429、/health・404、
-// 本人向けモジュール (profile・user・security_event・user_access・device_session.list)。
+// 本人向けモジュール (profile・user・security_event・user_access・device_session.list)、
+// /ws/project (project トークン・request_id・世代の入れ替えと期限で 4001・managed_project.list の接続数)。
 
 #include <filesystem>
 #include <thread>
@@ -52,6 +53,8 @@ struct World {
 	io::Redis redis{io::parse_redis_url(test::env_or_empty("CR_TEST_REDIS_URL"), std::nullopt)};
 	std::unique_ptr<app::SessionStore> sessions;
 	app::SessionRegistry registry;
+	app::ProjectRegistry projects;
+	app::ProjectDispatcher project_dispatcher;
 	std::unique_ptr<app::Dispatcher> dispatcher;
 	std::unique_ptr<app::WsServer> server;
 	unsigned short port = 0;
@@ -84,15 +87,22 @@ struct World {
 		         {std::string("cccccccc-0000-4000-8000-00000000000a"), user_c, user_d});
 		db.query("INSERT INTO account_federation_members (federation_id, user_id, joined_via) VALUES ($1, $2, 'qr_new_device')",
 		         {std::string("cccccccc-0000-4000-8000-00000000000a"), user_d});
+		db.query("INSERT INTO managed_projects (key, storage_slug, name, client_id, client_secret_hash, credential_generation, schema_definition) "
+		         "VALUES ('livews-proj', 'livews_proj', 'WS Project', 'proj-ws', 'x', 2, "
+		         "'{\"endpoint\":{\"frontend_url\":\"https://app.example.test\"},\"user_data\":{\"columns\":"
+		         "{\"nick\":{\"type\":\"text\",\"module\":\"core\"},\"score\":{\"type\":\"int\",\"description\":\"pts\"}}}}'::jsonb)");
 		sessions = std::make_unique<app::SessionStore>(redis, db, config);
 		dispatcher = std::make_unique<app::Dispatcher>(db, *sessions, config);
+		dispatcher->set_project_registry(&projects);
 		app::register_commands(*dispatcher);
+		app::register_project_ws_commands(project_dispatcher);
 		app::ServerLimits limits;
 		limits.ping_interval = std::chrono::milliseconds(300);
+		limits.project_ping_interval = std::chrono::milliseconds(300);
 		limits.guest.per_source = 2;
 		limits.io_threads = 2;
 		limits.worker_threads = 4;
-		server = std::make_unique<app::WsServer>(app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry}, limits);
+		server = std::make_unique<app::WsServer>(app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher}, limits);
 		port = server->listen("127.0.0.1", 0);
 		server->start();
 	}
@@ -105,6 +115,15 @@ struct World {
 		c["mfaRevision"] = 0;
 		c["tokenType"] = "user_access";
 		return core::jwt::sign_hs256(c, config.jwt_secret, core::now_ms() / 1000, 900);
+	}
+
+	std::string project_token(const std::string& client_id, const std::string& key, std::int64_t generation, std::int64_t expires_in = 900) const {
+		Json c = Json::object();
+		c["sub"] = client_id;
+		c["projectKey"] = key;
+		c["credentialGeneration"] = generation;
+		c["tokenType"] = "project";
+		return core::jwt::sign_hs256(c, config.jwt_secret, core::now_ms() / 1000, expires_in);
 	}
 
 	/** 今の auth_epoch でのトークン (前のテストが失効させた利用者でも入れる)。 */
@@ -159,6 +178,32 @@ struct Client {
 
 	void send(const Json& m) { ws.write(asio::buffer(lapilli::json::stringify(m))); }
 };
+
+/** upgrade の HTTP ステータス (成功なら 101)。 */
+int handshake_status(unsigned short port, const std::string& target, const std::string& protocol = "") {
+	asio::io_context io;
+	websocket::stream<tcp::socket> ws{io};
+	tcp::resolver resolver(io);
+	asio::connect(ws.next_layer(), resolver.resolve("127.0.0.1", std::to_string(port)));
+	ws.set_option(websocket::stream_base::decorator([protocol](websocket::request_type& req) {
+		if (!protocol.empty()) req.set(http::field::sec_websocket_protocol, protocol);
+	}));
+	websocket::response_type res;
+	try {
+		ws.handshake(res, "127.0.0.1", target);
+	} catch (const boost::system::system_error&) {
+	}
+	return static_cast<int>(res.result_int());
+}
+
+/** 閉じられるまで読み、close code を返す (読めたメッセージは捨てる)。 */
+int read_until_closed(Client& c) {
+	try {
+		for (;;) c.read();
+	} catch (const boost::system::system_error&) {
+	}
+	return static_cast<int>(c.ws.reason().code);
+}
 
 /** module_request を送り、ping 以外の次の応答を返す。 */
 Json request(Client& c, const std::string& module, const std::string& action, const Json& payload = Json::object()) {
@@ -645,4 +690,110 @@ LAPILLI_TEST("project_definition and org_project: admin writes, member visibilit
 	LAPILLI_CHECK_EQ(error_of(request(b, "org_project", "list", Json{{"organizationId", org}})), std::string("Organization not found"));
 	LAPILLI_CHECK_EQ(error_of(request(b, "org_project", "list", Json{{"organizationId", "nope"}})), std::string("Organization not found"));
 	LAPILLI_CHECK(error_of(request(c, "org_project", "disable", Json{{"organizationId", org}})).find("not available") != std::string::npos);
+}
+
+LAPILLI_TEST("/ws/project: token checks, connected, request_id, verify_token, errors, ping") {
+	auto& w = world();
+	LAPILLI_CHECK_EQ(handshake_status(w.port, "/ws/project"), 401);
+	LAPILLI_CHECK_EQ(handshake_status(w.port, "/ws/project?token=" + w.project_token("proj-ws", "livews-proj", 1)), 401); // 古い世代
+	LAPILLI_CHECK_EQ(handshake_status(w.port, "/ws/project?token=" + w.project_token("proj-ws", "other", 2)), 401);
+	LAPILLI_CHECK_EQ(handshake_status(w.port, "/ws/project?token=" + w.live_token(user_b)), 401); // 利用者トークン
+	const std::string token = w.project_token("proj-ws", "livews-proj", 2);
+	Client p;
+	p.connect(w.port, "/ws/project", "bearer, " + token);
+	LAPILLI_CHECK_EQ(p.accepted_protocol, std::string("bearer"));
+	const Json hello = p.read();
+	LAPILLI_CHECK_EQ(hello["type"].get<std::string>(), std::string("connected"));
+	LAPILLI_CHECK_EQ(hello["project_key"].get<std::string>(), std::string("livews-proj"));
+	LAPILLI_CHECK_EQ(hello["client_id"].get<std::string>(), std::string("proj-ws"));
+	LAPILLI_CHECK(hello["connection_id"].get<std::string>().rfind("proj_", 0) == 0);
+	LAPILLI_CHECK_EQ(p.read()["type"].get<std::string>(), std::string("ping"));
+
+	p.send(Json{{"type", "module_request"}, {"request_id", "r1"}, {"module", "managed_project"}, {"action", "verify_token"},
+	            {"payload", Json{{"token", token}}}});
+	Json r = p.read_skip_ping();
+	LAPILLI_CHECK_EQ(r["type"].get<std::string>(), std::string("module_response"));
+	LAPILLI_CHECK_EQ(r["request_id"].get<std::string>(), std::string("r1"));
+	LAPILLI_CHECK(r["payload"]["valid"] == true);
+	LAPILLI_CHECK_EQ(r["payload"]["projectKey"].get<std::string>(), std::string("livews-proj"));
+	LAPILLI_CHECK(r["payload"]["exp"].is_number_integer());
+	p.send(Json{{"type", "module_request"}, {"module", "managed_project"}, {"action", "verify_token"}, {"payload", Json{{"token", "x.y.z"}}}});
+	r = p.read_skip_ping();
+	LAPILLI_CHECK(!r.contains("request_id"));
+	LAPILLI_CHECK((r["payload"] == Json{{"valid", false}}));
+	p.send(Json{{"type", "module_request"}, {"request_id", 7}, {"module", "managed_project"}, {"action", "verify_token"}});
+	r = p.read_skip_ping();
+	LAPILLI_CHECK_EQ(r["type"].get<std::string>(), std::string("error"));
+	LAPILLI_CHECK(r["request_id"] == 7);
+	LAPILLI_CHECK_EQ(r["code"].get<std::string>(), std::string("command_error"));
+	LAPILLI_CHECK_EQ(r["message"].get<std::string>(), std::string("Missing or invalid field: token"));
+	LAPILLI_CHECK_EQ(r["module"].get<std::string>(), std::string("managed_project"));
+	p.send(Json{{"type", "module_request"}, {"module", "nope"}, {"action", "x"}});
+	LAPILLI_CHECK_EQ(p.read_skip_ping()["message"].get<std::string>(), std::string("Unknown command: nope.x (project: livews-proj)"));
+	p.send(Json{{"type", "module_request"}, {"module", "voluptas_survey"}, {"action", "get_response"}});
+	LAPILLI_CHECK_EQ(p.read_skip_ping()["message"].get<std::string>(), std::string("Voluptas survey command failed"));
+	p.send(Json{{"type", "module_request"}, {"module", "managed_project"}, {"action", "get_user_data"}});
+	LAPILLI_CHECK(p.read_skip_ping()["message"].get<std::string>().find("not available in this server build") != std::string::npos);
+	p.ws.write(asio::buffer(std::string("{oops")));
+	LAPILLI_CHECK_EQ(p.read_skip_ping()["code"].get<std::string>(), std::string("invalid_message"));
+	// pong・形の合わないものは黙って捨てる: 次に返るのは後の要求への応答。
+	p.send(Json{{"type", "pong"}, {"ts", 1}});
+	p.send(Json{{"type", "module_request"}, {"module", "managed_project"}});
+	p.send(Json{{"type", "module_request"}, {"request_id", "last"}, {"module", "managed_project"}, {"action", "verify_token"}, {"payload", Json{{"token", "t"}}}});
+	LAPILLI_CHECK_EQ(p.read_skip_ping()["request_id"].get<std::string>(), std::string("last"));
+
+	// 利用者の /auth から見る managed_project.list / get (接続数・frontendUrl・module ごとの列)。
+	Client b;
+	b.connect(w.port, "/auth?token=" + w.live_token(user_b));
+	b.read();
+	const Json list = request(b, "managed_project", "list");
+	bool seen = false;
+	for (const auto& item : list["payload"]) {
+		if (item["key"] != "livews-proj") continue;
+		seen = true;
+		LAPILLI_CHECK(item["connectionCount"] == 1);
+		LAPILLI_CHECK_EQ(item["frontendUrl"].get<std::string>(), std::string("https://app.example.test"));
+		LAPILLI_CHECK(item["lastConnectedAt"].is_string());
+		LAPILLI_CHECK(item["isActive"] == true);
+	}
+	LAPILLI_CHECK(seen);
+	r = request(b, "managed_project", "get", Json{{"key", "livews-proj"}});
+	LAPILLI_CHECK_EQ(r["payload"]["clientId"].get<std::string>(), std::string("proj-ws"));
+	LAPILLI_CHECK(r["payload"]["columnsByModule"]["core"] == Json::array({Json{{"name", "nick"}, {"type", "text"}}}));
+	LAPILLI_CHECK(r["payload"]["columnsByModule"]["default"] == Json::array({Json{{"name", "score"}, {"type", "int"}, {"description", "pts"}}}));
+	LAPILLI_CHECK_EQ(error_of(request(b, "managed_project", "get", Json{{"key", "none"}})), std::string("Project not found"));
+	LAPILLI_CHECK(error_of(request(b, "managed_project", "templates")).find("not available") != std::string::npos);
+	LAPILLI_CHECK_EQ(error_of(request(b, "managed_project", "zzz")), std::string("Unknown managed_project action: zzz"));
+}
+
+LAPILLI_TEST("/ws/project: rotation and revocation close with 4001; token expiry closes with 4001") {
+	auto& w = world();
+	// 入れ替え直後に、このプロセスの旧世代の接続を閉じる (project-launch-credential が呼ぶ)。
+	Client a;
+	a.connect(w.port, "/ws/project?token=" + w.project_token("proj-ws", "livews-proj", 2));
+	a.read();
+	w.projects.close_before_generation("livews-proj", 2); // 同じ世代は閉じない
+	w.projects.close_before_generation("livews-proj", 3);
+	LAPILLI_CHECK_EQ(read_until_closed(a), 4001);
+	LAPILLI_CHECK(a.ws.reason().reason == "project credential rotated");
+
+	// DB の世代が進んだら次の要求で 4001。
+	Client c;
+	c.connect(w.port, "/ws/project?token=" + w.project_token("proj-ws", "livews-proj", 2));
+	c.read();
+	w.db.query("UPDATE managed_projects SET credential_generation = 3 WHERE key = 'livews-proj'");
+	c.send(Json{{"type", "module_request"}, {"module", "managed_project"}, {"action", "verify_token"}, {"payload", Json{{"token", "t"}}}});
+	LAPILLI_CHECK_EQ(read_until_closed(c), 4001);
+	LAPILLI_CHECK(c.ws.reason().reason == "project session expired or revoked");
+
+	// トークンの期限で 4001。
+	Client e;
+	e.connect(w.port, "/ws/project?token=" + w.project_token("proj-ws", "livews-proj", 3, 2));
+	e.read();
+	LAPILLI_CHECK_EQ(read_until_closed(e), 4001);
+	LAPILLI_CHECK(e.ws.reason().reason == "project token expired");
+	// 閉じた接続は登録簿から消える。
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	LAPILLI_CHECK_EQ(w.projects.status("livews-proj").connection_count, std::size_t(0));
+	LAPILLI_CHECK(w.projects.status("livews-proj").last_disconnected_at_ms.has_value());
 }

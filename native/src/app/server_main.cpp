@@ -40,9 +40,13 @@ int main() {
 		app::SessionStore sessions(redis, db, config);
 		app::SessionRegistry registry;
 		app::Dispatcher dispatcher(db, sessions, config);
+		app::ProjectRegistry projects;
+		dispatcher.set_project_registry(&projects);
 		app::register_commands(dispatcher);
+		app::ProjectDispatcher project_dispatcher;
+		app::register_project_ws_commands(project_dispatcher);
 
-		app::WsServer server({config, db, redis, sessions, dispatcher, registry});
+		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher});
 		const auto port = static_cast<unsigned short>(config.listen_port);
 		if (config.listen_hosts.empty()) {
 			server.listen("0.0.0.0", port);

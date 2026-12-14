@@ -1,5 +1,5 @@
 #pragma once
-// HTTP と /auth WebSocket の受け口 (uWebSockets.js の app.ts / ws/handler.ts の置き換え。Boost.Beast)。
+// HTTP と /auth・/ws/project WebSocket の受け口 (uWebSockets.js の app.ts / ws/handler.ts の置き換え。Boost.Beast)。
 //
 // スレッドの分け方: ネットワーク I/O は io_context (各接続の strand)、Redis / Postgres を使う処理は worker の
 // thread_pool で行う。1 接続の受信・イベント配送・ping は接続ごとの待ち行列で 1 つずつ順に処理する
@@ -12,6 +12,8 @@
 
 #include "app/config.hpp"
 #include "app/dispatch.hpp"
+#include "app/project_dispatch.hpp"
+#include "app/project_registry.hpp"
 #include "app/session_registry.hpp"
 #include "app/session_store.hpp"
 #include "core/guest_slots.hpp"
@@ -25,6 +27,9 @@ struct ServerLimits {
 	std::size_t ws_max_message_bytes = 1024 * 1024;
 	std::chrono::seconds ws_idle_timeout{120};
 	std::chrono::milliseconds ping_interval{30'000};
+	/** /ws/project の 1 メッセージ (app.ts の maxPayloadLength: 16 MiB) と ping の間隔。 */
+	std::size_t project_ws_max_message_bytes = 16 * 1024 * 1024;
+	std::chrono::milliseconds project_ping_interval{30'000};
 	/** 1 接続で処理待ちにできるメッセージ・イベントの数。超えたら 1008 で切る。 */
 	std::size_t ws_max_pending = 64;
 	std::size_t max_connections = 10'000;
@@ -40,6 +45,8 @@ struct ServerDeps {
 	SessionStore& sessions;
 	Dispatcher& dispatcher;
 	SessionRegistry& registry;
+	ProjectRegistry& projects;
+	ProjectDispatcher& project_dispatcher;
 };
 
 class WsServer {

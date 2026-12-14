@@ -22,6 +22,7 @@
 #include <boost/beast/websocket.hpp>
 
 #include "app/auth_http.hpp"
+#include "app/project_dispatch.hpp"
 #include "core/client_ip.hpp"
 #include "core/jwt.hpp"
 #include "core/time.hpp"
@@ -134,25 +135,19 @@ struct ConnectionSlot {
 	~ConnectionSlot() { server->connections.fetch_sub(1); }
 };
 
-// ── /auth WebSocket の 1 接続 ─────────────────────────────────
+// ── WebSocket の 1 接続の共通部分 (/auth と /ws/project) ─────────
+//
+// 受信・イベントは接続ごとの待ち行列で worker が 1 つずつ処理し、書き込みは接続の strand で行う。
+// 派生クラスは on_open_task / handle_text / on_close_task (どれも worker) とタイマーを持つ。
 
-class WsSession final : public SessionSink, public std::enable_shared_from_this<WsSession> {
+class WsChannel : public std::enable_shared_from_this<WsChannel> {
 public:
-	struct Identity {
-		std::string user_id;
-		std::string session_id;
-		bool is_guest = false;
-		std::optional<std::string> guest_source; // ゲスト枠を取った接続元 (閉じる・昇格で返す)
-		std::optional<std::string> ip;
-	};
-
-	WsSession(std::shared_ptr<WsServer::Impl> server, std::unique_ptr<ConnectionSlot> slot, beast::tcp_stream&& stream,
-	          Identity identity)
-	    : server_(std::move(server)), slot_(std::move(slot)), ws_(std::move(stream)), ping_timer_(ws_.get_executor()),
-	      guest_timer_(ws_.get_executor()), id_(std::move(identity)) {}
-	WsSession(const WsSession&) = delete;
-	WsSession& operator=(const WsSession&) = delete;
-	~WsSession() override {
+	WsChannel(std::shared_ptr<WsServer::Impl> server, std::unique_ptr<ConnectionSlot> slot, beast::tcp_stream&& stream,
+	          std::size_t max_message_bytes)
+	    : server_(std::move(server)), slot_(std::move(slot)), ws_(std::move(stream)), max_message_bytes_(max_message_bytes) {}
+	WsChannel(const WsChannel&) = delete;
+	WsChannel& operator=(const WsChannel&) = delete;
+	virtual ~WsChannel() {
 		if (live_id_ != 0) server_->untrack(live_id_);
 	}
 
@@ -161,7 +156,7 @@ public:
 			if (auto self = weak.lock()) self->abort();
 		});
 		if (server_->stopping.load()) {
-			if (id_.guest_source) server_->guests.release(*id_.guest_source);
+			on_not_opened();
 			beast::error_code ignored;
 			beast::get_lowest_layer(ws_).socket().close(ignored);
 			return;
@@ -176,31 +171,13 @@ public:
 			// 値を含む生ヘッダは返さず、認識したスキーム名だけを echo する (app.ts と同じ)。
 			if (echo) res.set(http::field::sec_websocket_protocol, *echo);
 		}));
-		ws_.read_message_max(server_->limits.ws_max_message_bytes);
+		ws_.read_message_max(max_message_bytes_);
 		ws_.text(true);
-		ws_.async_accept(req, beast::bind_front_handler(&WsSession::on_accept, shared_from_this()));
+		ws_.async_accept(req, beast::bind_front_handler(&WsChannel::on_accept, shared_from_this()));
 	}
 
-	// SessionSink: 他のセッションからのイベント (relay など)。届ける直前にセッションを再検証する。
-	void deliver(Json message) override {
-		auto self = shared_from_this();
-		enqueue([self, message = std::move(message)]() mutable {
-			if (self->closed_.load()) return;
-			try {
-				const auto session = self->server_->deps.sessions.get_session(self->id_.session_id);
-				if (self->closed_.load()) return;
-				if (!session || session->user_id != self->id_.user_id) {
-					self->close(1008, "Session revoked");
-					return;
-				}
-				self->send(message);
-			} catch (const std::exception&) {
-				// 認可を確かめられないときは届けない (session-registry.ts と同じ)。
-			}
-		}, false);
-	}
-
-	void close(int code, const std::string& reason) override {
+	/** どのスレッドからでも呼べる。書き込み待ちを送り終えてから閉じる。 */
+	void close_with(int code, const std::string& reason) {
 		auto self = shared_from_this();
 		asio::post(ws_.get_executor(), [self, code, reason] {
 			if (self->closed_.load() || self->closing_) return;
@@ -210,15 +187,21 @@ public:
 		});
 	}
 
-private:
-	// サーバを止めるとき: ソケットを閉じ、待ち中の読み書き・タイマーを終わらせる (後始末は on_closed が行う)。
-	void abort() {
-		asio::post(ws_.get_executor(), [self = shared_from_this()] {
-			beast::error_code ignored;
-			beast::get_lowest_layer(self->ws_).socket().close(ignored);
-			self->ping_timer_.cancel();
-			self->guest_timer_.cancel();
-		});
+protected:
+	/** 接続が開いた (worker)。 */
+	virtual void on_open_task() = 0;
+	/** 1 メッセージ (worker)。 */
+	virtual void handle_text(const std::string& text) = 0;
+	/** 閉じた後始末 (worker、1 回だけ)。 */
+	virtual void on_close_task() = 0;
+	/** 開かずに終わった (止める途中・握手の失敗)。strand。 */
+	virtual void on_not_opened() {}
+	/** タイマーを止める。strand。 */
+	virtual void cancel_timers() {}
+
+	template <class T>
+	std::shared_ptr<T> self_as() {
+		return std::static_pointer_cast<T>(shared_from_this());
 	}
 
 	// ── 接続ごとの処理待ち行列 (worker で 1 つずつ) ──
@@ -238,10 +221,42 @@ private:
 			}
 		}
 		if (overflow_) {
-			close(1008, "Too many pending messages");
+			close_with(1008, "Too many pending messages");
 			return;
 		}
 		if (start) asio::post(server_->pool(), [self = shared_from_this()] { self->drain(); });
+	}
+
+	// ── 送信 (worker から呼ぶ。strand に移して書き込み待ち行列へ) ──
+	void send(const Json& message) {
+		auto text = std::make_shared<std::string>(lapilli::json::stringify(message));
+		auto self = shared_from_this();
+		asio::post(ws_.get_executor(), [self, text] {
+			if (self->closed_.load() || self->closing_) return;
+			self->write_queue_.push_back(text);
+			if (self->write_queue_.size() == 1) self->do_write();
+		});
+	}
+
+	/** strand の上で動かす (タイマーの設定など)。 */
+	void on_strand(std::function<void()> fn) { asio::post(ws_.get_executor(), std::move(fn)); }
+
+	std::shared_ptr<WsServer::Impl> server_;
+	std::unique_ptr<ConnectionSlot> slot_;
+	websocket::stream<beast::tcp_stream> ws_;
+	std::atomic<bool> closed_{false};
+	// strand の中だけで触る。
+	bool closing_ = false;
+	websocket::close_reason close_reason_;
+
+private:
+	// サーバを止めるとき: ソケットを閉じ、待ち中の読み書き・タイマーを終わらせる (後始末は on_closed が行う)。
+	void abort() {
+		asio::post(ws_.get_executor(), [self = shared_from_this()] {
+			beast::error_code ignored;
+			beast::get_lowest_layer(self->ws_).socket().close(ignored);
+			self->cancel_timers();
+		});
 	}
 
 	void drain() {
@@ -265,19 +280,8 @@ private:
 		}
 	}
 
-	// ── 送信 (worker から呼ぶ。strand に移して書き込み待ち行列へ) ──
-	void send(const Json& message) {
-		auto text = std::make_shared<std::string>(lapilli::json::stringify(message));
-		auto self = shared_from_this();
-		asio::post(ws_.get_executor(), [self, text] {
-			if (self->closed_.load() || self->closing_) return;
-			self->write_queue_.push_back(text);
-			if (self->write_queue_.size() == 1) self->do_write();
-		});
-	}
-
 	void do_write() {
-		ws_.async_write(asio::buffer(*write_queue_.front()), beast::bind_front_handler(&WsSession::on_write, shared_from_this()));
+		ws_.async_write(asio::buffer(*write_queue_.front()), beast::bind_front_handler(&WsChannel::on_write, shared_from_this()));
 	}
 
 	void on_write(beast::error_code ec, std::size_t) {
@@ -292,21 +296,112 @@ private:
 	}
 
 	void on_accept(beast::error_code ec) {
-		if (ec) {
-			// 握手に失敗したゲストの枠は返す。
-			if (id_.guest_source) server_->guests.release(*id_.guest_source);
-			return;
-		}
+		if (ec) return on_not_opened();
 		auto self = shared_from_this();
-		enqueue([self] { self->on_open(); }, false);
+		enqueue([self] { self->on_open_task(); }, false);
 		do_read();
 	}
 
-	void on_open() {
+	void do_read() {
+		ws_.async_read(read_buffer_, beast::bind_front_handler(&WsChannel::on_read, shared_from_this()));
+	}
+
+	void on_read(beast::error_code ec, std::size_t) {
+		if (ec) {
+			// message too big は 1009 で閉じる (uWS の maxPayloadLength と同じ扱い)。
+			if (ec == websocket::error::message_too_big && !closing_) {
+				closing_ = true;
+				close_reason_ = websocket::close_reason(websocket::close_code::too_big, "Message too large");
+				if (write_queue_.empty()) do_close();
+				return;
+			}
+			return on_closed();
+		}
+		auto text = beast::buffers_to_string(read_buffer_.data());
+		read_buffer_.consume(read_buffer_.size());
+		auto self = shared_from_this();
+		enqueue([self, text = std::move(text)] { self->handle_text(text); }, true);
+		do_read();
+	}
+
+	void on_closed() {
+		if (closed_.exchange(true)) return;
+		cancel_timers();
+		write_queue_.clear();
+		auto self = shared_from_this();
+		enqueue([self] { self->on_close_task(); }, false);
+	}
+
+	struct Task {
+		std::function<void()> fn;
+		bool counts = false;
+	};
+
+	std::size_t max_message_bytes_;
+	beast::flat_buffer read_buffer_;
+	std::deque<std::shared_ptr<std::string>> write_queue_;
+	std::uint64_t live_id_ = 0;
+	std::mutex inbox_mu_;
+	std::deque<Task> inbox_;
+	std::size_t pending_messages_ = 0;
+	bool draining_ = false;
+	std::atomic<bool> overflow_{false};
+};
+
+// ── /auth WebSocket の 1 接続 ─────────────────────────────────
+
+class WsSession final : public WsChannel, public SessionSink {
+public:
+	struct Identity {
+		std::string user_id;
+		std::string session_id;
+		bool is_guest = false;
+		std::optional<std::string> guest_source; // ゲスト枠を取った接続元 (閉じる・昇格で返す)
+		std::optional<std::string> ip;
+	};
+
+	WsSession(std::shared_ptr<WsServer::Impl> server, std::unique_ptr<ConnectionSlot> slot, beast::tcp_stream&& stream,
+	          Identity identity)
+	    : WsChannel(server, std::move(slot), std::move(stream), server->limits.ws_max_message_bytes),
+	      ping_timer_(ws_.get_executor()), guest_timer_(ws_.get_executor()), id_(std::move(identity)) {}
+
+	// SessionSink: 他のセッションからのイベント (relay など)。届ける直前にセッションを再検証する。
+	void deliver(Json message) override {
+		auto self = self_as<WsSession>();
+		enqueue([self, message = std::move(message)]() mutable {
+			if (self->closed_.load()) return;
+			try {
+				const auto session = self->server_->deps.sessions.get_session(self->id_.session_id);
+				if (self->closed_.load()) return;
+				if (!session || session->user_id != self->id_.user_id) {
+					self->close(1008, "Session revoked");
+					return;
+				}
+				self->send(message);
+			} catch (const std::exception&) {
+				// 認可を確かめられないときは届けない (session-registry.ts と同じ)。
+			}
+		}, false);
+	}
+
+	void close(int code, const std::string& reason) override { close_with(code, reason); }
+
+private:
+	void on_not_opened() override {
+		// 開かなかったゲストの枠は返す。
+		if (id_.guest_source) server_->guests.release(*id_.guest_source);
+	}
+
+	void cancel_timers() override {
+		ping_timer_.cancel();
+		guest_timer_.cancel();
+	}
+
+	void on_open_task() override {
 		if (id_.is_guest) {
 			send(core::ws::guest_connected_message(id_.session_id));
-			auto self = shared_from_this();
-			asio::post(ws_.get_executor(), [self] {
+			auto self = self_as<WsSession>();
+			on_strand([self] {
 				self->guest_timer_.expires_after(self->server_->limits.guest.lifetime);
 				self->guest_timer_.async_wait([self](beast::error_code ec) {
 					if (ec) return;
@@ -315,7 +410,7 @@ private:
 			});
 			return;
 		}
-		server_->deps.registry.register_session(id_.session_id, id_.user_id, shared_from_this());
+		server_->deps.registry.register_session(id_.session_id, id_.user_id, self_as<WsSession>());
 		UserFullState state;
 		state.user_id = id_.user_id;
 		state.session_id = id_.session_id;
@@ -327,18 +422,14 @@ private:
 		}
 		send(core::ws::connected_message(id_.session_id, state.to_json()));
 		log_line("[ws] connect user=" + id_.user_id + " sid=" + id_.session_id);
-		start_ping();
-	}
-
-	void start_ping() {
-		auto self = shared_from_this();
-		asio::post(ws_.get_executor(), [self] { self->arm_ping(); });
+		auto self = self_as<WsSession>();
+		on_strand([self] { self->arm_ping(); });
 	}
 
 	void arm_ping() {
 		if (closed_.load()) return;
 		ping_timer_.expires_after(server_->limits.ping_interval);
-		ping_timer_.async_wait([self = shared_from_this()](beast::error_code ec) {
+		ping_timer_.async_wait([self = self_as<WsSession>()](beast::error_code ec) {
 			if (ec || self->closed_.load()) return;
 			self->enqueue([self] {
 				try {
@@ -361,38 +452,7 @@ private:
 		return false;
 	}
 
-	void do_read() {
-		ws_.async_read(read_buffer_, beast::bind_front_handler(&WsSession::on_read, shared_from_this()));
-	}
-
-	void on_read(beast::error_code ec, std::size_t) {
-		if (ec) {
-			// message too big は 1009 で閉じる (uWS の maxPayloadLength と同じ扱い)。
-			if (ec == websocket::error::message_too_big && !closing_) {
-				closing_ = true;
-				close_reason_ = websocket::close_reason(websocket::close_code::too_big, "Message too large");
-				if (write_queue_.empty()) do_close();
-				return;
-			}
-			return on_closed();
-		}
-		auto text = beast::buffers_to_string(read_buffer_.data());
-		read_buffer_.consume(read_buffer_.size());
-		auto self = shared_from_this();
-		enqueue([self, text = std::move(text)] { self->handle_message(text); }, true);
-		do_read();
-	}
-
-	void on_closed() {
-		if (closed_.exchange(true)) return;
-		ping_timer_.cancel();
-		guest_timer_.cancel();
-		write_queue_.clear();
-		auto self = shared_from_this();
-		enqueue([self] { self->on_close_task(); }, false);
-	}
-
-	void on_close_task() {
+	void on_close_task() override {
 		if (id_.guest_source) {
 			server_->guests.release(*id_.guest_source);
 			id_.guest_source.reset();
@@ -411,7 +471,7 @@ private:
 	}
 
 	// ── 受信 (worker) ──
-	void handle_message(const std::string& text) {
+	void handle_text(const std::string& text) override {
 		if (closed_.load()) return;
 		const bool guest = id_.is_guest && !promoted_;
 		if (guest && text.size() > server_->limits.guest.max_message_bytes) {
@@ -533,31 +593,130 @@ private:
 		return RelayGroup{user_id, members_of(owned.at(0, "federation_id").value_or(""))};
 	}
 
-	struct Task {
-		std::function<void()> fn;
-		bool counts = false;
-	};
-
-	std::shared_ptr<WsServer::Impl> server_;
-	std::unique_ptr<ConnectionSlot> slot_;
-	websocket::stream<beast::tcp_stream> ws_;
-	beast::flat_buffer read_buffer_;
 	asio::steady_timer ping_timer_;
 	asio::steady_timer guest_timer_;
-	// strand の中だけで触る。
-	std::deque<std::shared_ptr<std::string>> write_queue_;
-	bool closing_ = false;
-	websocket::close_reason close_reason_;
-	std::atomic<bool> closed_{false};
 	// worker の待ち行列の中だけで触る (待ち行列の mutex が順序を作る)。
 	Identity id_;
 	bool promoted_ = false;
-	std::uint64_t live_id_ = 0;
-	std::mutex inbox_mu_;
-	std::deque<Task> inbox_;
-	std::size_t pending_messages_ = 0;
-	bool draining_ = false;
-	std::atomic<bool> overflow_{false};
+};
+
+// ── /ws/project の 1 接続 (ws/project-handler.ts) ──────────────
+
+class ProjectWsSession final : public WsChannel {
+public:
+	ProjectWsSession(std::shared_ptr<WsServer::Impl> server, std::unique_ptr<ConnectionSlot> slot, beast::tcp_stream&& stream,
+	                 ProjectClaims claims, std::optional<std::string> ip)
+	    : WsChannel(server, std::move(slot), std::move(stream), server->limits.project_ws_max_message_bytes),
+	      ping_timer_(ws_.get_executor()), expiry_timer_(ws_.get_executor()), claims_(std::move(claims)),
+	      connection_id_("proj_" + random_uuid()), ip_(std::move(ip)) {}
+
+private:
+	void cancel_timers() override {
+		ping_timer_.cancel();
+		expiry_timer_.cancel();
+	}
+
+	void on_open_task() override {
+		std::weak_ptr<ProjectWsSession> weak = self_as<ProjectWsSession>();
+		server_->deps.projects.add(claims_.project_key, connection_id_, claims_.client_id, claims_.credential_generation, [weak] {
+			if (auto self = weak.lock()) self->close_with(4001, "project credential rotated");
+		});
+		registered_ = true;
+		send(Json{{"type", "connected"}, {"connection_id", connection_id_}, {"project_key", claims_.project_key},
+		          {"client_id", claims_.client_id}});
+		Json event{{"projectKey", claims_.project_key}, {"clientId", claims_.client_id}, {"connectionId", connection_id_}};
+		if (ip_) event["ip"] = *ip_;
+		log_auth_event("project.ws.connect", event);
+		auto self = self_as<ProjectWsSession>();
+		on_strand([self] {
+			self->arm_ping();
+			// トークンの期限で 4001 (project token expired)。
+			const auto remaining_ms = std::max<std::int64_t>(0, self->claims_.exp * 1000 - core::now_ms());
+			self->expiry_timer_.expires_after(std::chrono::milliseconds(remaining_ms));
+			self->expiry_timer_.async_wait([self](beast::error_code ec) {
+				if (!ec && !self->closed_.load()) self->close_with(4001, "project token expired");
+			});
+		});
+	}
+
+	void arm_ping() {
+		if (closed_.load()) return;
+		ping_timer_.expires_after(server_->limits.project_ping_interval);
+		ping_timer_.async_wait([self = self_as<ProjectWsSession>()](beast::error_code ec) {
+			if (ec || self->closed_.load()) return;
+			self->send(Json{{"type", "ping"}, {"ts", core::now_ms() / 1000}});
+			self->arm_ping();
+		});
+	}
+
+	void handle_text(const std::string& text) override {
+		if (closed_.load()) return;
+		Json msg;
+		try {
+			msg = lapilli::json::parse(text);
+		} catch (const std::exception&) {
+			send(Json{{"type", "error"}, {"code", "invalid_message"}, {"message", "Failed to parse message"}});
+			return;
+		}
+		// 形の合わないメッセージ (pong を含む) は Node 版と同じく黙って捨てる。
+		if (!msg.is_object() || msg.value("type", Json()) != "module_request") return;
+		const auto str = [&msg](const char* key) -> std::string {
+			const auto it = msg.find(key);
+			return it != msg.end() && it->is_string() ? it->get<std::string>() : std::string();
+		};
+		const std::string module = str("module");
+		const std::string action = str("action");
+		if (module.empty() || action.empty()) return;
+		const Json request_id = msg.contains("request_id") ? msg["request_id"] : Json();
+		const Json payload = msg.contains("payload") && !msg["payload"].is_null() ? msg["payload"] : Json::object();
+		const auto with_request_id = [&request_id](Json reply) {
+			// request_id が無ければキーごと出さない (JSON.stringify は undefined を落とす)。
+			if (!request_id.is_null()) reply["request_id"] = request_id;
+			return reply;
+		};
+		try {
+			// 要求ごとに期限と資格情報の世代を確かめる (入れ替え・無効化の後は 4001 で切る)。
+			const bool current = claims_.exp * 1000 > core::now_ms() &&
+			                     is_current_project_credential(server_->deps.db, claims_.client_id, claims_.project_key,
+			                                                   claims_.credential_generation);
+			if (!current) {
+				close_with(4001, "project session expired or revoked");
+				return;
+			}
+			ProjectCommandContext ctx{claims_.project_key, server_->deps.db, server_->deps.config, server_->deps.projects};
+			Json result = server_->deps.project_dispatcher.dispatch(ctx, module, action, payload);
+			Json reply = Json::object();
+			reply["type"] = "module_response";
+			reply = with_request_id(std::move(reply));
+			reply["module"] = module;
+			reply["action"] = action;
+			reply["payload"] = std::move(result);
+			send(reply);
+		} catch (const std::exception& e) {
+			Json reply = Json::object();
+			reply["type"] = "error";
+			reply = with_request_id(std::move(reply));
+			reply["code"] = "command_error";
+			reply["message"] = public_project_command_error(module, e);
+			reply["module"] = module;
+			reply["action"] = action;
+			send(reply);
+		}
+	}
+
+	void on_close_task() override {
+		if (!registered_) return;
+		server_->deps.projects.remove(claims_.project_key, connection_id_);
+		log_auth_event("project.ws.disconnect", Json{{"projectKey", claims_.project_key}, {"clientId", claims_.client_id},
+		                                             {"connectionId", connection_id_}});
+	}
+
+	asio::steady_timer ping_timer_;
+	asio::steady_timer expiry_timer_;
+	ProjectClaims claims_;
+	std::string connection_id_;
+	std::optional<std::string> ip_;
+	bool registered_ = false; // worker の待ち行列の中だけで触る
 };
 
 // ── HTTP の 1 接続 ────────────────────────────────────────────
@@ -699,6 +858,7 @@ private:
 		const std::string target(req.target());
 		const auto qpos = target.find('?');
 		const std::string path = target.substr(0, qpos);
+		if (path == "/ws/project") return handle_project_upgrade(std::move(req));
 		if (path != "/auth") {
 			// 未知のパスへの upgrade は 404 で断る (PORTING.md §4)。
 			return write(json_response(config, http::status::not_found, Json{{"error", "Not found"}}, req.version(), false));
@@ -729,6 +889,48 @@ private:
 			}
 			asio::post(self->stream_.get_executor(), [self, request, auth, failed, ip, echo] {
 				self->finish_upgrade(std::move(*request), auth, failed, ip, echo);
+			});
+		});
+	}
+
+	// /ws/project: project トークン (bearer subprotocol か ?token=) を worker で検証し、合わなければ 401。
+	void handle_project_upgrade(Request req) {
+		const Config& config = server_->deps.config;
+		const std::string target(req.target());
+		const auto qpos = target.find('?');
+		const auto query = qpos == std::string::npos ? lapilli::url::QueryList{} : lapilli::url::parse_query(target.substr(qpos + 1));
+		const auto proto = core::ws::parse_auth_protocol(std::string(req[http::field::sec_websocket_protocol]));
+		std::optional<std::string> token;
+		if (const auto it = proto.creds.find("bearer"); it != proto.creds.end()) token = it->second;
+		else token = lapilli::url::query_get(query, "token");
+		const std::string cf(req["cf-connecting-ip"]);
+		const auto ip = core::resolve_client_ip(peer_address(stream_.socket()),
+		                                        cf.empty() ? std::nullopt : std::optional<std::string_view>(cf),
+		                                        config.trusted_proxies);
+		auto self = shared_from_this();
+		auto request = std::make_shared<Request>(std::move(req));
+		asio::post(server_->pool(), [self, request, token, ip, echo = proto.echo] {
+			std::optional<ProjectClaims> claims;
+			bool failed = false;
+			try {
+				claims = resolve_project_auth(self->server_->deps.db, self->server_->deps.config, token, core::now_ms() / 1000);
+			} catch (const std::exception& e) {
+				log_line(std::string("[project-ws] upgrade auth failed: ") + e.what());
+				failed = true;
+			}
+			if (!claims && !failed) {
+				Json event{{"error", token ? "invalid or expired project token" : "missing project token"}};
+				if (ip) event["ip"] = *ip;
+				log_auth_event("project.ws.rejected", event);
+			}
+			asio::post(self->stream_.get_executor(), [self, request, claims, failed, ip, echo] {
+				if (failed) {
+					// DB の障害は 503 (Node 版は 401 にしていた。PORTING.md §4)。
+					return self->write(text_response(http::status::service_unavailable, "Service unavailable", request->version()));
+				}
+				if (!claims) return self->write(text_response(http::status::unauthorized, "Invalid project token", request->version()));
+				auto ws = std::make_shared<ProjectWsSession>(self->server_, std::move(self->slot_), std::move(self->stream_), *claims, ip);
+				ws->accept(std::move(*request), echo);
 			});
 		});
 	}

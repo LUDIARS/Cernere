@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "app/project_registry.hpp"
 #include "app/session_store.hpp"
 
 namespace cr::app {
@@ -21,6 +22,7 @@ struct CommandContext {
 	io::Database& db;
 	SessionStore& sessions;
 	const Config& config;
+	ProjectRegistry* projects; // /ws/project の接続状態 (managed_project.list)。無ければ接続 0 として扱う
 };
 
 using CommandHandler = std::function<Json(CommandContext& ctx, const Json& payload)>;
@@ -37,6 +39,7 @@ public:
 	 */
 	void declare_module(const std::string& module, std::string unknown_message, bool append_action,
 	                    std::vector<std::string> unported);
+	void set_project_registry(ProjectRegistry* projects) { projects_ = projects; }
 	[[nodiscard]] bool has_module(const std::string& module) const;
 
 	/** 成功なら結果。失敗は AppError / io::DbError / io::RedisError (呼び出し側で command_error に)。 */
@@ -51,6 +54,7 @@ private:
 	io::Database& db_;
 	SessionStore& sessions_;
 	const Config& config_;
+	ProjectRegistry* projects_ = nullptr;
 	struct ModuleSpec {
 		std::string unknown_message;
 		bool append_action = false;

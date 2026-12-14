@@ -55,6 +55,8 @@ struct World {
 	io::Redis redis{io::parse_redis_url(test::env_or_empty("CR_TEST_REDIS_URL"), std::nullopt)};
 	std::unique_ptr<app::SessionStore> sessions;
 	app::SessionRegistry registry;
+	app::ProjectRegistry projects;
+	app::ProjectDispatcher project_dispatcher;
 	std::unique_ptr<app::Dispatcher> dispatcher;
 	std::unique_ptr<app::WsServer> server;
 	unsigned short port = 0;
@@ -103,7 +105,8 @@ struct World {
 		         {core::bcrypt::hash("onsite-secret", 4)});
 		sessions = std::make_unique<app::SessionStore>(redis, db, config);
 		dispatcher = std::make_unique<app::Dispatcher>(db, *sessions, config);
-		server = std::make_unique<app::WsServer>(app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry});
+		app::register_project_ws_commands(project_dispatcher);
+		server = std::make_unique<app::WsServer>(app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher});
 		port = server->listen("127.0.0.1", 0);
 		server->start();
 	}
