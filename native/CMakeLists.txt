@@ -97,6 +97,7 @@ add_library(cr_app STATIC
   src/app/session_registry.cpp
   src/app/dispatch.cpp
   src/app/commands_self.cpp
+  src/app/commands_project.cpp
   src/app/auth_http.cpp
   src/app/federation.cpp
   src/app/ws_server.cpp)

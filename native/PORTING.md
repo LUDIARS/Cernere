@@ -198,7 +198,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 |---|---|---|
 | `/auth` 接続・ping/pong・relay・ゲスト枠 | §2.2 | 1 (済) |
 | `/auth` ゲストの `auth.mfa-verify` / `mfa-send-code` (昇格) | MFA | 2 |
-| `/auth` モジュール: `profile`・`user` (get/search/get_profile)・`organization`・`member`・`project_definition`・`org_project`・`managed_project` (読み出し)・`security_event`・`device_session`・`user_access` (本人) | 一般 | 2 (済: profile・user・security_event・user_access (decide は proof が要るので 3)・device_session.list (revoke は 3)) |
+| `/auth` モジュール: `profile`・`user` (get/search/get_profile)・`organization`・`member`・`project_definition`・`org_project`・`managed_project` (読み出し)・`security_event`・`device_session`・`user_access` (本人) | 一般 | 2 (済: profile・user・security_event・user_access (decide は proof が要るので 3)・device_session.list (revoke は 3)・project_definition (delete は 3)・org_project (disable は 3)。managed_project は `/ws/project` の接続状態を使うのでそちらと一緒に移す) |
 | `/auth` モジュール: `login_alert`・`account_recovery`・`enterprise`・`discord_bot`・`oidc_client`・`oidc_keys`・`mcp_connector`・`mcp_grant`・`mcp_device`・`edge_idp`・`consent`・`signup_fields`・`workload_authority`・`glab_membership`・破壊的な `managed_project` / `user.delete_account` | 管理・Proof | 3〜4 |
 | `/ws/project` (ProjTok、`request_id` つき要求、期限で 4001) | project 間の連携 (`managed_project.*`・`profile.*`・`auth.*`・`enterprise.*`・`voluptas_survey.*`・`managed_relay.*`) | 2 |
 | `/auth/composite-ws` (ticket、device / verify_code / resend) | 合成ログイン | 3 |
@@ -257,6 +257,9 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
     `profile.update_privacy`: 真偽値だけのオブジェクトでなければ 400。Node 版は型を見ずにそのまま列へ書いていた。
   - `user.get` / `user.get_profile`: `userId` が UUID の形でなければ 404 (`User not found`)。Node 版は Postgres の
     22P02 の文言をそのまま返していた。
+  - `project_definition` / `org_project` (`app/commands_project`): Node 版が Postgres の文言をそのまま返していた場面を
+    業務エラーにした。`code` の重複は 409、有効化済みの再有効化は 409、参照先 (組織・定義) が無ければ 404、
+    UUID の形でない id は 404 (`update` は 0 行の更新と同じく `{ok: true}`)。
 - サーバを止めるとき (`WsServer::stop`) は生きている接続をすべて切り、後始末 (`ustate` を `session_expired` に
   するところまで) が済むのを最大 5 秒待ってから止める。
 
@@ -266,7 +269,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 |---|---|---|
 | 0 | 調査・棚卸し (この文書)・ビルド基盤 (CMake・Lapilli・Lorica)・テスト枠 | ✅ |
 | 1 | 設定・JWT HS256・Redis (RESP2)・libpq プール・migration ランナー (`cernere-migrate`)・`/auth` WS の接続 / ping・pong / ゲスト枠 / relay / dispatch の骨組み・`operation_logs`・`/health`・404 | ✅ (このコミット) |
-| 2 | ✅ PASETO v4.public (署名 + 検証 + 鍵の読み込み・入れ替え)・✅ bcrypt・`/api/auth/*` (✅ register・✅ login・✅ refresh・✅ logout・✅ verify・✅ me・✅ `/.well-known/cernere-public-key`・✅ service-token・✅ project-token (onsite MFA の project を除く)・exchange)・`/api/auth/service/*`・MFA (TOTP・メール)・`/ws/project`・一般の `/auth` モジュール (✅ profile・✅ user (delete_account を除く)・✅ security_event・✅ user_access (decide を除く)・✅ device_session.list・project_definition・org_project・managed_project の読み出し)・端末セッション | 進行中 |
+| 2 | ✅ PASETO v4.public (署名 + 検証 + 鍵の読み込み・入れ替え)・✅ bcrypt・`/api/auth/*` (✅ register・✅ login・✅ refresh・✅ logout・✅ verify・✅ me・✅ `/.well-known/cernere-public-key`・✅ service-token・✅ project-token (onsite MFA の project を除く)・exchange)・`/api/auth/service/*`・MFA (TOTP・メール)・`/ws/project`・一般の `/auth` モジュール (✅ profile・✅ user (delete_account を除く)・✅ security_event・✅ user_access (decide を除く)・✅ device_session.list・✅ project_definition・✅ org_project・managed_project の読み出し)・端末セッション | 進行中 |
 | 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent・identity / face・onsite / venue・composite-ws・メール (SES / SMTP)・OAuth 連携・管理モジュール | 未着手 |
 | 4 | VOB (Discord)・GLab (GitHub App / webhook)・workload の TLS 待受・enterprise (Cloudflare Access)・通知の outbox と定期処理・Vestigium C++・切り替えと Node 版の撤去 | 未着手 |
 
@@ -301,7 +304,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `tests/http/classify-error.test.ts` | `app_auth_http_tests` | AppError・DB の例外 (文言を出さない)・文言での分類 |
 | `tests/auth/credential-rate-limit.test.ts` (TS 側に refresh・login の単体テストは無い) | `live_http_tests` | 実際の Postgres / Redis とソケット越し: 410・404・501、tool / project login、失敗 10 回で 429、refresh のローテーションと再提示で全失効、期限切れ・auth_epoch・認証事実の revision・locked、logout、me (POST / GET)、verify (project・連携番号・無効・60 回の枠)、公開鍵、service-token (scope の正規化・401/404/403)、project-token (連携番号・主の名前・hub_url 必須・許可待ち 403・onsite は 501) |
 | `tests/auth/hq-test-account-deletion.test.ts`・`commands.ts` の ILIKE の escape | `app_commands_tests` | 有効になる条件 (フラグ・127.0.0.1・本番でない・DB 名 `cernere_test`) と、`\ % _` の escape |
-| `tests/auth/access-review-origin.test.ts` (TS 側に profile・user・user-access・security-event・device-command の単体テストは無い) | `live_ws_tests` | 実際の Postgres / Redis とソケット越し: profile の作成・部分更新・型の 400・privacy・公開プロフィール (隠した項目のキーが無い)・オプトアウト (core/personality で中身を消す)、user.get のメール・role は本人と admin だけ、search の escape と admin だけのメール検索、user_access の申請・重複 409・取り下げ・admin の一覧 (未決の申請・状態別)・許可待ちの制限、security_event の新しい順、device_session.list (期限切れを出さない)、未知のアクションの 400 と未移植の 501 |
+| `tests/auth/access-review-origin.test.ts` (TS 側に profile・user・user-access・security-event・device-command の単体テストは無い) | `live_ws_tests` | 実際の Postgres / Redis とソケット越し: profile の作成・部分更新・型の 400・privacy・公開プロフィール (隠した項目のキーが無い)・オプトアウト (core/personality で中身を消す)、user.get のメール・role は本人と admin だけ、search の escape と admin だけのメール検索、user_access の申請・重複 409・取り下げ・admin の一覧 (未決の申請・状態別)・許可待ちの制限、security_event の新しい順、device_session.list (期限切れを出さない)、project_definition の admin 限定の作成・更新 (pluginRepository は未指定なら残る)、org_project の可視性 (非メンバーは 404)・leader による有効化・重複 409、未知のアクションの 400 と未移植の 501 |
 | (TS 側に相当なし: bcryptjs をそのまま使う) | `core_bcrypt_tests` | bcryptjs 3.0.3 の hashSync と 48 本の golden (空・UTF-8・71/72/73/200 バイト・`$2a$`/`$2b$`/`$2y$`・非正準な salt) が一致、並行に呼べる |
 
 ここまでの段階 2 の結果: 外部に繋がない 11 本 + 実際の Redis / Postgres を使う 4 本、計 15 本が通常のビルドと

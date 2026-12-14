@@ -588,3 +588,61 @@ LAPILLI_TEST("security_event.list and device_session.list") {
 	LAPILLI_CHECK(error_of(request(c, "device_session", "revoke_all")).find("not available") != std::string::npos);
 	LAPILLI_CHECK_EQ(error_of(request(c, "device_session", "zzz")), std::string("Unknown device session action"));
 }
+
+LAPILLI_TEST("project_definition and org_project: admin writes, member visibility, manager enable") {
+	auto& w = world();
+	const std::string org = "44444444-0000-4000-8000-000000000001";
+	w.db.query("INSERT INTO organizations (id, name, slug, created_by) VALUES ($1, 'Org', 'org-live', $2)", {org, user_admin});
+	w.db.query("INSERT INTO organization_members (organization_id, user_id, role) VALUES ($1, $2, 'leader'), ($1, $3, 'member')",
+	           {org, user_c, user_d});
+	Client root, c, d, b;
+	root.connect(w.port, "/auth?token=" + w.live_token(user_admin, "admin"));
+	root.read();
+	c.connect(w.port, "/auth?token=" + w.live_token(user_c));
+	c.read();
+	d.connect(w.port, "/auth?token=" + w.live_token(user_d));
+	d.read();
+	b.connect(w.port, "/auth?token=" + w.live_token(user_b));
+	b.read();
+
+	LAPILLI_CHECK_EQ(error_of(request(c, "project_definition", "create", Json{{"code", "ars"}, {"name", "Ars"}})), std::string("System admin required"));
+	LAPILLI_CHECK_EQ(error_of(request(root, "project_definition", "create", Json{{"code", "ars-live"}})), std::string("name is required"));
+	Json r = request(root, "project_definition", "create", Json{{"code", "ars-live"}, {"name", "Ars"}, {"commands", Json::array({"x"})}});
+	const std::string def = r["payload"]["id"].get<std::string>();
+	LAPILLI_CHECK_EQ(error_of(request(root, "project_definition", "create", Json{{"code", "ars-live"}, {"name", "Again"}})),
+	                 std::string("Project definition code already exists"));
+	r = request(c, "project_definition", "get", Json{{"id", def}});
+	LAPILLI_CHECK_EQ(r["payload"]["code"].get<std::string>(), std::string("ars-live"));
+	LAPILLI_CHECK(r["payload"]["dataSchema"] == Json::object());
+	LAPILLI_CHECK(r["payload"]["commands"] == Json::array({"x"}));
+	LAPILLI_CHECK_EQ(r["payload"]["pluginRepository"].get<std::string>(), std::string(""));
+	request(root, "project_definition", "update", Json{{"id", def}, {"name", "Ars 2"}, {"pluginRepository", "https://example.test/p"}});
+	request(root, "project_definition", "update", Json{{"id", def}, {"name", "Ars 3"}}); // pluginRepository は残る
+	r = request(c, "project_definition", "get", Json{{"id", def}});
+	LAPILLI_CHECK_EQ(r["payload"]["name"].get<std::string>(), std::string("Ars 3"));
+	LAPILLI_CHECK_EQ(r["payload"]["pluginRepository"].get<std::string>(), std::string("https://example.test/p"));
+	LAPILLI_CHECK(r["payload"]["commands"] == Json::array()); // commands 未指定は [] で上書き (Node 版と同じ)
+	bool listed = false;
+	const Json all = request(b, "project_definition", "list");
+	for (const auto& item : all["payload"]) listed = listed || item["id"] == def;
+	LAPILLI_CHECK(listed);
+	LAPILLI_CHECK_EQ(error_of(request(b, "project_definition", "get", Json{{"id", "x"}})), std::string("Project definition not found"));
+	LAPILLI_CHECK(error_of(request(root, "project_definition", "delete", Json{{"id", def}})).find("not available") != std::string::npos);
+	LAPILLI_CHECK_EQ(error_of(request(root, "project_definition", "zzz")), std::string("Unknown project_definition action: zzz"));
+
+	// org_project: member は見られるが有効化できない。leader は有効化できる。非メンバーには組織が無いのと同じ 404。
+	LAPILLI_CHECK_EQ(error_of(request(d, "org_project", "enable", Json{{"organizationId", org}, {"projectDefinitionId", def}})),
+	                 std::string("Insufficient organization permissions"));
+	LAPILLI_CHECK(request(c, "org_project", "enable", Json{{"organizationId", org}, {"projectDefinitionId", def}})["payload"]["ok"] == true);
+	LAPILLI_CHECK_EQ(error_of(request(c, "org_project", "enable", Json{{"organizationId", org}, {"projectDefinitionId", def}})),
+	                 std::string("Project is already enabled for this organization"));
+	LAPILLI_CHECK_EQ(error_of(request(c, "org_project", "enable", Json{{"organizationId", org}, {"projectDefinitionId", "44444444-0000-4000-8000-0000000000ff"}})),
+	                 std::string("Organization or project definition not found"));
+	r = request(d, "org_project", "list", Json{{"organizationId", org}});
+	LAPILLI_CHECK_EQ(r["payload"].size(), std::size_t(1));
+	LAPILLI_CHECK_EQ(r["payload"][0]["name"].get<std::string>(), std::string("Ars 3"));
+	LAPILLI_CHECK_EQ(request(root, "org_project", "list", Json{{"organizationId", org}})["payload"].size(), std::size_t(1));
+	LAPILLI_CHECK_EQ(error_of(request(b, "org_project", "list", Json{{"organizationId", org}})), std::string("Organization not found"));
+	LAPILLI_CHECK_EQ(error_of(request(b, "org_project", "list", Json{{"organizationId", "nope"}})), std::string("Organization not found"));
+	LAPILLI_CHECK(error_of(request(c, "org_project", "disable", Json{{"organizationId", org}})).find("not available") != std::string::npos);
+}

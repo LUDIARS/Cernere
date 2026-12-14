@@ -10,6 +10,9 @@
 
 namespace cr::app {
 
+/** project_definition / org_project (commands_project.cpp)。register_commands から呼ぶ。 */
+void register_project_commands(Dispatcher& dispatcher);
+
 /** hqTestAccountDeletionEnabled (auth/hq-test-account-deletion.ts, SPEC-HQ-TEST-ACCOUNT-DELETION)。 */
 bool hq_test_account_deletion_enabled(const core::EnvSource& env);
 

@@ -1,5 +1,6 @@
 #include "app/commands_self.hpp"
 
+#include "app/command_util.hpp"
 #include "app/user_session.hpp"
 #include "lapilli/text.hpp"
 
@@ -7,44 +8,7 @@ namespace cr::app {
 
 namespace {
 
-std::string iso(const std::string& column) {
-	return "to_char(" + column + " AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')";
-}
-
-Json parse_jsonb(const io::PgValue& v) {
-	if (!v) return nullptr;
-	return lapilli::json::parse(*v);
-}
-
-Json nullable(const io::PgValue& v) { return v ? Json(*v) : Json(nullptr); }
-
-/** JS の真偽 (if (value))。 */
-bool js_truthy(const Json& v) {
-	if (v.is_null()) return false;
-	if (v.is_boolean()) return v.get<bool>();
-	if (v.is_number_integer()) return v.get<long long>() != 0;
-	if (v.is_number()) {
-		const double d = v.get<double>();
-		return d != 0 && d == d;
-	}
-	if (v.is_string()) return !v.get_ref<const std::string&>().empty();
-	return true; // object / array
-}
-
-/** requireStr (commands.ts): 空でない文字列でなければ 400 "<key> is required"。 */
-std::string require_str(const Json& p, const char* key) {
-	if (p.is_object()) {
-		const auto it = p.find(key);
-		if (it != p.end() && it->is_string() && !it->get_ref<const std::string&>().empty()) return it->get<std::string>();
-	}
-	throw AppError(400, std::string(key) + " is required");
-}
-
-const Json* field(const Json& p, const char* key) {
-	if (!p.is_object()) return nullptr;
-	const auto it = p.find(key);
-	return it == p.end() ? nullptr : &*it;
-}
+using namespace cmd;
 
 // ── profile ──────────────────────────────────────────────────
 
@@ -521,6 +485,8 @@ void register_commands(Dispatcher& d) {
 	// revoke / revoke_all は action proof が要るので段階 3。
 	d.declare_module("device_session", "Unknown device session action", false, {"revoke", "revoke_all"});
 	d.add("device_session", "list", device_session_list);
+
+	register_project_commands(d);
 }
 
 } // namespace cr::app
