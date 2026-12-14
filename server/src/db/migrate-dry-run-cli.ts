@@ -12,7 +12,15 @@ import path from "node:path";
 import postgres from "postgres";
 import { config } from "../config.js";
 import { dryRunMigrations, type PendingMigration } from "./migration-dry-run.js";
-import { listMigrationFiles, migrationVersion, resolveMigrationsDir, splitStatements } from "./migration-files.js";
+import {
+  applyRenames,
+  listMigrationFiles,
+  migrationVersion,
+  renamedMigrationsIn,
+  resolveMigrationsDir,
+  skippedMigrationsFromEnv,
+  splitStatements,
+} from "./migration-files.js";
 
 async function appliedVersions(sql: postgres.Sql): Promise<Set<string>> {
   const [{ present }] = await sql<{ present: boolean }[]>`
@@ -23,9 +31,12 @@ async function appliedVersions(sql: postgres.Sql): Promise<Set<string>> {
   return new Set(rows.map((r) => r.version));
 }
 
-function pendingMigrations(dir: string, applied: ReadonlySet<string>): PendingMigration[] {
+function pendingMigrations(dir: string, recorded: ReadonlySet<string>): PendingMigration[] {
+  // 改名した migration は旧 version の記録を新 version の適用済みとみなす (dry-run なので DB は書き換えない)。
+  const applied = applyRenames(recorded, renamedMigrationsIn(dir));
+  const skipped = skippedMigrationsFromEnv(dir);
   return listMigrationFiles(dir)
-    .filter((file) => !applied.has(migrationVersion(file)))
+    .filter((file) => !applied.has(migrationVersion(file)) && !skipped.has(migrationVersion(file)))
     .map((file) => ({
       version: migrationVersion(file),
       statements: splitStatements(fs.readFileSync(path.join(dir, file), "utf-8")),

@@ -1,0 +1,6 @@
+{
+  "description": "番号の重複を解いたために改名した migration (旧 version → 新 version)。ランナーは適用前に _migrations の旧 version の記録を新 version へ書き換え、適用済みの環境で同じ migration を流し直さない。",
+  "renames": {
+    "061_workload_authority": "087_workload_authority"
+  }
+}

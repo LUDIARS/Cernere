@@ -46,6 +46,91 @@ export function migrationVersion(file: string): string {
   return file.replace(".sql", "");
 }
 
+/** 番号の重複を解くために改名した migration (旧 version → 新 version) を書いたファイル (migrations/ に置く)。 */
+export const RENAMED_MIGRATIONS_FILE = "renamed-migrations.json";
+
+/** renamed-migrations.json → 旧 version と新 version の組。形が崩れていれば例外。 */
+export function parseRenamedMigrations(manifest: string | undefined): Array<[string, string]> {
+  if (manifest === undefined) return [];
+  const parsed = JSON.parse(manifest) as { renames?: unknown };
+  const renames = parsed.renames ?? {};
+  if (typeof renames !== "object" || renames === null || Array.isArray(renames)) {
+    throw new Error(`${RENAMED_MIGRATIONS_FILE}: "renames" must be an object`);
+  }
+  const pairs: Array<[string, string]> = [];
+  for (const [from, to] of Object.entries(renames as Record<string, unknown>)) {
+    if (typeof to !== "string" || to === "" || to === from) {
+      throw new Error(`${RENAMED_MIGRATIONS_FILE}: "${from}" must map to another version`);
+    }
+    pairs.push([from, to]);
+  }
+  return pairs;
+}
+
+/** migrations ディレクトリの renamed-migrations.json を読む (無ければ空)。 */
+export function renamedMigrationsIn(migrationsDir: string): Array<[string, string]> {
+  const manifestPath = path.join(migrationsDir, RENAMED_MIGRATIONS_FILE);
+  return parseRenamedMigrations(fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, "utf-8") : undefined);
+}
+
+/** 適用済みの version の集合に改名を当てる (dry-run 用。DB は書き換えない)。 */
+export function applyRenames(applied: ReadonlySet<string>, renames: ReadonlyArray<[string, string]>): Set<string> {
+  const result = new Set(applied);
+  for (const [from, to] of renames) {
+    if (result.has(from)) {
+      result.delete(from);
+      result.add(to);
+    }
+  }
+  return result;
+}
+
+/** 利用先の登録状態を前提にする migration のまとまりを書いたファイル (migrations/ に置く)。 */
+export const CONSUMER_MIGRATIONS_FILE = "consumer-migrations.json";
+
+/**
+ * CERNERE_MIGRATIONS_SKIP (カンマ区切り) → 適用しない migration の version の集合。
+ * 各要素は consumer-migrations.json のまとまりの名前 (例: glab) か、version そのもの。
+ * 綴りの誤りで黙って何も飛ばさないよう、知らない名前・存在しない version は例外にする。
+ */
+export function resolveSkippedMigrations(
+  raw: string | undefined,
+  knownVersions: readonly string[],
+  consumerManifest: string | undefined,
+): Set<string> {
+  const skipped = new Set<string>();
+  const entries = (raw ?? "").split(",").map((e) => e.trim()).filter((e) => e.length > 0);
+  if (entries.length === 0) return skipped;
+  const known = new Set(knownVersions);
+  let groups: Record<string, unknown> = {};
+  if (consumerManifest !== undefined) {
+    const parsed = JSON.parse(consumerManifest) as { groups?: unknown };
+    if (parsed.groups !== undefined && (typeof parsed.groups !== "object" || parsed.groups === null || Array.isArray(parsed.groups))) {
+      throw new Error(`${CONSUMER_MIGRATIONS_FILE}: "groups" must be an object`);
+    }
+    groups = (parsed.groups ?? {}) as Record<string, unknown>;
+  }
+  for (const entry of entries) {
+    const versions = Object.prototype.hasOwnProperty.call(groups, entry) ? groups[entry] : [entry];
+    if (!Array.isArray(versions) || versions.some((v) => typeof v !== "string")) {
+      throw new Error(`${CONSUMER_MIGRATIONS_FILE}: group "${entry}" must be a list of versions`);
+    }
+    for (const version of versions as string[]) {
+      if (!known.has(version)) throw new Error(`CERNERE_MIGRATIONS_SKIP: unknown migration or group "${version}"`);
+      skipped.add(version);
+    }
+  }
+  return skipped;
+}
+
+/** migrations ディレクトリと環境変数から、適用しない version の集合を作る。 */
+export function skippedMigrationsFromEnv(migrationsDir: string, raw: string | undefined = process.env.CERNERE_MIGRATIONS_SKIP): Set<string> {
+  if (!raw || raw.trim() === "") return new Set();
+  const manifestPath = path.join(migrationsDir, CONSUMER_MIGRATIONS_FILE);
+  const manifest = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, "utf-8") : undefined;
+  return resolveSkippedMigrations(raw, listMigrationFiles(migrationsDir).map(migrationVersion), manifest);
+}
+
 /**
  * SQL テキストをステートメントに分割。
  *
