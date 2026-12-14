@@ -21,6 +21,7 @@
 #include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
 
+#include "app/auth_http.hpp"
 #include "core/client_ip.hpp"
 #include "core/jwt.hpp"
 #include "core/time.hpp"
@@ -599,6 +600,7 @@ private:
 		if (ec) return;
 		Request req = parser_->release();
 		if (websocket::is_upgrade(req)) return handle_upgrade(std::move(req));
+		if (auto action = auth_action(req)) return handle_auth(std::move(req), std::move(*action));
 		return write(handle_http(req));
 	}
 
@@ -626,6 +628,46 @@ private:
 			return json_response(config, http::status::ok, body, req.version(), req.keep_alive());
 		}
 		return json_response(config, http::status::not_found, Json{{"error", "Not found"}}, req.version(), req.keep_alive());
+	}
+
+	// POST /api/auth/:action (1 階層) と /api/auth/exchange/self。それ以外の /api/auth/... は別の受け口 (未移植は 404)。
+	static std::optional<std::string> auth_action(const Request& req) {
+		if (req.method() != http::verb::post) return std::nullopt;
+		const std::string target(req.target());
+		const std::string path = target.substr(0, target.find('?'));
+		constexpr std::string_view prefix = "/api/auth/";
+		if (path.rfind(prefix, 0) != 0) return std::nullopt;
+		std::string action = path.substr(prefix.size());
+		if (action.empty()) return std::nullopt;
+		if (action.find('/') != std::string::npos && action != "exchange/self") return std::nullopt;
+		return action;
+	}
+
+	void handle_auth(Request req, std::string action) {
+		const Config& config = server_->deps.config;
+		AuthRequestCtx ctx;
+		const std::string cf(req["cf-connecting-ip"]);
+		ctx.ip = core::resolve_client_ip(peer_address(stream_.socket()),
+		                                 cf.empty() ? std::nullopt : std::optional<std::string_view>(cf), config.trusted_proxies);
+		ctx.user_agent = std::string(req[http::field::user_agent]);
+		ctx.action_proof = std::string(req["x-cernere-action-proof"]);
+		ctx.origin = std::string(req[http::field::origin]);
+		auto self = shared_from_this();
+		auto request = std::make_shared<Request>(std::move(req));
+		asio::post(server_->pool(), [self, request, action = std::move(action), ctx = std::move(ctx)] {
+			AuthDeps deps{self->server_->deps.db, self->server_->deps.sessions, self->server_->deps.config};
+			const std::string auth_header(request->base()[http::field::authorization]);
+			auto reply = std::make_shared<HttpReply>(run_auth_route(deps, action, request->body(), auth_header, ctx));
+			asio::post(self->stream_.get_executor(), [self, request, reply] {
+				Response res = json_response(self->server_->deps.config, static_cast<http::status>(reply->status), reply->body,
+				                             request->version(), request->keep_alive());
+				// 資格情報を返す応答なので共有キャッシュに残させない (Node 版はこの経路に付けていなかった)。
+				res.set(http::field::cache_control, "no-store");
+				for (const auto& [name, value] : reply->headers) res.set(name, value);
+				for (const auto& cookie : reply->cookies) res.insert(http::field::set_cookie, cookie);
+				self->write(std::move(res));
+			});
+		});
 	}
 
 	void write(Response res) {

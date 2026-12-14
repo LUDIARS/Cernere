@@ -83,4 +83,40 @@ std::vector<std::string> read_listen_hosts(std::string_view raw) {
 	return out;
 }
 
+namespace {
+
+std::string subject_prefix(const std::optional<std::string>& ip, bool wide) {
+	if (!ip || ip->empty()) return "anon";
+	unsigned char v4[4];
+	if (inet_pton(AF_INET, ip->c_str(), v4) == 1) {
+		if (!wide) return *ip;
+		return std::to_string(v4[0]) + "." + std::to_string(v4[1]) + "." + std::to_string(v4[2]) + ".0/24";
+	}
+	unsigned char v6[16];
+	if (inet_pton(AF_INET6, ip->c_str(), v6) == 1) {
+		// expandIPv6 と同じ: 16 ビットごとの小文字 hex、先頭の 0 は落とす (0 は "0")。
+		const int groups = wide ? 3 : 4;
+		static const char* digits = "0123456789abcdef";
+		std::string out;
+		for (int g = 0; g < groups; ++g) {
+			if (g > 0) out.push_back(':');
+			const unsigned value = (static_cast<unsigned>(v6[2 * g]) << 8) | v6[2 * g + 1];
+			std::string hex;
+			unsigned v = value;
+			do {
+				hex.insert(hex.begin(), digits[v & 15]);
+				v >>= 4;
+			} while (v != 0);
+			out += hex;
+		}
+		return out + "::/" + std::to_string(groups * 16);
+	}
+	return "anon";
+}
+
+} // namespace
+
+std::string rate_limit_subject(const std::optional<std::string>& ip) { return subject_prefix(ip, false); }
+std::string wide_rate_limit_subject(const std::optional<std::string>& ip) { return subject_prefix(ip, true); }
+
 } // namespace cr::core

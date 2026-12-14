@@ -1,0 +1,379 @@
+#include "app/auth_http.hpp"
+
+#include <iostream>
+#include <map>
+#include <regex>
+
+#include "app/user_session.hpp"
+#include "core/bcrypt.hpp"
+#include "core/client_ip.hpp"
+#include "core/jwt.hpp"
+#include "core/time.hpp"
+#include "io/pg.hpp"
+#include "lapilli/crypto.hpp"
+
+namespace cr::app {
+
+namespace {
+
+constexpr std::int64_t access_token_seconds = 15 * 60;
+constexpr std::int64_t service_token_seconds = 60 * 60;
+constexpr std::int64_t refresh_token_days = 30;
+
+const char* const retired_message = "This sign-in method has been retired. Sign in with a passkey.";
+
+// app.ts の STATUS_TEXT にある status だけをそのまま返す (無いものは 500)。
+bool known_status(int status) {
+	switch (status) {
+	case 400: case 401: case 403: case 404: case 409: case 422: case 429: case 500: case 503:
+		return true;
+	default:
+		return false;
+	}
+}
+
+Json parse_body(const std::string& body) {
+	if (body.empty()) return Json::object();
+	auto parsed = lapilli::json::try_parse(body);
+	if (!parsed || !parsed->is_object()) return Json::object();
+	return *parsed;
+}
+
+// p.x as string | undefined。文字列でない値は無いものとして扱う (Node 版は型を見ずに進んで 500 になっていた)。
+std::optional<std::string> string_field(const Json& p, const char* key) {
+	const auto it = p.find(key);
+	if (it == p.end() || !it->is_string()) return std::nullopt;
+	return it->get<std::string>();
+}
+
+bool truthy(const std::optional<std::string>& s) { return s && !s->empty(); }
+
+AppError unauthorized(const std::string& message) { return AppError(401, message); }
+
+HttpReply ok(Json body, int status = 200) {
+	HttpReply r;
+	r.status = status;
+	r.body = std::move(body);
+	return r;
+}
+
+HttpReply retired_login_result(const std::string& method) {
+	Json body = Json::object();
+	body["error"] = "login_method_retired";
+	body["method"] = method;
+	body["message"] = retired_message;
+	return ok(std::move(body), 410);
+}
+
+std::optional<Json> read_authentication_evidence(const io::PgValue& raw) {
+	if (!raw) return std::nullopt;
+	Json value = lapilli::json::parse(*raw);
+	if (value.is_null()) return std::nullopt;
+	// zod の parse 失敗 (壊れた行) は Node 版と同じく 500。
+	if (!core::jwt::is_authentication_evidence(value)) throw std::runtime_error("stored authentication evidence is malformed");
+	return value;
+}
+
+std::int64_t to_int(const io::PgValue& v) { return v ? std::stoll(*v) : 0; }
+
+// ── credential-rate-limit.ts ─────────────────────────────────
+
+constexpr std::int64_t credential_window_secs = 300;
+constexpr std::int64_t credential_per_source = 120;
+constexpr std::int64_t credential_failures = 10;
+
+std::string failure_key(const std::string& endpoint, const std::string& client_id, const std::optional<std::string>& ip) {
+	return endpoint + ":fail:" + client_id + ":" + core::rate_limit_subject(ip);
+}
+
+void before_credential_check(SessionStore& sessions, const std::string& endpoint, const std::string& client_id,
+                             const std::optional<std::string>& ip) {
+	sessions.check_rate_limit(endpoint + ":src:" + core::rate_limit_subject(ip), credential_per_source, credential_window_secs);
+	if (sessions.is_rate_limited(failure_key(endpoint, client_id, ip), credential_failures)) {
+		throw AppError(429, "Rate limit exceeded. Please try again later.");
+	}
+}
+
+void record_credential_failure(SessionStore& sessions, const std::string& endpoint, const std::string& client_id,
+                               const std::optional<std::string>& ip) {
+	sessions.record_rate_limit_hit(failure_key(endpoint, client_id, ip), credential_window_secs);
+}
+
+// ── tokens (auth/jwt.ts) ─────────────────────────────────────
+
+std::string generate_tool_token(const Config& config, const std::string& tool_id, const std::string& owner, const Json& scopes) {
+	Json c = Json::object();
+	c["sub"] = tool_id;
+	c["owner"] = owner;
+	c["scopes"] = scopes;
+	c["tokenType"] = "tool";
+	return core::jwt::sign_hs256(c, config.jwt_secret, core::now_ms() / 1000, service_token_seconds);
+}
+
+std::string generate_project_token(const Config& config, const std::string& client_id, const std::string& project_key,
+                                   std::int64_t credential_generation) {
+	Json c = Json::object();
+	c["sub"] = client_id;
+	c["projectKey"] = project_key;
+	c["credentialGeneration"] = credential_generation;
+	c["tokenType"] = "project";
+	return core::jwt::sign_hs256(c, config.jwt_secret, core::now_ms() / 1000, service_token_seconds);
+}
+
+void log_project_login_failed(const std::optional<std::string>& client_id, const std::string& error, const AuthRequestCtx& ctx) {
+	Json f = Json::object();
+	if (client_id) f["clientId"] = *client_id;
+	f["provider"] = "project_credentials";
+	f["error"] = error;
+	log_auth_event("project.login.failed", std::move(f), &ctx);
+}
+
+// ── actions ──────────────────────────────────────────────────
+
+HttpReply tool_login(AuthDeps& d, const std::optional<std::string>& client_id, const std::optional<std::string>& client_secret) {
+	if (!truthy(client_id) || !truthy(client_secret)) throw AppError(400, "client_id and client_secret are required");
+	const auto rows = d.db.query(
+	    "SELECT id::text AS id, name, client_id, client_secret_hash, owner_user_id::text AS owner_user_id, "
+	    "scopes::text AS scopes, is_active FROM tool_clients WHERE client_id = $1 LIMIT 1",
+	    {*client_id});
+	if (rows.empty() || rows.at(0, "is_active") != std::optional<std::string>("t")) {
+		throw unauthorized("Unauthorized: Invalid client credentials");
+	}
+	if (!core::bcrypt::compare(*client_secret, rows.at(0, "client_secret_hash").value_or(""))) {
+		throw unauthorized("Unauthorized: Invalid client credentials");
+	}
+	const std::string id = *rows.at(0, "id");
+	const std::string owner = *rows.at(0, "owner_user_id");
+	Json scopes = rows.at(0, "scopes") ? lapilli::json::parse(*rows.at(0, "scopes")) : Json::array();
+	if (scopes.is_null()) scopes = Json::array();
+	const std::string access_token = generate_tool_token(d.config, id, owner, scopes);
+	d.db.query("UPDATE tool_clients SET last_used_at = now() WHERE id = $1", {id});
+	Json client = Json::object();
+	client["id"] = id;
+	client["name"] = rows.at(0, "name").value_or("");
+	client["clientId"] = *client_id;
+	client["ownerUserId"] = owner;
+	client["scopes"] = scopes;
+	client["isActive"] = true;
+	Json body = Json::object();
+	body["tokenType"] = "tool";
+	body["accessToken"] = access_token;
+	body["expiresIn"] = 3600;
+	body["client"] = std::move(client);
+	return ok(std::move(body));
+}
+
+HttpReply project_login(AuthDeps& d, const std::optional<std::string>& client_id, const std::optional<std::string>& client_secret,
+                        const AuthRequestCtx& ctx) {
+	if (!truthy(client_id) || !truthy(client_secret)) {
+		log_project_login_failed(truthy(client_id) ? client_id : std::nullopt, "missing credentials", ctx);
+		throw AppError(400, "client_id and client_secret are required");
+	}
+	before_credential_check(d.sessions, "project_login", *client_id, ctx.ip);
+	const auto rows = d.db.query(
+	    "SELECT key, name, client_id, client_secret_hash, credential_generation::text AS credential_generation, is_active "
+	    "FROM managed_projects WHERE client_id = $1 LIMIT 1",
+	    {*client_id});
+	if (rows.empty() || rows.at(0, "is_active") != std::optional<std::string>("t")) {
+		record_credential_failure(d.sessions, "project_login", *client_id, ctx.ip);
+		log_project_login_failed(client_id, "invalid credentials or project inactive", ctx);
+		throw unauthorized("Unauthorized: Invalid project credentials");
+	}
+	if (!core::bcrypt::compare(*client_secret, rows.at(0, "client_secret_hash").value_or(""))) {
+		record_credential_failure(d.sessions, "project_login", *client_id, ctx.ip);
+		log_project_login_failed(client_id, "invalid credentials", ctx);
+		throw unauthorized("Unauthorized: Invalid project credentials");
+	}
+	const std::string key = *rows.at(0, "key");
+	const std::string access_token = generate_project_token(d.config, *client_id, key, to_int(rows.at(0, "credential_generation")));
+	{
+		Json f = Json::object();
+		f["projectKey"] = key;
+		f["clientId"] = *client_id;
+		f["provider"] = "project_credentials";
+		log_auth_event("project.login", std::move(f), &ctx);
+	}
+	Json project = Json::object();
+	project["key"] = key;
+	project["name"] = rows.at(0, "name").value_or("");
+	project["clientId"] = *client_id;
+	project["isActive"] = true;
+	Json body = Json::object();
+	body["tokenType"] = "project";
+	body["accessToken"] = access_token;
+	body["expiresIn"] = 3600;
+	body["project"] = std::move(project);
+	return ok(std::move(body));
+}
+
+HttpReply client_credential_login(AuthDeps& d, const Json& p, const AuthRequestCtx& ctx) {
+	const auto grant = string_field(p, "grant_type");
+	if (grant == std::optional<std::string>("client_credentials")) {
+		return tool_login(d, string_field(p, "client_id"), string_field(p, "client_secret"));
+	}
+	if (grant == std::optional<std::string>("project_credentials")) {
+		return project_login(d, string_field(p, "client_id"), string_field(p, "client_secret"), ctx);
+	}
+	return retired_login_result("password");
+}
+
+HttpReply refresh(AuthDeps& d, const Json& p) {
+	const auto rt = string_field(p, "refreshToken");
+	if (!truthy(rt)) throw AppError(400, "refreshToken is required");
+	const std::string hashed = hash_refresh_token(*rt);
+	const auto rows = d.db.query(
+	    "SELECT id::text AS id, user_id::text AS user_id, device_id::text AS device_id, authentication::text AS authentication, "
+	    "auth_epoch::text AS auth_epoch, (rotated_at IS NOT NULL) AS rotated, (now() > expires_at) AS expired "
+	    "FROM refresh_sessions WHERE refresh_token = $1 LIMIT 1",
+	    {hashed});
+	if (rows.empty()) throw unauthorized("Unauthorized: Invalid or expired refresh token");
+	const std::string session_id = *rows.at(0, "id");
+	const std::string user_id = *rows.at(0, "user_id");
+	const auto revoke_all = [&] {
+		d.db.query("DELETE FROM refresh_sessions WHERE user_id = $1", {user_id});
+		Json f = Json::object();
+		f["userId"] = user_id;
+		log_auth_event("auth.refresh.reuseDetected", std::move(f));
+		return unauthorized("Unauthorized: Refresh token reuse detected; all sessions revoked. Please sign in again.");
+	};
+	// 再提示 (既にローテーション済み) = 盗用の疑い。その利用者の refresh session をすべて失効させる。
+	if (rows.at(0, "rotated") == std::optional<std::string>("t")) throw revoke_all();
+	if (rows.at(0, "expired") == std::optional<std::string>("t")) throw unauthorized("Unauthorized: Invalid or expired refresh token");
+
+	const auto users = d.db.query(
+	    "SELECT role, auth_epoch::text AS auth_epoch, mfa_revision::text AS mfa_revision FROM users WHERE id = $1 LIMIT 1", {user_id});
+	if (users.empty()) throw unauthorized("Unauthorized: User not found");
+	const std::int64_t session_epoch = to_int(rows.at(0, "auth_epoch"));
+	if (session_epoch != to_int(users.at(0, "auth_epoch"))) throw unauthorized("Refresh session was revoked");
+	const auto authentication = read_authentication_evidence(rows.at(0, "authentication"));
+	if (authentication &&
+	    static_cast<std::int64_t>(lapilli::json::js_number_value(authentication->at("revision"))) != to_int(users.at(0, "mfa_revision"))) {
+		throw unauthorized("Authentication settings changed");
+	}
+	const auto device_id = rows.at(0, "device_id");
+	const TokenPair pair = generate_token_pair(d.db, d.config, user_id, users.at(0, "role").value_or("general"), authentication,
+	                                           session_epoch, device_id);
+	const std::string expires_at = core::to_iso8601(core::now_ms() + refresh_token_days * 24 * 60 * 60 * 1000);
+	d.db.transaction([&](io::Database& tx) {
+		// 古い行は消さずに rotated_at を刻む (再提示 = reuse を見つけるため)。新しい行は別に作る (Node 版と同じ順)。
+		tx.query("UPDATE refresh_sessions SET rotated_at = now() WHERE id = $1", {session_id});
+		tx.query(
+		    "INSERT INTO refresh_sessions (auth_epoch, id, user_id, refresh_token, expires_at, authentication, device_id) "
+		    "VALUES ($1, $2, $3, $4, $5::timestamptz, $6::jsonb, $7)",
+		    {std::to_string(pair.auth_epoch), random_uuid(), user_id, hash_refresh_token(pair.refresh_token), expires_at,
+		     authentication ? io::PgValue(lapilli::json::stringify(*authentication)) : io::PgValue(), device_id});
+	});
+	Json body = Json::object();
+	body["accessToken"] = pair.access_token;
+	body["refreshToken"] = pair.refresh_token;
+	return ok(std::move(body));
+}
+
+HttpReply logout(AuthDeps& d, const Json& p) {
+	if (const auto rt = string_field(p, "refreshToken"); truthy(rt)) {
+		d.db.query("DELETE FROM refresh_sessions WHERE refresh_token = $1", {hash_refresh_token(*rt)});
+	}
+	return ok(Json{{"message", "Logged out"}});
+}
+
+// Node 版にあって、この版でまだ移していない action。
+const std::vector<std::string> unported_actions = {
+    "verify", "exchange", "exchange/self", "me", "link", "unlink", "composite-session-code",
+    "project-token", "project-launch-credential", "service-token",
+};
+
+} // namespace
+
+std::string hash_refresh_token(const std::string& token) { return lapilli::crypto::sha256_hex(token); }
+
+void log_auth_event(const std::string& event, Json fields, const AuthRequestCtx* ctx) {
+	const bool warn = event.size() >= 7 && (event.ends_with(".failed") || event.ends_with(".rejected"));
+	Json record = Json::object();
+	record["ts"] = core::to_iso8601(core::now_ms());
+	record["level"] = warn ? "warn" : "info";
+	record["event"] = event;
+	for (auto it = fields.begin(); it != fields.end(); ++it) record[it.key()] = it.value();
+	if (ctx) {
+		if (ctx->ip) record["ip"] = *ctx->ip;
+		if (!ctx->user_agent.empty()) record["userAgent"] = ctx->user_agent;
+	}
+	const std::string line = "[auth] " + lapilli::json::stringify(record) + "\n";
+	(warn ? std::cerr : std::cout) << line << std::flush;
+}
+
+TokenPair generate_token_pair(io::Database& db, const Config& config, const std::string& user_id, const std::string& role,
+                              const std::optional<Json>& authentication, std::optional<std::int64_t> auth_epoch,
+                              const std::optional<std::string>& device_id) {
+	const CurrentUserState current = current_user_state(db, user_id);
+	const std::int64_t epoch = auth_epoch.value_or(current.auth_epoch);
+	// issuedRoleMatchesCurrent: 有効な role か、アカウント自身の role のどちらかに一致すること。
+	if (epoch != current.auth_epoch || (role != current.role && role != current.own_role)) {
+		throw unauthorized("Authentication changed before session issuance");
+	}
+	Json claims = Json::object();
+	claims["sub"] = current.sub;
+	claims["role"] = current.role;
+	claims["authEpoch"] = current.auth_epoch;
+	claims["mfaRevision"] = current.mfa_revision;
+	if (device_id) claims["deviceId"] = *device_id;
+	if (authentication) claims["authentication"] = *authentication;
+	claims["tokenType"] = "user_access";
+	assert_user_session_current(db, config, claims);
+	TokenPair pair;
+	pair.access_token = core::jwt::sign_hs256(claims, config.jwt_secret, core::now_ms() / 1000, access_token_seconds);
+	pair.refresh_token = random_uuid();
+	pair.auth_epoch = epoch;
+	pair.role = current.role;
+	return pair;
+}
+
+ClassifiedError classify_error(const std::exception& err, bool is_development) {
+	if (const auto* app = dynamic_cast<const AppError*>(&err)) {
+		ClassifiedError c;
+		c.status = known_status(app->status()) ? app->status() : 500;
+		c.message = app->status() >= 500 && !is_development ? std::string("Internal server error") : std::string(app->what());
+		c.code = app->code();
+		return c;
+	}
+	// DB の例外は文言に SQL と params (利用者の入力) を含みうる。文言で分けずに 500 + 固定文言。
+	if (dynamic_cast<const io::DbError*>(&err) != nullptr) return {500, "Internal server error", {}};
+	const std::string msg = err.what();
+	const auto has = [&](const char* pattern) { return std::regex_search(msg, std::regex(pattern, std::regex::icase)); };
+	if (has("Unauthorized")) return {401, msg, {}};
+	if (has("Forbidden")) return {403, msg, {}};
+	if (has("not found")) return {404, msg, {}};
+	if (has("Rate limit")) return {429, msg, {}};
+	if (has("required") || has("must be at least") || has("Registration failed") ||
+	    has("Invalid (or expired )?(refresh token|MFA token|auth code)") || has("code is required")) {
+		return {400, msg, {}};
+	}
+	return {500, is_development ? msg : std::string("Internal server error"), {}};
+}
+
+HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std::string& body,
+                            const std::string& /*auth_header*/, const AuthRequestCtx& ctx) {
+	if (action == "register") return retired_login_result("password");
+	if (action == "login") return client_credential_login(deps, parse_body(body), ctx);
+	if (action == "refresh") return refresh(deps, parse_body(body));
+	if (action == "logout") return logout(deps, parse_body(body));
+	for (const auto& a : unported_actions) {
+		if (a == action) return ok(Json{{"error", "auth action '" + action + "' is not available in this server build"}}, 501);
+	}
+	return ok(Json{{"error", "Unknown auth action: " + action}}, 404);
+}
+
+HttpReply run_auth_route(AuthDeps& deps, const std::string& action, const std::string& body, const std::string& auth_header,
+                         const AuthRequestCtx& ctx) {
+	try {
+		return handle_auth_route(deps, action, body, auth_header, ctx);
+	} catch (const std::exception& err) {
+		const ClassifiedError c = classify_error(err, deps.config.is_development);
+		if (c.status == 500) std::cerr << ("[http] auth/" + action + " 500: " + err.what() + "\n") << std::flush;
+		Json out = Json::object();
+		out["error"] = c.message;
+		if (!c.code.empty()) out["code"] = c.code;
+		return ok(std::move(out), c.status);
+	}
+}
+
+} // namespace cr::app

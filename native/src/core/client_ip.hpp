@@ -20,4 +20,9 @@ std::optional<std::string> resolve_client_ip(std::string_view peer, std::optiona
 /** LISTEN_HOST (http/listen-host.ts)。空なら空集合 (= 全インターフェース)。不正は std::invalid_argument。 */
 std::vector<std::string> read_listen_hosts(std::string_view raw);
 
+/** rateLimitSubject (http/rate-limit-subject.ts): IPv4 はそのまま、IPv6 は先頭 /64 ("2001:db8:0:1::/64")、無い・IP でなければ "anon"。 */
+std::string rate_limit_subject(const std::optional<std::string>& ip);
+/** wideRateLimitSubject: IPv4 は /24 ("1.2.3.0/24")、IPv6 は /48。 */
+std::string wide_rate_limit_subject(const std::optional<std::string>& ip);
+
 } // namespace cr::core

@@ -170,7 +170,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `GET /health` | なし | 1 (済) |
 | 404 JSON・CORS (`FRONTEND_URL`、資格情報つき)・OPTIONS | — | 1 (済: 404 / OPTIONS) |
 | `GET /.well-known/cernere-public-key` | なし | 2 |
-| `POST /api/auth/:action` (login [client/project credentials]・refresh★・logout★・verify・exchange★・me・link★/unlink★・composite-session-code・project-token・project-launch-credential★・service-token。register は 410) | 各種 | 2 |
+| `POST /api/auth/:action` (login [client/project credentials]・refresh★・logout★・verify・exchange★・me・link★/unlink★・composite-session-code・project-token・project-launch-credential★・service-token。register は 410) | 各種 | 2 (済: register・login・refresh・logout。残りは 501) |
 | `GET /api/auth/me` | JWT | 2 |
 | `POST /api/auth/service/:action` (bind・check・revoke★・authorize・consume★・upload 系・delegate 系・identity 系) | ProjTok + PASETO | 2 |
 | `POST /api/auth/exchange/self`・`/api/auth/code/exchange` | Origin + PKCE / ExportAuth | 2 |
@@ -234,6 +234,13 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   鍵を入れ替える間に全部の鍵で失敗したときは、Node 版と同じく最後に試した鍵の誤りを返す。
 - bcrypt (`core/bcrypt`): 版なしの `$2$` は扱わない (bcryptjs の genSalt は `$2b$` しか作らない)。NUL を含むパスワードは
   hash が投げ compare は false (C の文字列で NUL の後ろが落ちて衝突するため)。形の違うハッシュの compare は例外でなく false。
+- `POST /api/auth/:action` (`app/auth_http`):
+  - まだ移していない action は 501 (`auth action '<a>' is not available in this server build`) で断る。
+    知らない action は Node 版と同じ 404 (`Unknown auth action: <a>`)。
+  - 応答に `Cache-Control: no-store` を付ける (Node 版はこの経路に付けていなかった。トークンを返す応答なので付ける)。
+  - 本文の値の型を確かめる。文字列であるはずの値 (`client_secret` など) が文字列でなければ、無いものとして 400 を返す。
+    Node 版は型を見ずに進め、bcrypt や hash の例外で 500 になっていた。
+  - 業務エラーの文言・status は Node 版 (`classifyError`) と同じ。DB の例外は文言を出さずに 500。
 - サーバを止めるとき (`WsServer::stop`) は生きている接続をすべて切り、後始末 (`ustate` を `session_expired` に
   するところまで) が済むのを最大 5 秒待ってから止める。
 
@@ -243,7 +250,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 |---|---|---|
 | 0 | 調査・棚卸し (この文書)・ビルド基盤 (CMake・Lapilli・Lorica)・テスト枠 | ✅ |
 | 1 | 設定・JWT HS256・Redis (RESP2)・libpq プール・migration ランナー (`cernere-migrate`)・`/auth` WS の接続 / ping・pong / ゲスト枠 / relay / dispatch の骨組み・`operation_logs`・`/health`・404 | ✅ (このコミット) |
-| 2 | ✅ PASETO v4.public (署名 + 検証 + 鍵の読み込み・入れ替え)・✅ bcrypt・`/api/auth/*` (login・refresh・logout・verify・exchange・me・project-token・service-token)・`/api/auth/service/*`・MFA (TOTP・メール)・`/ws/project`・一般の `/auth` モジュール・端末セッション | 進行中 |
+| 2 | ✅ PASETO v4.public (署名 + 検証 + 鍵の読み込み・入れ替え)・✅ bcrypt・`/api/auth/*` (✅ register・✅ login・✅ refresh・✅ logout・verify・exchange・me・project-token・service-token)・`/api/auth/service/*`・MFA (TOTP・メール)・`/ws/project`・一般の `/auth` モジュール・端末セッション | 進行中 |
 | 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent・identity / face・onsite / venue・composite-ws・メール (SES / SMTP)・OAuth 連携・管理モジュール | 未着手 |
 | 4 | VOB (Discord)・GLab (GitHub App / webhook)・workload の TLS 待受・enterprise (Cloudflare Access)・通知の outbox と定期処理・Vestigium C++・切り替えと Node 版の撤去 | 未着手 |
 
@@ -274,9 +281,12 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | TS のテスト | C++ のテスト | 備考 |
 |---|---|---|
 | `tests/auth/paseto.test.ts` | `core_paseto_tests` | npm `paseto` 3.1 で作ったトークンとバイト単位で一致 (kid・footer・implicit assertion)、PAE、主張の検査 (exp・iat・nbf・aud・maxTokenAge と誤りの文言)、改ざん・形の誤り、鍵の読み込み (32/64 バイト・旧鍵・kid の重複)、入れ替え中の検証 |
+| `tests/http/rate-limit-subject.test.ts` | `core_client_ip_tests` | 同じ期待値 (IPv6 の /64・/48、埋め込み IPv4、anon) |
+| `tests/http/classify-error.test.ts` | `app_auth_http_tests` | AppError・DB の例外 (文言を出さない)・文言での分類 |
+| `tests/auth/credential-rate-limit.test.ts` (TS 側に refresh・login の単体テストは無い) | `live_http_tests` | 実際の Postgres / Redis とソケット越し: 410・404・501、tool / project login、失敗 10 回で 429、refresh のローテーションと再提示で全失効、期限切れ・auth_epoch・認証事実の revision・locked、logout |
 | (TS 側に相当なし: bcryptjs をそのまま使う) | `core_bcrypt_tests` | bcryptjs 3.0.3 の hashSync と 48 本の golden (空・UTF-8・71/72/73/200 バイト・`$2a$`/`$2b$`/`$2y$`・非正準な salt) が一致、並行に呼べる |
 
-ここまでの段階 2 の結果: 外部に繋がない 9 本 + 実際の Redis / Postgres を使う 3 本、計 12 本が通常のビルドと
+ここまでの段階 2 の結果: 外部に繋がない 10 本 + 実際の Redis / Postgres を使う 4 本、計 14 本が通常のビルドと
 `-DCR_SANITIZE=address,undefined` の両方ですべて通る (警告 0)。
 
 ## 6. 切り替え方 (並行稼働)

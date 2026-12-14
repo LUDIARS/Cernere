@@ -89,6 +89,7 @@ add_library(cr_app STATIC
   src/app/session_store.cpp
   src/app/session_registry.cpp
   src/app/dispatch.cpp
+  src/app/auth_http.cpp
   src/app/ws_server.cpp)
 target_link_libraries(cr_app PUBLIC cr_io)
 cr_target(cr_app)
@@ -105,19 +106,20 @@ set_target_properties(cernere-migrate PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAK
 
 if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
   # 外部サービスに繋がないテスト。
-  foreach(name core_jwt core_paseto core_bcrypt core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry)
+  foreach(name core_jwt core_paseto core_bcrypt core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry app_auth_http)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     cr_target(${name}_tests)
     add_test(NAME cernere.${name}_tests COMMAND ${name}_tests)
   endforeach()
   # 実際の Redis / Postgres を使うテスト。CR_TEST_REDIS_URL / CR_TEST_DATABASE_URL が無ければ skip (77)。
-  foreach(name live_redis live_pg live_ws)
+  foreach(name live_redis live_pg live_ws live_http)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     cr_target(${name}_tests)
     add_test(NAME cernere.${name}_tests COMMAND ${name}_tests)
-    set_tests_properties(cernere.${name}_tests PROPERTIES SKIP_RETURN_CODE 77
+    # どれも同じ DB の public schema を作り直すので、同時には走らせない。
+    set_tests_properties(cernere.${name}_tests PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK cernere_live
       ENVIRONMENT "CR_MIGRATIONS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../migrations")
   endforeach()
   # LeakSanitizer: OpenSSL のスレッドごとの状態だけを抑止する (tests/lsan.supp)。

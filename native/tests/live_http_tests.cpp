@@ -1,0 +1,286 @@
+// POST /api/auth/:action を端から端まで (実際の Postgres / Redis、127.0.0.1 の C++ サーバ、Beast のクライアント):
+// register / login (tool・project・廃止した方式) / refresh (ローテーションと再提示の検出) / logout、
+// 失敗の数え上げ (credential-rate-limit)、未移植の action と知らない action、壊れた本文。
+
+#include <filesystem>
+
+#include <boost/asio/connect.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/beast/core.hpp>
+#include <boost/beast/http.hpp>
+
+#include "app/auth_http.hpp"
+#include "app/config.hpp"
+#include "app/dispatch.hpp"
+#include "app/session_registry.hpp"
+#include "app/session_store.hpp"
+#include "app/user_session.hpp"
+#include "app/ws_server.hpp"
+#include "core/bcrypt.hpp"
+#include "core/jwt.hpp"
+#include "core/time.hpp"
+#include "io/migrate.hpp"
+#include "io/pg.hpp"
+#include "io/redis.hpp"
+#include "lapilli/test/check.hpp"
+#include "live_env.hpp"
+
+using namespace cr;
+namespace asio = boost::asio;
+namespace beast = boost::beast;
+namespace http = beast::http;
+using tcp = asio::ip::tcp;
+using Json = lapilli::json::Json;
+
+static const test::RequireEnv require_env{"CR_TEST_DATABASE_URL", "CR_TEST_REDIS_URL", "CR_MIGRATIONS_DIR"};
+
+namespace {
+
+const std::string user_a = "aaaaaaaa-0000-4000-8000-000000000001";
+const std::string user_b = "bbbbbbbb-0000-4000-8000-000000000002";
+const std::string tool_id = "70000000-0000-4000-8000-000000000001";
+
+struct World {
+	app::Config config;
+	io::PgPool db{test::env_or_empty("CR_TEST_DATABASE_URL")};
+	io::Redis redis{io::parse_redis_url(test::env_or_empty("CR_TEST_REDIS_URL"), std::nullopt)};
+	std::unique_ptr<app::SessionStore> sessions;
+	app::SessionRegistry registry;
+	std::unique_ptr<app::Dispatcher> dispatcher;
+	std::unique_ptr<app::WsServer> server;
+	unsigned short port = 0;
+
+	World() {
+		config.jwt_secret = "live-http-secret";
+		config.frontend_url = "http://localhost:5173";
+		config.is_development = false;
+		redis.command({"FLUSHDB"});
+		db.exec_script("DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;");
+		const std::filesystem::path migrations = test::env_or_empty("CR_MIGRATIONS_DIR");
+		io::run_migrations(db, migrations, [](const std::string&) {}, io::skipped_migrations_from(migrations, test::kFreshDbSkip));
+		for (const auto& [id, login] : {std::pair{user_a, "alice"}, std::pair{user_b, "bob"}}) {
+			db.query("INSERT INTO users (id, login, display_name, role, access_status) VALUES ($1, $2, $2, 'general', 'active')",
+			         {id, std::string(login)});
+		}
+		db.query("INSERT INTO tool_clients (id, name, client_id, client_secret_hash, owner_user_id, scopes) "
+		         "VALUES ($1, 'cli', 'tool-cli', $2, $3, '[\"read\",\"write\"]'::jsonb)",
+		         {tool_id, core::bcrypt::hash("tool-secret", 4), user_a});
+		db.query("INSERT INTO tool_clients (id, name, client_id, client_secret_hash, owner_user_id, is_active) "
+		         "VALUES ('70000000-0000-4000-8000-000000000002', 'old', 'tool-old', $1, $2, false)",
+		         {core::bcrypt::hash("tool-secret", 4), user_a});
+		db.query("INSERT INTO managed_projects (key, storage_slug, name, client_id, client_secret_hash, credential_generation) "
+		         "VALUES ('livetest-memoria', 'livetest_memoria', 'Memoria', 'proj-memoria', $1, 3)",
+		         {core::bcrypt::hash("proj-secret", 4)});
+		db.query("INSERT INTO managed_projects (key, storage_slug, name, client_id, client_secret_hash) "
+		         "VALUES ('livetest-probe', 'livetest_probe', 'Probe', 'proj-probe', $1)",
+		         {core::bcrypt::hash("probe-secret", 4)});
+		sessions = std::make_unique<app::SessionStore>(redis, db, config);
+		dispatcher = std::make_unique<app::Dispatcher>(db, *sessions, config);
+		server = std::make_unique<app::WsServer>(app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry});
+		port = server->listen("127.0.0.1", 0);
+		server->start();
+	}
+
+	/** refresh_sessions に 1 行入れる。 */
+	void add_refresh(const std::string& token, const std::string& user, std::int64_t epoch, const std::string& expires_sql,
+	                 const std::optional<std::string>& authentication = std::nullopt) {
+		db.query("INSERT INTO refresh_sessions (id, user_id, refresh_token, auth_epoch, expires_at, authentication) "
+		         "VALUES (gen_random_uuid(), $1, $2, $3, " + expires_sql + ", $4::jsonb)",
+		         {user, app::hash_refresh_token(token), std::to_string(epoch), authentication ? io::PgValue(*authentication) : io::PgValue()});
+	}
+};
+
+World& world() {
+	static World w;
+	return w;
+}
+
+struct Reply {
+	int status = 0;
+	Json body;
+	http::response<http::string_body> raw;
+};
+
+Reply post(const std::string& target, const std::string& body, const std::string& authorization = {}) {
+	asio::io_context ioc;
+	tcp::socket s(ioc);
+	s.connect(tcp::endpoint(asio::ip::make_address("127.0.0.1"), world().port));
+	http::request<http::string_body> req{http::verb::post, target, 11};
+	req.set(http::field::host, "127.0.0.1");
+	req.set(http::field::content_type, "application/json");
+	req.set(http::field::user_agent, "live-http-tests");
+	if (!authorization.empty()) req.set(http::field::authorization, authorization);
+	req.body() = body;
+	req.prepare_payload();
+	http::write(s, req);
+	beast::flat_buffer buf;
+	Reply r;
+	http::read(s, buf, r.raw);
+	r.status = static_cast<int>(r.raw.result_int());
+	r.body = lapilli::json::try_parse(r.raw.body()).value_or(Json());
+	return r;
+}
+
+std::string error_of(const Reply& r) { return r.body.is_object() && r.body.contains("error") ? r.body["error"].get<std::string>() : std::string(); }
+
+} // namespace
+
+LAPILLI_TEST("register and password login are retired (410), unknown and unported actions") {
+	auto r = post("/api/auth/register", R"({"email":"a@example.com","password":"x"})");
+	LAPILLI_CHECK_EQ(r.status, 410);
+	LAPILLI_CHECK_EQ(r.body.dump(), std::string(R"({"error":"login_method_retired","method":"password","message":"This sign-in method has been retired. Sign in with a passkey."})"));
+	LAPILLI_CHECK_EQ(std::string(r.raw[http::field::cache_control]), std::string("no-store"));
+	LAPILLI_CHECK_EQ(std::string(r.raw[http::field::access_control_allow_origin]), std::string("http://localhost:5173"));
+	LAPILLI_CHECK_EQ(post("/api/auth/login", R"({"email":"a@example.com","password":"x"})").status, 410);
+	// 壊れた本文は {} として読む (Node 版の parseBody と同じ) → 廃止した方式。
+	LAPILLI_CHECK_EQ(post("/api/auth/login", "{not json").status, 410);
+	LAPILLI_CHECK_EQ(post("/api/auth/login", "[1,2]").status, 410);
+	r = post("/api/auth/nope", "{}");
+	LAPILLI_CHECK_EQ(r.status, 404);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Unknown auth action: nope"));
+	r = post("/api/auth/me", "{}");
+	LAPILLI_CHECK_EQ(r.status, 501);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("auth action 'me' is not available in this server build"));
+	LAPILLI_CHECK_EQ(post("/api/auth/exchange/self", "{}").status, 501);
+	// 2 階層以上の未移植の受け口は一般の 404。
+	LAPILLI_CHECK_EQ(post("/api/auth/device/login", "{}").status, 404);
+}
+
+LAPILLI_TEST("tool login: client_credentials issues a tool token") {
+	auto r = post("/api/auth/login", R"({"grant_type":"client_credentials","client_id":"tool-cli","client_secret":"tool-secret"})");
+	LAPILLI_CHECK_EQ(r.status, 200);
+	LAPILLI_CHECK_EQ(r.body["tokenType"].get<std::string>(), std::string("tool"));
+	LAPILLI_CHECK_EQ(r.body["expiresIn"].get<int>(), 3600);
+	LAPILLI_CHECK_EQ(r.body["client"].dump(),
+	                 std::string(R"({"id":")") + tool_id + R"(","name":"cli","clientId":"tool-cli","ownerUserId":")" + user_a +
+	                     R"(","scopes":["read","write"],"isActive":true})");
+	const Json claims = core::jwt::verify_hs256(r.body["accessToken"].get<std::string>(), world().config.jwt_secret, core::now_ms() / 1000);
+	core::jwt::check_tool_claims(claims);
+	LAPILLI_CHECK_EQ(claims["exp"].get<std::int64_t>() - claims["iat"].get<std::int64_t>(), std::int64_t{3600});
+	LAPILLI_CHECK(world().db.query("SELECT last_used_at FROM tool_clients WHERE id = $1", {tool_id}).at(0, "last_used_at").has_value());
+
+	r = post("/api/auth/login", R"({"grant_type":"client_credentials","client_id":"tool-cli","client_secret":"wrong"})");
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Unauthorized: Invalid client credentials"));
+	LAPILLI_CHECK_EQ(post("/api/auth/login", R"({"grant_type":"client_credentials","client_id":"tool-old","client_secret":"tool-secret"})").status, 401);
+	LAPILLI_CHECK_EQ(post("/api/auth/login", R"({"grant_type":"client_credentials","client_id":"nobody","client_secret":"x"})").status, 401);
+	r = post("/api/auth/login", R"({"grant_type":"client_credentials","client_id":"tool-cli"})");
+	LAPILLI_CHECK_EQ(r.status, 400);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("client_id and client_secret are required"));
+	// 型の違う値は無いものとして扱う (400)。
+	LAPILLI_CHECK_EQ(post("/api/auth/login", R"({"grant_type":"client_credentials","client_id":"tool-cli","client_secret":42})").status, 400);
+}
+
+LAPILLI_TEST("project login: project_credentials issues a project token with the credential generation") {
+	auto r = post("/api/auth/login", R"({"grant_type":"project_credentials","client_id":"proj-memoria","client_secret":"proj-secret"})");
+	LAPILLI_CHECK_EQ(r.status, 200);
+	LAPILLI_CHECK_EQ(r.body["project"].dump(), std::string(R"({"key":"livetest-memoria","name":"Memoria","clientId":"proj-memoria","isActive":true})"));
+	const Json claims = core::jwt::verify_hs256(r.body["accessToken"].get<std::string>(), world().config.jwt_secret, core::now_ms() / 1000);
+	core::jwt::check_project_claims(claims);
+	LAPILLI_CHECK_EQ(claims["sub"].get<std::string>(), std::string("proj-memoria"));
+	LAPILLI_CHECK_EQ(claims["projectKey"].get<std::string>(), std::string("livetest-memoria"));
+	LAPILLI_CHECK_EQ(claims["credentialGeneration"].get<int>(), 3);
+	r = post("/api/auth/login", R"({"grant_type":"project_credentials","client_id":"proj-memoria","client_secret":"bad"})");
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Unauthorized: Invalid project credentials"));
+	LAPILLI_CHECK_EQ(post("/api/auth/login", R"({"grant_type":"project_credentials"})").status, 400);
+}
+
+LAPILLI_TEST("project login: 10 failures for one client from one source are refused even with the right secret") {
+	for (int i = 0; i < 10; ++i) {
+		LAPILLI_CHECK_EQ(post("/api/auth/login", R"({"grant_type":"project_credentials","client_id":"proj-probe","client_secret":"bad"})").status, 401);
+	}
+	const auto r = post("/api/auth/login", R"({"grant_type":"project_credentials","client_id":"proj-probe","client_secret":"probe-secret"})");
+	LAPILLI_CHECK_EQ(r.status, 429);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Rate limit exceeded. Please try again later."));
+	LAPILLI_CHECK(world().redis.get("ratelimit:project_login:fail:proj-probe:127.0.0.1").has_value());
+	// 別の client_id の枠は使い切っていない。
+	LAPILLI_CHECK_EQ(post("/api/auth/login", R"({"grant_type":"project_credentials","client_id":"proj-memoria","client_secret":"proj-secret"})").status, 200);
+}
+
+LAPILLI_TEST("refresh rotates, and presenting the old token again revokes every session of the user") {
+	world().add_refresh("rt-alice-1", user_a, 0, "now() + interval '1 day'");
+	auto r = post("/api/auth/refresh", R"({"refreshToken":"rt-alice-1"})");
+	LAPILLI_CHECK_EQ(r.status, 200);
+	const std::string access = r.body["accessToken"].get<std::string>();
+	const std::string next = r.body["refreshToken"].get<std::string>();
+	LAPILLI_CHECK(app::is_uuid(next));
+	const Json claims = app::verify_user_token(world().db, world().config, access, core::now_ms() / 1000);
+	LAPILLI_CHECK_EQ(claims["sub"].get<std::string>(), user_a);
+	LAPILLI_CHECK_EQ(claims["exp"].get<std::int64_t>() - claims["iat"].get<std::int64_t>(), std::int64_t{900});
+	LAPILLI_CHECK(!claims.contains("deviceId"));
+	const auto old_row = world().db.query("SELECT rotated_at FROM refresh_sessions WHERE refresh_token = $1", {app::hash_refresh_token("rt-alice-1")});
+	LAPILLI_CHECK(old_row.at(0, "rotated_at").has_value());
+	const auto new_row = world().db.query(
+	    "SELECT (expires_at > now() + interval '29 days') AS long_enough, rotated_at FROM refresh_sessions WHERE refresh_token = $1",
+	    {app::hash_refresh_token(next)});
+	LAPILLI_CHECK_EQ(new_row.at(0, "long_enough"), std::optional<std::string>("t"));
+
+	// 次の token はそのまま使える。
+	r = post("/api/auth/refresh", "{\"refreshToken\":\"" + next + "\"}");
+	LAPILLI_CHECK_EQ(r.status, 200);
+	const std::string third = r.body["refreshToken"].get<std::string>();
+
+	// 古い token の再提示 → 全失効。
+	r = post("/api/auth/refresh", R"({"refreshToken":"rt-alice-1"})");
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Unauthorized: Refresh token reuse detected; all sessions revoked. Please sign in again."));
+	LAPILLI_CHECK_EQ(world().db.query("SELECT count(*)::text AS n FROM refresh_sessions WHERE user_id = $1", {user_a}).at(0, "n"),
+	                 std::optional<std::string>("0"));
+	r = post("/api/auth/refresh", "{\"refreshToken\":\"" + third + "\"}");
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Unauthorized: Invalid or expired refresh token"));
+}
+
+LAPILLI_TEST("refresh refuses missing, expired, revoked-epoch and changed-authentication sessions") {
+	auto r = post("/api/auth/refresh", "{}");
+	LAPILLI_CHECK_EQ(r.status, 400);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("refreshToken is required"));
+	LAPILLI_CHECK_EQ(post("/api/auth/refresh", R"({"refreshToken":"never-issued"})").status, 401);
+
+	world().add_refresh("rt-bob-expired", user_b, 0, "now() - interval '1 minute'");
+	r = post("/api/auth/refresh", R"({"refreshToken":"rt-bob-expired"})");
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Unauthorized: Invalid or expired refresh token"));
+
+	world().add_refresh("rt-bob-epoch", user_b, 7, "now() + interval '1 day'");
+	r = post("/api/auth/refresh", R"({"refreshToken":"rt-bob-epoch"})");
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Refresh session was revoked"));
+
+	world().add_refresh("rt-bob-mfa", user_b, 0, "now() + interval '1 day'",
+	                    std::string(R"({"authTime":1800000000,"authTimeMs":1800000000000,"amr":["pop","mfa"],"revision":5})"));
+	r = post("/api/auth/refresh", R"({"refreshToken":"rt-bob-mfa"})");
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Authentication settings changed"));
+
+	// 認証事実が今の revision と合っていれば、そのまま新しいトークンに載る。
+	world().add_refresh("rt-bob-ok", user_b, 0, "now() + interval '1 day'",
+	                    std::string(R"({"authTime":1800000000,"authTimeMs":1800000000000,"amr":["pop","mfa"],"revision":0})"));
+	r = post("/api/auth/refresh", R"({"refreshToken":"rt-bob-ok"})");
+	LAPILLI_CHECK_EQ(r.status, 200);
+	const Json claims = app::verify_user_token(world().db, world().config, r.body["accessToken"].get<std::string>(), core::now_ms() / 1000);
+	LAPILLI_CHECK_EQ(claims["authentication"]["amr"].dump(), std::string(R"(["pop","mfa"])"));
+	const auto stored = world().db.query("SELECT authentication->>'authTimeMs' AS ms FROM refresh_sessions WHERE refresh_token = $1",
+	                                     {app::hash_refresh_token(r.body["refreshToken"].get<std::string>())});
+	LAPILLI_CHECK_EQ(stored.at(0, "ms"), std::optional<std::string>("1800000000000"));
+
+	// 利用者が locked なら発行しない。
+	world().db.query("UPDATE users SET access_status = 'locked' WHERE id = $1", {user_b});
+	world().add_refresh("rt-bob-locked", user_b, 0, "now() + interval '1 day'");
+	r = post("/api/auth/refresh", R"({"refreshToken":"rt-bob-locked"})");
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("This account is locked"));
+	world().db.query("UPDATE users SET access_status = 'active' WHERE id = $1", {user_b});
+}
+
+LAPILLI_TEST("logout deletes the refresh session") {
+	world().add_refresh("rt-logout", user_b, 0, "now() + interval '1 day'");
+	auto r = post("/api/auth/logout", R"({"refreshToken":"rt-logout"})");
+	LAPILLI_CHECK_EQ(r.status, 200);
+	LAPILLI_CHECK_EQ(r.body.dump(), std::string(R"({"message":"Logged out"})"));
+	LAPILLI_CHECK(world().db.query("SELECT 1 FROM refresh_sessions WHERE refresh_token = $1", {app::hash_refresh_token("rt-logout")}).empty());
+	LAPILLI_CHECK_EQ(post("/api/auth/refresh", R"({"refreshToken":"rt-logout"})").status, 401);
+	// token が無くても 200 (Node 版と同じ)。
+	LAPILLI_CHECK_EQ(post("/api/auth/logout", "").status, 200);
+}
