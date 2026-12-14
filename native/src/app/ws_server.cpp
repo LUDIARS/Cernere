@@ -797,7 +797,7 @@ private:
 		return json_response(config, http::status::not_found, Json{{"error", "Not found"}}, req.version(), req.keep_alive());
 	}
 
-	// POST /api/auth/:action (1 階層) と /api/auth/exchange/self。それ以外の /api/auth/... は別の受け口 (未移植は 404)。
+	// POST /api/auth/:action (1 階層) と /api/auth/exchange/self・/api/auth/code/exchange。それ以外の /api/auth/... は別の受け口 (未移植は 404)。
 	static std::optional<std::string> auth_action(const Request& req) {
 		if (req.method() != http::verb::post) return std::nullopt;
 		const std::string target(req.target());
@@ -806,7 +806,7 @@ private:
 		if (path.rfind(prefix, 0) != 0) return std::nullopt;
 		std::string action = path.substr(prefix.size());
 		if (action.empty()) return std::nullopt;
-		if (action.find('/') != std::string::npos && action != "exchange/self") return std::nullopt;
+		if (action.find('/') != std::string::npos && action != "exchange/self" && action != "code/exchange") return std::nullopt;
 		return action;
 	}
 
@@ -1045,6 +1045,15 @@ void WsServer::stop() {
 	impl_->workers.stop();
 	for (auto& t : impl_->worker_threads) {
 		if (t.joinable()) t.join();
+	}
+	// stop() の時点でまだ待ち行列に残っていた handler (閉じた acceptor の accept 完了など) は Impl を握っている。
+	// 走らせ切らないと Impl → io_context → handler → Impl の循環で残るので、ここで (この thread で) 流し切る。
+	// 接続は閉じてあるので、どの handler も誤りで終わるか後始末だけをする。
+	for (int round = 0; round < 100; ++round) {
+		impl_->ioc.restart();
+		impl_->workers.restart();
+		const std::size_t ran = impl_->ioc.poll() + impl_->workers.poll();
+		if (ran == 0) break;
 	}
 }
 

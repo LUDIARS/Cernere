@@ -65,6 +65,8 @@ public:
 	};
 	std::optional<WsAuth> resolve_ws_auth(const std::optional<std::string>& token, const std::optional<std::string>& session_id);
 
+	io::Redis& redis() { return redis_; }
+
 private:
 	io::Redis& redis_;
 	io::Database& db_;

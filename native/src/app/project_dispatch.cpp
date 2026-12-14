@@ -37,12 +37,11 @@ bool is_current_project_credential(io::Database& db, const std::string& client_i
 	       rows.at(0, "generation") == std::optional(std::to_string(credential_generation));
 }
 
-std::optional<ProjectClaims> resolve_project_auth(io::Database& db, const Config& config, const std::optional<std::string>& token,
-                                                  std::int64_t now_secs) {
-	if (!token || token->empty() || token->size() > core::jwt::max_token_bytes) return std::nullopt;
+std::optional<ProjectClaims> verify_project_token_claims(const Config& config, std::string_view token, std::int64_t now_secs) {
+	if (token.empty() || token.size() > core::jwt::max_token_bytes) return std::nullopt;
 	Json claims;
 	try {
-		claims = core::jwt::verify_hs256(*token, config.jwt_secret, now_secs);
+		claims = core::jwt::verify_hs256(std::string(token), config.jwt_secret, now_secs);
 		core::jwt::check_project_claims(claims);
 	} catch (const core::jwt::JwtError&) {
 		return std::nullopt;
@@ -61,7 +60,14 @@ std::optional<ProjectClaims> resolve_project_auth(io::Database& db, const Config
 		if (!core::jwt::is_js_safe_integer(*gen)) return std::nullopt;
 		c.credential_generation = gen->get<std::int64_t>();
 	}
-	if (!is_current_project_credential(db, c.client_id, c.project_key, c.credential_generation)) return std::nullopt;
+	return c;
+}
+
+std::optional<ProjectClaims> resolve_project_auth(io::Database& db, const Config& config, const std::optional<std::string>& token,
+                                                  std::int64_t now_secs) {
+	if (!token) return std::nullopt;
+	auto c = verify_project_token_claims(config, *token, now_secs);
+	if (!c || !is_current_project_credential(db, c->client_id, c->project_key, c->credential_generation)) return std::nullopt;
 	return c;
 }
 

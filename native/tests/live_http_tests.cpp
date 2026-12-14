@@ -9,6 +9,7 @@
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 
+#include "app/auth_code.hpp"
 #include "app/auth_http.hpp"
 #include "app/config.hpp"
 #include "app/dispatch.hpp"
@@ -24,6 +25,7 @@
 #include "io/migrate.hpp"
 #include "io/pg.hpp"
 #include "io/redis.hpp"
+#include "lapilli/crypto.hpp"
 #include "lapilli/test/check.hpp"
 #include "live_env.hpp"
 
@@ -117,6 +119,9 @@ struct World {
 		         "client_secret_encrypted, credential_generation) VALUES (gen_random_uuid(), 'livetest-legacy', 'livetest-probe', "
 		         "'11111111-1111-4111-8111-111111111111', 'proj-legacy', $1, 1)",
 		         {core::secret_box::encrypt(*config.secret_key, std::string(40, 'L'))});
+		// kiosk 用の authCode を交換できる project と、できない project。
+		db.query("INSERT INTO managed_projects (key, storage_slug, name, client_id, client_secret_hash, schema_definition) VALUES "
+		         "('livetest-kiosk', 'livetest_kiosk', 'Kiosk', 'proj-kiosk', 'unused', '{\"service_scopes\":[\"auth-code:kiosk-exchange\"]}'::jsonb)");
 		sessions = std::make_unique<app::SessionStore>(redis, db, config);
 		dispatcher = std::make_unique<app::Dispatcher>(db, *sessions, config);
 		app::register_project_ws_commands(project_dispatcher);
@@ -133,6 +138,26 @@ struct World {
 		c["mfaRevision"] = 0;
 		c["tokenType"] = "user_access";
 		return core::jwt::sign_hs256(c, config.jwt_secret, core::now_ms() / 1000, 900);
+	}
+
+	std::string project_token(const std::string& client_id, const std::string& key, std::int64_t generation) const {
+		Json c = Json::object();
+		c["sub"] = client_id;
+		c["projectKey"] = key;
+		c["credentialGeneration"] = generation;
+		c["tokenType"] = "project";
+		return core::jwt::sign_hs256(c, config.jwt_secret, core::now_ms() / 1000, 900);
+	}
+
+	/** 今の状態での authCode の subject。 */
+	Json subject_of(const std::string& user) {
+		const auto rows = db.query("SELECT role, auth_epoch, mfa_revision FROM users WHERE id = $1", {user});
+		Json s = Json::object();
+		s["sub"] = user;
+		s["role"] = *rows.at(0, "role");
+		s["authEpoch"] = std::stoll(*rows.at(0, "auth_epoch"));
+		s["mfaRevision"] = std::stoll(*rows.at(0, "mfa_revision"));
+		return s;
 	}
 
 	/** refresh_sessions に 1 行入れる。 */
@@ -155,7 +180,8 @@ struct Reply {
 	http::response<http::string_body> raw;
 };
 
-Reply request(http::verb verb, const std::string& target, const std::string& body, const std::string& authorization) {
+Reply request(http::verb verb, const std::string& target, const std::string& body, const std::string& authorization,
+              const std::string& origin = {}) {
 	asio::io_context ioc;
 	tcp::socket s(ioc);
 	s.connect(tcp::endpoint(asio::ip::make_address("127.0.0.1"), world().port));
@@ -164,6 +190,7 @@ Reply request(http::verb verb, const std::string& target, const std::string& bod
 	req.set(http::field::content_type, "application/json");
 	req.set(http::field::user_agent, "live-http-tests");
 	if (!authorization.empty()) req.set(http::field::authorization, authorization);
+	if (!origin.empty()) req.set(http::field::origin, origin);
 	req.body() = body;
 	req.prepare_payload();
 	http::write(s, req);
@@ -198,9 +225,9 @@ LAPILLI_TEST("register and password login are retired (410), unknown and unporte
 	r = post("/api/auth/nope", "{}");
 	LAPILLI_CHECK_EQ(r.status, 404);
 	LAPILLI_CHECK_EQ(error_of(r), std::string("Unknown auth action: nope"));
-	r = post("/api/auth/exchange/self", "{}");
+	r = post("/api/auth/link", "{}");
 	LAPILLI_CHECK_EQ(r.status, 501);
-	LAPILLI_CHECK_EQ(error_of(r), std::string("auth action 'exchange/self' is not available in this server build"));
+	LAPILLI_CHECK_EQ(error_of(r), std::string("auth action 'link' is not available in this server build"));
 	// 2 階層以上の未移植の受け口は一般の 404。
 	LAPILLI_CHECK_EQ(post("/api/auth/device/login", "{}").status, 404);
 }
@@ -598,4 +625,93 @@ LAPILLI_TEST("project-launch-credential: a legacy encrypted row matches by decry
 	// 2 回目からは hash で照合する。
 	r = post("/api/auth/project-launch-credential", launch_body("probe-secret", "livetest-legacy", launch, std::string(40, 'L')));
 	LAPILLI_CHECK_EQ(r.status, 201);
+}
+
+namespace {
+
+const std::string pkce_verifier = "verifier-0123456789-0123456789-0123456789-abc";
+
+std::string pkce_challenge(const std::string& verifier) {
+	return lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw(verifier));
+}
+
+} // namespace
+
+LAPILLI_TEST("exchange/self: Cernere's own origin exchanges a cernere code once for a token pair") {
+	auto& w = world();
+	const std::string origin = "http://localhost:5173";
+	Json binding = Json{{"audience", "cernere"}, {"origin", origin}, {"codeChallenge", pkce_challenge(pkce_verifier)}};
+	const std::string code = app::issue_auth_code(w.redis, binding, w.subject_of(user_b));
+	const std::string body = Json{{"code", code}, {"code_verifier", pkce_verifier}}.dump();
+	// 他の origin・origin なしは 401 (code はまだ使われない)。
+	auto r = request(http::verb::post, "/api/auth/exchange/self", body, "", "https://evil.example");
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Invalid or expired auth code"));
+	LAPILLI_CHECK_EQ(post("/api/auth/exchange/self", body).status, 401);
+	r = request(http::verb::post, "/api/auth/exchange/self", body, "", origin);
+	LAPILLI_CHECK_EQ(r.status, 200);
+	LAPILLI_CHECK(r.body["user"]["id"] == user_b);
+	LAPILLI_CHECK(r.body["user"]["role"] == "general");
+	LAPILLI_CHECK(r.body["refreshToken"].is_string());
+	LAPILLI_CHECK_EQ(std::string(r.raw[http::field::cache_control]), std::string("no-store"));
+	const auto claims = core::jwt::verify_hs256(r.body["accessToken"].get<std::string>(), w.config.jwt_secret, core::now_ms() / 1000);
+	LAPILLI_CHECK(claims["sub"] == user_b);
+	// refresh session ができていて、使える。
+	auto refreshed = post("/api/auth/refresh", Json{{"refreshToken", r.body["refreshToken"]}}.dump());
+	LAPILLI_CHECK_EQ(refreshed.status, 200);
+	// 2 回目は 401 (使い切り)。
+	LAPILLI_CHECK_EQ(request(http::verb::post, "/api/auth/exchange/self", body, "", origin).status, 401);
+
+	// 違う verifier は 401 で、code も消える。
+	const std::string code2 = app::issue_auth_code(w.redis, binding, w.subject_of(user_b));
+	const std::string wrong = Json{{"code", code2}, {"code_verifier", pkce_verifier + "x"}}.dump();
+	LAPILLI_CHECK_EQ(request(http::verb::post, "/api/auth/exchange/self", wrong, "", origin).status, 401);
+	LAPILLI_CHECK_EQ(request(http::verb::post, "/api/auth/exchange/self", Json{{"code", code2}, {"code_verifier", pkce_verifier}}.dump(), "", origin).status, 401);
+
+	// 発行後に失効 (auth_epoch) したら 401。
+	const std::string code3 = app::issue_auth_code(w.redis, binding, w.subject_of(user_b));
+	w.db.query("UPDATE users SET auth_epoch = auth_epoch + 1 WHERE id = $1", {user_b});
+	r = request(http::verb::post, "/api/auth/exchange/self", Json{{"code", code3}, {"code_verifier", pkce_verifier}}.dump(), "", origin);
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("User session was revoked"));
+}
+
+LAPILLI_TEST("code/exchange: kiosk codes need a project token declaring auth-code:kiosk-exchange") {
+	auto& w = world();
+	const std::string kiosk = "Bearer " + w.project_token("proj-kiosk", "livetest-kiosk", 0);
+	const Json binding = Json{{"audience", "kiosk"}, {"projectKey", "livetest-kiosk"}};
+	auto r = post("/api/auth/code/exchange", R"({"code":"x"})");
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Unauthorized: missing bearer token"));
+	// scope を宣言していない project は 403、admin でない利用者は 403。
+	r = post("/api/auth/code/exchange", R"({"code":"x"})", "Bearer " + w.project_token("proj-probe", "livetest-probe", 0));
+	LAPILLI_CHECK_EQ(r.status, 403);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Forbidden: scope auth-code:kiosk-exchange is required"));
+	r = post("/api/auth/code/exchange", R"({"code":"x"})", "Bearer " + w.token_for(user_a));
+	LAPILLI_CHECK_EQ(r.status, 403);
+	// 世代の違う project token は 401。
+	r = post("/api/auth/code/exchange", R"({"code":"x"})", "Bearer " + w.project_token("proj-kiosk", "livetest-kiosk", 1));
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Unauthorized: project credential is inactive or rotated"));
+	r = post("/api/auth/code/exchange", "{oops", kiosk);
+	LAPILLI_CHECK_EQ(r.status, 400);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Invalid JSON"));
+	r = post("/api/auth/code/exchange", R"({"code":7})", kiosk);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("code is required"));
+
+	const std::string code = app::issue_auth_code(w.redis, binding, w.subject_of(user_a));
+	r = post("/api/auth/code/exchange", Json{{"code", code}}.dump(), kiosk);
+	LAPILLI_CHECK_EQ(r.status, 200);
+	LAPILLI_CHECK(r.body["userId"] == user_a);
+	LAPILLI_CHECK(r.body["expiresIn"] == 900);
+	LAPILLI_CHECK(!r.body.contains("refreshToken"));
+	LAPILLI_CHECK_EQ(std::string(r.raw[http::field::pragma]), std::string("no-cache"));
+	LAPILLI_CHECK_EQ(post("/api/auth/code/exchange", Json{{"code", code}}.dump(), kiosk).status, 401);
+	// 他の project 向けの kiosk code・service code は通らない。
+	const std::string other = app::issue_auth_code(w.redis, Json{{"audience", "kiosk"}, {"projectKey", "livetest-memoria"}}, w.subject_of(user_a));
+	LAPILLI_CHECK_EQ(post("/api/auth/code/exchange", Json{{"code", other}}.dump(), kiosk).status, 401);
+	// 許可待ちの利用者は 403。
+	const std::string pending = app::issue_auth_code(w.redis, binding, w.subject_of(user_p));
+	r = post("/api/auth/code/exchange", Json{{"code", pending}}.dump(), kiosk);
+	LAPILLI_CHECK_EQ(r.status, 403);
+	LAPILLI_CHECK(r.body["code"] == "approval_required");
 }

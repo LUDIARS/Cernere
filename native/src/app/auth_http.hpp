@@ -83,6 +83,11 @@ struct TokenPair {
  * generateTokenPair (auth/jwt.ts): 今の利用者の状態から user_access の JWT (15 分) と refresh token (UUID) を作る。
  * auth_epoch を渡せば今の値と一致すること、role は有効な role かアカウント自身の role に一致すること。
  */
+/** generateAccessToken (auth/jwt.ts): 今の利用者の状態から user_access の JWT (15 分)。 */
+std::string generate_access_token(io::Database& db, const Config& config, const std::string& user_id, const std::string& role,
+                                  const std::optional<Json>& authentication, std::optional<std::int64_t> auth_epoch,
+                                  const std::optional<std::string>& device_id);
+
 TokenPair generate_token_pair(io::Database& db, const Config& config, const std::string& user_id, const std::string& role,
                               const std::optional<Json>& authentication, std::optional<std::int64_t> auth_epoch,
                               const std::optional<std::string>& device_id);

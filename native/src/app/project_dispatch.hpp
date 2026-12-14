@@ -53,6 +53,9 @@ struct ProjectClaims {
 bool is_current_project_credential(io::Database& db, const std::string& client_id, const std::string& project_key,
                                    std::int64_t credential_generation);
 
+/** verifyProjectToken: 署名・tokenType・クレームの形だけ (DB に触れない)。合わなければ nullopt。 */
+std::optional<ProjectClaims> verify_project_token_claims(const Config& config, std::string_view token, std::int64_t now_secs);
+
 /**
  * resolveProjectWsAuth: 署名・tokenType・クレームの形 → DB の今の資格情報との一致。
  * 合わなければ nullopt。DB の障害は投げる (Node 版は null = 401 にしていた。PORTING.md §4)。

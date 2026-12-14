@@ -171,10 +171,10 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `GET /health` | なし | 1 (済) |
 | 404 JSON・CORS (`FRONTEND_URL`、資格情報つき)・OPTIONS | — | 1 (済: 404 / OPTIONS) |
 | `GET /.well-known/cernere-public-key` | なし | 2 (済) |
-| `POST /api/auth/:action` (login [client/project credentials]・refresh★・logout★・verify・exchange★・me・link★/unlink★・composite-session-code・project-token・project-launch-credential★・service-token。register は 410) | 各種 | 2 (済: register・login・refresh・logout・verify・me・service-token・project-token・project-launch-credential。残りは 501) |
+| `POST /api/auth/:action` (login [client/project credentials]・refresh★・logout★・verify・exchange★・me・link★/unlink★・composite-session-code・project-token・project-launch-credential★・service-token。register は 410) | 各種 | 2 (済: register・login・refresh・logout・verify・me・service-token・project-token・project-launch-credential。exchange は consent が要るので 3、残りは 501) |
 | `GET /api/auth/me` | JWT | 2 (済) |
-| `POST /api/auth/service/:action` (bind・check・revoke★・authorize・consume★・upload 系・delegate 系・identity 系) | ProjTok + PASETO | 2 |
-| `POST /api/auth/exchange/self`・`/api/auth/code/exchange` | Origin + PKCE / ExportAuth | 2 |
+| `POST /api/auth/service/:action` (bind・check・revoke★・authorize・consume★・upload 系・delegate 系・identity 系) | ProjTok + PASETO | 3 (exchange が作る composite grant・action proof の permit・consent の権限の上に立つので、それらと一緒に移す。今は 404) |
+| `POST /api/auth/exchange/self`・`/api/auth/code/exchange` | Origin + PKCE / ExportAuth | 2 (済) |
 | `POST /api/auth/composite/:action` (mfa-verify・mfa-send-code。login/register は 410) | MFA ticket | 2 |
 | `/api/auth/mfa/*` (status・send-code・verify・onsite・manage・totp・email) | JWT / MFA ticket | 2 |
 | `POST /api/auth/passkey/:action` (signup・login・composite・device-register・recovery・device-proof・register・pairing・list・delete★・recovery-code) | 各種 + Proof | 3 |
@@ -271,11 +271,16 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   - Node 版にあって未移植のコマンドは 501 (`... is not available in this server build`)。知らないコマンドは Node 版と同じ
     `Unknown command: <m>.<a> (project: <key>)`。
   - 接続の登録簿はプロセスの中だけ (Node 版と同じ)。複数台で動かすときの見え方も Node 版と同じく台ごと。
+- authCode の交換 (`app/auth_code`):
+  - `exchange/self`・`code/exchange` の文言・status・順番は Node 版と同じ。`code/exchange` は Node 版と同じく
+    `Cache-Control: no-store` と `Pragma: no-cache` を付ける。本文の上限は全体の HTTP 上限 (Node 版は 4 KiB)。
+  - authCode の記録・PKCE・Composite の origin の規則は Node 版と同じ形 (Node と C++ が同じ Redis を見ても互いの code を交換できる)。
 - secret-box (`core/secret_box`): 形は Node 版と同じ `v1:<iv>:<tag>:<ct>` (AES-256-GCM)。`CERNERE_SECRET_KEY` の誤りは
   起動時の `ConfigError` (Node 版は最初に使うときに例外)。鍵の base64 は正準形だけを読む。復号では iv 12 バイト・
   tag 16 バイトでなければ誤り (Node 版は短い tag も受けていた)。
 - サーバを止めるとき (`WsServer::stop`) は生きている接続をすべて切り、後始末 (`ustate` を `session_expired` に
-  するところまで) が済むのを最大 5 秒待ってから止める。
+  するところまで) が済むのを最大 5 秒待ってから止める。止めた後に待ち行列に残った handler (閉じた acceptor の
+  accept の完了など) も流し切る (残すと handler → Impl → io_context の循環で解放されない)。
 
 ## 5. 段階 (移植の順番)
 
@@ -283,8 +288,8 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 |---|---|---|
 | 0 | 調査・棚卸し (この文書)・ビルド基盤 (CMake・Lapilli・Lorica)・テスト枠 | ✅ |
 | 1 | 設定・JWT HS256・Redis (RESP2)・libpq プール・migration ランナー (`cernere-migrate`)・`/auth` WS の接続 / ping・pong / ゲスト枠 / relay / dispatch の骨組み・`operation_logs`・`/health`・404 | ✅ (このコミット) |
-| 2 | ✅ PASETO v4.public (署名 + 検証 + 鍵の読み込み・入れ替え)・✅ bcrypt・`/api/auth/*` (✅ register・✅ login・✅ refresh・✅ logout・✅ verify・✅ me・✅ `/.well-known/cernere-public-key`・✅ service-token・✅ project-token (onsite MFA の project を除く)・✅ project-launch-credential・exchange)・✅ secret-box・`/api/auth/service/*`・MFA (TOTP・メール)・`/ws/project` (✅ 接続・認証・4001・verify_token。他のコマンドは未)・一般の `/auth` モジュール (✅ profile・✅ user (delete_account を除く)・✅ security_event・✅ user_access (decide を除く)・✅ device_session.list・✅ project_definition・✅ org_project・✅ managed_project の読み出し)・端末セッション | 進行中 |
-| 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent・identity / face・onsite / venue・composite-ws・メール (SES / SMTP)・OAuth 連携・管理モジュール | 未着手 |
+| 2 | ✅ PASETO v4.public (署名 + 検証 + 鍵の読み込み・入れ替え)・✅ bcrypt・`/api/auth/*` (✅ register・✅ login・✅ refresh・✅ logout・✅ verify・✅ me・✅ `/.well-known/cernere-public-key`・✅ service-token・✅ project-token (onsite MFA の project を除く)・✅ project-launch-credential・✅ exchange/self・✅ code/exchange)・✅ secret-box・MFA (TOTP・メール)・`/ws/project` (✅ 接続・認証・4001・verify_token。他のコマンドは未)・一般の `/auth` モジュール (✅ profile・✅ user (delete_account を除く)・✅ security_event・✅ user_access (decide を除く)・✅ device_session.list・✅ project_definition・✅ org_project・✅ managed_project の読み出し)・端末セッション | 進行中 |
+| 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent (と、その上に立つ `/api/auth/exchange`・`/api/auth/service/*`)・identity / face・onsite / venue・composite-ws・メール (SES / SMTP)・OAuth 連携・管理モジュール | 未着手 |
 | 4 | VOB (Discord)・GLab (GitHub App / webhook)・workload の TLS 待受・enterprise (Cloudflare Access)・通知の outbox と定期処理・Vestigium C++・切り替えと Node 版の撤去 | 未着手 |
 
 各段階で、対応する vitest のテストを ctest に移す (段階 1 で移したものは §5.1)。
@@ -319,10 +324,11 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `tests/auth/credential-rate-limit.test.ts` (TS 側に refresh・login の単体テストは無い) | `live_http_tests` | 実際の Postgres / Redis とソケット越し: 410・404・501、tool / project login、失敗 10 回で 429、refresh のローテーションと再提示で全失効、期限切れ・auth_epoch・認証事実の revision・locked、logout、me (POST / GET)、verify (project・連携番号・無効・60 回の枠)、公開鍵、service-token (scope の正規化・401/404/403)、project-token (連携番号・主の名前・hub_url 必須・許可待ち 403・onsite は 501)、project-launch-credential (入力の 400・発行元の 401・許可の 403・target の 404・admin 不在の 400・発行と再送の冪等・違う secret / superseded の 409・世代の繰り上げで旧世代の接続を閉じる・発行した secret で login・移行前の暗号化行の照合と hash への置き換え) |
 | `tests/auth/hq-test-account-deletion.test.ts`・`commands.ts` の ILIKE の escape | `app_commands_tests` | 有効になる条件 (フラグ・127.0.0.1・本番でない・DB 名 `cernere_test`) と、`\ % _` の escape |
 | `tests/auth/access-review-origin.test.ts` (TS 側に profile・user・user-access・security-event・device-command の単体テストは無い) | `live_ws_tests` | 実際の Postgres / Redis とソケット越し: profile の作成・部分更新・型の 400・privacy・公開プロフィール (隠した項目のキーが無い)・オプトアウト (core/personality で中身を消す)、user.get のメール・role は本人と admin だけ、search の escape と admin だけのメール検索、user_access の申請・重複 409・取り下げ・admin の一覧 (未決の申請・状態別)・許可待ちの制限、security_event の新しい順、device_session.list (期限切れを出さない)、project_definition の admin 限定の作成・更新 (pluginRepository は未指定なら残る)、org_project の可視性 (非メンバーは 404)・leader による有効化・重複 409、managed_project の list (接続数) / get (列の module ごとの束ね)、未知のアクションの 400 と未移植の 501。`/ws/project`: bearer subprotocol と `?token=` の接続・無効なトークンの 401・`connected` の形・`request_id` の往復・verify_token・未知 400 と未移植 501、期限切れ・credential の世代違い (DB で進んだ場合と、登録簿から旧世代を閉じた場合) での 4001、閉じた接続が登録簿から消えること |
+| `tests/auth/auth-code-store.test.ts`・`tests/project/composite-origin-policy.test.ts` | `app_auth_code_tests`・`live_http_tests` | PKCE S256 (形・正準な challenge・一致)、isCompositeOrigin (本番と cernere-test の開発例外)・isOriginAllowed・declaredCompositeOrigins を Node と同じ入力で。live: exchange/self (他の origin・使い切り・違う verifier でも code が消える・失効後は 401・refresh session ができる)、code/exchange (bearer なし・scope なし・admin でない・世代違い・壊れた JSON・使い切り・他の project の code・許可待ちは 403) |
 | `tests/lib/crypto/secret-box.test.ts` | `core_secret_box_tests` | Node の encryptSecret で作った暗号文を復号 (空・UTF-8・100 バイト)、往復と iv の使い捨て、`v1:` の無い値は平文、改ざん・別の鍵・形の誤り、鍵の読み方 (hex・base64・base64url・生の 32 バイト)、未設定と不正な鍵 |
 | (TS 側に相当なし: bcryptjs をそのまま使う) | `core_bcrypt_tests` | bcryptjs 3.0.3 の hashSync と 48 本の golden (空・UTF-8・71/72/73/200 バイト・`$2a$`/`$2b$`/`$2y$`・非正準な salt) が一致、並行に呼べる |
 
-ここまでの段階 2 の結果: 外部に繋がない 12 本 + 実際の Redis / Postgres を使う 4 本、計 16 本が通常のビルドと
+ここまでの段階 2 の結果: 外部に繋がない 13 本 + 実際の Redis / Postgres を使う 4 本、計 17 本が通常のビルドと
 `-DCR_SANITIZE=address,undefined` の両方ですべて通る (警告 0)。
 
 ## 6. 切り替え方 (並行稼働)

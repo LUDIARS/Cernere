@@ -5,6 +5,7 @@
 #include <regex>
 #include <set>
 
+#include "app/auth_code.hpp"
 #include "app/command_util.hpp"
 #include "app/federation.hpp"
 #include "app/project_registry.hpp"
@@ -370,28 +371,6 @@ HttpReply me(AuthDeps& d, const std::string& auth_header) {
 	return ok(std::move(body));
 }
 
-// project の schema_definition から宣言済みの service_scopes (declaredServiceScopes: 形の合うものだけ、重複なし・昇順)。
-Json declared_service_scopes(const io::PgValue& raw_definition) {
-	static const std::regex scope_re("^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$");
-	std::set<std::string> scopes;
-	if (raw_definition) {
-		const Json def = lapilli::json::parse(*raw_definition);
-		if (def.is_object()) {
-			const auto it = def.find("service_scopes");
-			if (it != def.end() && it->is_array()) {
-				for (const auto& v : *it) {
-					if (!v.is_string()) continue;
-					const auto& s = v.get_ref<const std::string&>();
-					if (s.size() <= 64 && std::regex_match(s, scope_re)) scopes.insert(s);
-				}
-			}
-		}
-	}
-	Json out = Json::array();
-	for (const auto& s : scopes) out.push_back(s);
-	return out;
-}
-
 // onsite_mfa の宣言 (onsiteRequirementOf の「要求するか」まで)。required === true なら要求あり。
 bool declares_onsite_mfa(const io::PgValue& raw_definition) {
 	if (!raw_definition) return false;
@@ -663,6 +642,87 @@ HttpReply project_launch_credential(AuthDeps& d, const Json& p, const AuthReques
 	return ok(std::move(credential), 201);
 }
 
+// ── authCode の交換 (http/composite-exchange.ts・http/auth-code-exchange-handler.ts) ─────────
+
+AppError invalid_auth_code() { return unauthorized("Invalid or expired auth code"); }
+
+std::string str_field(const Json& p, const char* key) { return string_field(p, key).value_or(""); }
+
+// 記録の subject.authentication (readAuthenticationEvidence: 無ければ nullopt、壊れていれば 500)。
+std::optional<Json> subject_authentication(const Json& subject) {
+	const auto it = subject.find("authentication");
+	if (it == subject.end() || it->is_null()) return std::nullopt;
+	if (!core::jwt::is_authentication_evidence(*it)) throw std::runtime_error("stored authentication evidence is malformed");
+	return *it;
+}
+
+std::optional<std::string> subject_device_id(const Json& subject) {
+	const auto it = subject.find("deviceId");
+	if (it == subject.end() || !it->is_string() || it->get_ref<const std::string&>().empty()) return std::nullopt;
+	return it->get<std::string>();
+}
+
+// exchangeSelfCode: Cernere 自身の画面だけが、自分用の authCode を利用者のトークンに換える。
+HttpReply exchange_self(AuthDeps& d, const Json& p, const AuthRequestCtx& ctx) {
+	if (!is_cernere_frontend_origin(d.config, ctx.origin)) throw invalid_auth_code();
+	const auto record = consume_auth_code(d.sessions.redis(), str_field(p, "code"),
+	                                      AuthCodeExpectation{"cernere", "", ctx.origin, str_field(p, "code_verifier")});
+	if (!record) throw invalid_auth_code();
+	const Json& subject = (*record)["subject"];
+	assert_user_session_current(d.db, d.config, subject);
+	const std::string user_id = subject["sub"].get<std::string>();
+	const auto users = d.db.query("SELECT id::text AS id, display_name, email, role FROM users WHERE id = $1::uuid LIMIT 1", {user_id});
+	if (users.empty()) throw invalid_auth_code();
+	const auto authentication = subject_authentication(subject);
+	const auto device_id = subject_device_id(subject);
+	const TokenPair pair = generate_token_pair(d.db, d.config, user_id, users.at(0, "role").value_or("general"), authentication,
+	                                           subject["authEpoch"].get<std::int64_t>(), device_id);
+	const std::string expires_at = core::to_iso8601(core::now_ms() + refresh_token_days * 24 * 60 * 60 * 1000);
+	d.db.query(
+	    "INSERT INTO refresh_sessions (auth_epoch, id, user_id, refresh_token, expires_at, authentication, device_id) "
+	    "VALUES ($1, $2, $3, $4, $5::timestamptz, $6::jsonb, $7)",
+	    {std::to_string(pair.auth_epoch), random_uuid(), user_id, hash_refresh_token(pair.refresh_token), expires_at,
+	     authentication ? io::PgValue(lapilli::json::stringify(*authentication)) : io::PgValue(),
+	     device_id ? io::PgValue(*device_id) : io::PgValue()});
+	Json user = Json::object();
+	user["id"] = user_id;
+	user["displayName"] = cmd::nullable(users.at(0, "display_name"));
+	user["email"] = cmd::nullable(users.at(0, "email"));
+	user["role"] = pair.role;
+	Json body = Json::object();
+	body["accessToken"] = pair.access_token;
+	body["refreshToken"] = pair.refresh_token;
+	body["user"] = std::move(user);
+	return ok(std::move(body));
+}
+
+// handleAuthCodeExchange (POST /api/auth/code/exchange): kiosk 用の authCode だけ。refresh token は返さない。
+HttpReply kiosk_code_exchange(AuthDeps& d, const std::string& body, const std::string& auth_header) {
+	const ExportPrincipal principal = require_export_auth(d.db, d.config, auth_header, "auth-code:kiosk-exchange");
+	if (principal.kind != "project") throw invalid_auth_code();
+	const auto input = lapilli::json::try_parse(body);
+	if (!input) throw AppError(400, "Invalid JSON");
+	const auto code = input->is_object() && input->contains("code") ? (*input)["code"] : Json(nullptr);
+	if (!code.is_string()) throw AppError(400, "code is required");
+	const auto record = consume_auth_code(d.sessions.redis(), code.get<std::string>(),
+	                                      AuthCodeExpectation{"kiosk", principal.project_key, "", ""});
+	if (!record) throw invalid_auth_code();
+	const Json& subject = (*record)["subject"];
+	assert_user_session_current(d.db, d.config, subject);
+	const std::string user_id = subject["sub"].get<std::string>();
+	require_service_access(d.db, user_id);
+	const std::string access_token = generate_access_token(d.db, d.config, user_id, subject["role"].get<std::string>(),
+	                                                       subject_authentication(subject),
+	                                                       subject["authEpoch"].get<std::int64_t>(), subject_device_id(subject));
+	Json out = Json::object();
+	out["userId"] = user_id;
+	out["accessToken"] = access_token;
+	out["expiresIn"] = access_token_seconds;
+	HttpReply reply = ok(std::move(out));
+	reply.headers.emplace_back("Pragma", "no-cache");
+	return reply;
+}
+
 HttpReply logout(AuthDeps& d, const Json& p) {
 	if (const auto rt = string_field(p, "refreshToken"); truthy(rt)) {
 		d.db.query("DELETE FROM refresh_sessions WHERE refresh_token = $1", {hash_refresh_token(*rt)});
@@ -672,7 +732,7 @@ HttpReply logout(AuthDeps& d, const Json& p) {
 
 // Node 版にあって、この版でまだ移していない action。
 const std::vector<std::string> unported_actions = {
-    "exchange", "exchange/self", "link", "unlink", "composite-session-code",
+    "exchange", "link", "unlink", "composite-session-code",
 };
 
 } // namespace
@@ -694,13 +754,12 @@ void log_auth_event(const std::string& event, Json fields, const AuthRequestCtx*
 	(warn ? std::cerr : std::cout) << line << std::flush;
 }
 
-TokenPair generate_token_pair(io::Database& db, const Config& config, const std::string& user_id, const std::string& role,
-                              const std::optional<Json>& authentication, std::optional<std::int64_t> auth_epoch,
-                              const std::optional<std::string>& device_id) {
+std::string generate_access_token(io::Database& db, const Config& config, const std::string& user_id, const std::string& role,
+                                  const std::optional<Json>& authentication, std::optional<std::int64_t> auth_epoch,
+                                  const std::optional<std::string>& device_id) {
 	const CurrentUserState current = current_user_state(db, user_id);
-	const std::int64_t epoch = auth_epoch.value_or(current.auth_epoch);
 	// issuedRoleMatchesCurrent: 有効な role か、アカウント自身の role のどちらかに一致すること。
-	if (epoch != current.auth_epoch || (role != current.role && role != current.own_role)) {
+	if ((auth_epoch && *auth_epoch != current.auth_epoch) || (role != current.role && role != current.own_role)) {
 		throw unauthorized("Authentication changed before session issuance");
 	}
 	Json claims = Json::object();
@@ -712,8 +771,16 @@ TokenPair generate_token_pair(io::Database& db, const Config& config, const std:
 	if (authentication) claims["authentication"] = *authentication;
 	claims["tokenType"] = "user_access";
 	assert_user_session_current(db, config, claims);
+	return core::jwt::sign_hs256(claims, config.jwt_secret, core::now_ms() / 1000, access_token_seconds);
+}
+
+TokenPair generate_token_pair(io::Database& db, const Config& config, const std::string& user_id, const std::string& role,
+                              const std::optional<Json>& authentication, std::optional<std::int64_t> auth_epoch,
+                              const std::optional<std::string>& device_id) {
+	const CurrentUserState current = current_user_state(db, user_id);
+	const std::int64_t epoch = auth_epoch.value_or(current.auth_epoch);
 	TokenPair pair;
-	pair.access_token = core::jwt::sign_hs256(claims, config.jwt_secret, core::now_ms() / 1000, access_token_seconds);
+	pair.access_token = generate_access_token(db, config, user_id, role, authentication, epoch, device_id);
 	pair.refresh_token = random_uuid();
 	pair.auth_epoch = epoch;
 	pair.role = current.role;
@@ -755,6 +822,8 @@ HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std
 	if (action == "me") return me(deps, auth_header);
 	if (action == "service-token") return service_token(deps, parse_body(body), ctx);
 	if (action == "project-token") return project_user_token(deps, parse_body(body), auth_header);
+	if (action == "exchange/self") return exchange_self(deps, parse_body(body), ctx);
+	if (action == "code/exchange") return kiosk_code_exchange(deps, body, auth_header);
 	if (action == "project-launch-credential") return project_launch_credential(deps, parse_body(body), ctx);
 	for (const auto& a : unported_actions) {
 		if (a == action) return ok(Json{{"error", "auth action '" + action + "' is not available in this server build"}}, 501);
