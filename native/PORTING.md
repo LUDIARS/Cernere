@@ -25,7 +25,7 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 | `/auth` の WS モジュール | 24 モジュール・約 120 アクション (`commands.ts`)。破壊的なものは action proof (パスキーの使い捨て証明) を要求 | モジュール単位で `app/dispatch` に登録して移す。未移植のモジュールは `command_error` で明示的に断る |
 | DB | drizzle の query builder だけ (relational API 0 件)。静的 64 表 + 動的 `project_data_{slug}` 表。query の呼び出し約 525 か所、transaction 52、`FOR UPDATE` 20 以上、advisory lock 2、`SKIP LOCKED` 1 | 手書きの SQL + libpq の parameterized query。ORM は入れない |
 | Redis | pub/sub・MULTI・pipeline なし。GET / SET (EX・PX・NX・KEEPTTL) / GETDEL / DEL / EVAL (Lua 6 本) / SCAN、接続時 AUTH・SELECT。鍵の種類は約 35 (§2.3) | RESP2 の同期クライアントを自前で持つ (`io/redis`)。hiredis は入れない |
-| 暗号 | HS256 JWT・RS256 (OIDC id_token / JWKS、Google・Cloudflare の検証、GitHub App)・PASETO v4.public (Ed25519)・bcrypt (cost 12)・TOTP (HMAC-SHA1)・HKDF・AES-256-GCM・ECDH P-256・ECDSA P-256 (P1363 形式)・Ed25519 検証・SHA-256・乱数 | すべて OpenSSL 3 (`EVP_*`)。bcrypt だけは OpenSSL に無いので Blowfish の EksBlowfish を自前で持つ (テストベクタで固定) |
+| 暗号 | HS256 JWT・RS256 (OIDC id_token / JWKS、Google・Cloudflare の検証、GitHub App)・PASETO v4.public (Ed25519)・bcrypt (cost 12)・TOTP (HMAC-SHA1)・HKDF・AES-256-GCM・ECDH P-256・ECDSA P-256 (P1363 形式)・Ed25519 検証・SHA-256・乱数 | すべて OpenSSL 3 (`EVP_*`)。bcrypt だけは OpenSSL に無いので libxcrypt (`crypt_rn`、glibc の後継) に任せる。自前の暗号は書かない |
 | WebAuthn | `@simplewebauthn/server` v13。登録は常に `attestationType:"none"`、`residentKey`/`userVerification` は required、アルゴリズムは既定 (EdDSA / ES256 / RS256)。MDS・ルート証明書の設定なし | CBOR (attestationObject・COSE_Key) と authData の解析を自前で持つ。受け付ける形式は `none` と `packed` の自己署名に絞る案 (§7-3) |
 | メール | SES `SendEmail` (SDK) か nodemailer の SMTP。SNS (SMS) は設定項目だけで使われていない | SES は Query API + SigV4 を Lapilli の HTTP クライアントで。SMTP は最小のクライアント (STARTTLS / 465 / AUTH PLAIN・LOGIN) を自前で |
 | 外向き HTTP | GitHub / Google / Discord の OAuth、Google・Cloudflare の JWKS、Discord API、GitHub App、Excubitor Vault (loopback) | `Lapilli::net` の `fetch` (SSRF 判定・期限・上限つき) |
@@ -46,7 +46,7 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 | `ioredis` | 5.x | 上の Redis 操作 | 置き換え | `io/redis` (RESP2) |
 | `jsonwebtoken` | 9.x | HS256 の発行・検証、RS256 の発行 (OIDC) と検証 (Google / CF / edge) | 置き換え | `core/jwt` (HS256 は済み)、RS256 は段階 3 |
 | `paseto` | 3.1.4 | v4.public の署名・検証 (kid footer、旧鍵の集合) | 置き換え | `core/paseto` (段階 2。Tirocinium の検証実装 + 署名) |
-| `bcryptjs` | 3.x | client secret の hash (cost 12)・compare、旧パスワードの compare | 置き換え | `core/bcrypt` (段階 2。自前の EksBlowfish、`$2a$`/`$2b$`) |
+| `bcryptjs` | 3.x | client secret の hash (cost 12)・compare、旧パスワードの compare | 置き換え | `core/bcrypt` (段階 2。libxcrypt の `crypt_rn`、`$2a$`/`$2b$`/`$2y$`。bcryptjs と 1 文字も違わないことを golden で固定) |
 | `@simplewebauthn/server` | 13.3 | 登録・認証の options 生成と検証 | 置き換え | `core/webauthn` + `core/cbor` (段階 3) |
 | `zod` | 4.x | 入力検査 (57 ファイル、`.strict()` 94 か所) | 置き換え | 手書きの検査 (未知キーの拒否を保つ) |
 | `@aws-sdk/client-ses` | 3.x | `SendEmail` 1 か所 | 置き換え | `app/mail` (SigV4 + Query API、段階 3) |
@@ -65,10 +65,11 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 | nlohmann_json | 3.11.3 | Lapilli の宣言 (`json.tar.xz` SHA256 `d6c65aca…757d`) |
 | OpenSSL 3 | システム (Ubuntu 24.04: 3.0.13) | `find_package(OpenSSL 3)` |
 | libpq | システム (16.x) | `find_package(PostgreSQL)` |
+| libxcrypt (`libcrypt`) | システム (Ubuntu 24.04: 4.4.36) | `find_library(crypt)`。bcrypt だけに使う (Linux。Windows には無い → §7-10) |
 | Lorica | `cab4f12086e30484f249d1b4aa479bf7cdec13a9` | Lapilli 経由 |
 | Lapilli native | `f4aa7d5595478b1ff5208d9cd588f51432df95fb` | FetchContent か `-DLAPILLI_SOURCE_DIR` |
 
-hiredis・uWebSockets・ORM・CBOR / WebAuthn / bcrypt のライブラリは入れない (前例と同じ「外から取ってくるコードは入れない」)。
+hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない (bcrypt は OS の libxcrypt を使う) (前例と同じ「外から取ってくるコードは入れない」)。
 
 ### C++ 化の方針 (2026-12-13 に決定)
 
@@ -227,6 +228,12 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   Node 版と並べて動かす間は、リバースプロキシで経路ごとに振り分ける (§6)。
 - `/auth` の upgrade でトークンを確かめる途中に DB が落ちていたら 503 で断る。Node 版は `resolveWsAuth` が
   `null` を返し、その接続をゲストとして受けていた (認証済みのつもりの利用者が黙ってゲストになる)。
+- PASETO (`core/paseto`・`core/paseto_keys`): トークンは 16 KiB まで、base64url は正準形だけ、日時は `toISOString` の形だけを受ける。
+  鍵の base64 も正準形だけを読み (`Buffer.from` は読めない文字を黙って飛ばす)、seed から作った公開鍵が
+  `CERNERE_PASETO_PUBLIC_KEY` と違えば起動で失敗する (Node 版は確かめず、公開鍵では検証できないトークンを発行していた)。
+  鍵を入れ替える間に全部の鍵で失敗したときは、Node 版と同じく最後に試した鍵の誤りを返す。
+- bcrypt (`core/bcrypt`): 版なしの `$2$` は扱わない (bcryptjs の genSalt は `$2b$` しか作らない)。NUL を含むパスワードは
+  hash が投げ compare は false (C の文字列で NUL の後ろが落ちて衝突するため)。形の違うハッシュの compare は例外でなく false。
 - サーバを止めるとき (`WsServer::stop`) は生きている接続をすべて切り、後始末 (`ustate` を `session_expired` に
   するところまで) が済むのを最大 5 秒待ってから止める。
 
@@ -236,7 +243,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 |---|---|---|
 | 0 | 調査・棚卸し (この文書)・ビルド基盤 (CMake・Lapilli・Lorica)・テスト枠 | ✅ |
 | 1 | 設定・JWT HS256・Redis (RESP2)・libpq プール・migration ランナー (`cernere-migrate`)・`/auth` WS の接続 / ping・pong / ゲスト枠 / relay / dispatch の骨組み・`operation_logs`・`/health`・404 | ✅ (このコミット) |
-| 2 | PASETO v4.public (署名 + 検証)・bcrypt・`/api/auth/*` (login・refresh・logout・verify・exchange・me・project-token・service-token)・`/api/auth/service/*`・MFA (TOTP・メール)・`/ws/project`・一般の `/auth` モジュール・端末セッション | 未着手 |
+| 2 | ✅ PASETO v4.public (署名 + 検証 + 鍵の読み込み・入れ替え)・✅ bcrypt・`/api/auth/*` (login・refresh・logout・verify・exchange・me・project-token・service-token)・`/api/auth/service/*`・MFA (TOTP・メール)・`/ws/project`・一般の `/auth` モジュール・端末セッション | 進行中 |
 | 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent・identity / face・onsite / venue・composite-ws・メール (SES / SMTP)・OAuth 連携・管理モジュール | 未着手 |
 | 4 | VOB (Discord)・GLab (GitHub App / webhook)・workload の TLS 待受・enterprise (Cloudflare Access)・通知の outbox と定期処理・Vestigium C++・切り替えと Node 版の撤去 | 未着手 |
 
@@ -261,6 +268,16 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 外部に繋がない 7 本 + 実際の Redis 7 / Postgres 16 を使う 3 本、計 10 本がすべて通る。
 `-DCR_SANITIZE=address,undefined` でも 10 本すべて通る (LeakSanitizer は OpenSSL がスレッドごとに持つ状態だけを
 `tests/lsan.supp` で抑止。Cernere / Lapilli のコードの漏れは抑止しない)。
+
+### 5.2 テストの対応 (段階 2、進行中)
+
+| TS のテスト | C++ のテスト | 備考 |
+|---|---|---|
+| `tests/auth/paseto.test.ts` | `core_paseto_tests` | npm `paseto` 3.1 で作ったトークンとバイト単位で一致 (kid・footer・implicit assertion)、PAE、主張の検査 (exp・iat・nbf・aud・maxTokenAge と誤りの文言)、改ざん・形の誤り、鍵の読み込み (32/64 バイト・旧鍵・kid の重複)、入れ替え中の検証 |
+| (TS 側に相当なし: bcryptjs をそのまま使う) | `core_bcrypt_tests` | bcryptjs 3.0.3 の hashSync と 48 本の golden (空・UTF-8・71/72/73/200 バイト・`$2a$`/`$2b$`/`$2y$`・非正準な salt) が一致、並行に呼べる |
+
+ここまでの段階 2 の結果: 外部に繋がない 9 本 + 実際の Redis / Postgres を使う 3 本、計 12 本が通常のビルドと
+`-DCR_SANITIZE=address,undefined` の両方ですべて通る (警告 0)。
 
 ## 6. 切り替え方 (並行稼働)
 
@@ -290,11 +307,15 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
    空の DB では Node のランナーでも `GLab consolidation rolled back (SQLSTATE P0001)` で止まる。
    既存の migration は書き換えず、`CERNERE_MIGRATIONS_SKIP=glab` で 075〜079 を飛ばす仕組みを Node 版と C++ 版の両方に足した (§2.4)。
    飛ばさなければ 075 で止まることは `live_pg_tests` で固定している。
+10. **bcrypt の実装元**: 自前の暗号を書かない方針 (Portus と同じ) に合わせ、OS の libxcrypt を使った。Linux では
+    困らないが、Windows (MSVC) には libxcrypt が無いので Windows ではビルドできない。サーバを Windows で動かさないなら
+    このままでよい。動かすなら EksBlowfish を自前で持つ (golden で固定) か、Portus に bcrypt を足す。
 
 ## 8. 本社での手順
 
 ```sh
-# 依存: CMake 3.24+、Ninja、GCC 13 か MSVC 2022 以降、OpenSSL 3 と libpq の開発パッケージ
+# 依存: CMake 3.24+、Ninja、GCC 13 か MSVC 2022 以降、OpenSSL 3・libpq・libxcrypt の開発パッケージ
+# (Ubuntu: libssl-dev libpq-dev libcrypt-dev)
 cmake -S native -B native/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   [-DLAPILLI_SOURCE_DIR=<Lapilli>] [-DLORICA_SOURCE_DIR=<Lorica@cab4f12>] \
   [-DFETCHCONTENT_SOURCE_DIR_BOOST=<boost-1.87.0>] [-DFETCHCONTENT_SOURCE_DIR_JSON=<json>]

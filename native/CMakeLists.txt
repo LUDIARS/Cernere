@@ -18,6 +18,9 @@ set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
 find_package(Threads REQUIRED)
 find_package(OpenSSL 3 REQUIRED)
+# bcrypt は libxcrypt (crypt_rn) で計算する。
+find_library(CR_LIBCRYPT NAMES crypt REQUIRED)
+find_path(CR_CRYPT_INCLUDE crypt.h REQUIRED)
 # libpq だけを使う (PostgreSQL のサーバのヘッダは要らない)。
 find_package(PostgreSQL REQUIRED)
 
@@ -59,13 +62,16 @@ endfunction()
 add_library(cr_core STATIC
   src/core/env.cpp
   src/core/jwt.cpp
+  src/core/paseto.cpp
+  src/core/paseto_keys.cpp
+  src/core/bcrypt.cpp
   src/core/sql_split.cpp
   src/core/ws_protocol.cpp
   src/core/guest_slots.cpp
   src/core/client_ip.cpp
   src/core/time.cpp)
-target_include_directories(cr_core PUBLIC src)
-target_link_libraries(cr_core PUBLIC Lapilli::core Lapilli::crypto nlohmann_json::nlohmann_json)
+target_include_directories(cr_core PUBLIC src PRIVATE ${CR_CRYPT_INCLUDE})
+target_link_libraries(cr_core PUBLIC Lapilli::core Lapilli::crypto nlohmann_json::nlohmann_json OpenSSL::Crypto ${CR_LIBCRYPT})
 cr_target(cr_core)
 
 # 外部 I/O (Redis・Postgres・migration)。
@@ -99,7 +105,7 @@ set_target_properties(cernere-migrate PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAK
 
 if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
   # 外部サービスに繋がないテスト。
-  foreach(name core_jwt core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry)
+  foreach(name core_jwt core_paseto core_bcrypt core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     cr_target(${name}_tests)
