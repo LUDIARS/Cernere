@@ -823,7 +823,7 @@ private:
 		auto self = shared_from_this();
 		auto request = std::make_shared<Request>(std::move(req));
 		asio::post(server_->pool(), [self, request, action = std::move(action), ctx = std::move(ctx)] {
-			AuthDeps deps{self->server_->deps.db, self->server_->deps.sessions, self->server_->deps.config};
+			AuthDeps deps{self->server_->deps.db, self->server_->deps.sessions, self->server_->deps.config, &self->server_->deps.projects};
 			const std::string auth_header(request->base()[http::field::authorization]);
 			auto reply = std::make_shared<HttpReply>(action.empty() ? run_me_get(deps, auth_header)
 			                                                        : run_auth_route(deps, action, request->body(), auth_header, ctx));

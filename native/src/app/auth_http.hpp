@@ -19,6 +19,8 @@
 
 namespace cr::app {
 
+class ProjectRegistry;
+
 struct HttpReply {
 	int status = 200;
 	Json body;
@@ -37,6 +39,8 @@ struct AuthDeps {
 	io::Database& db;
 	SessionStore& sessions;
 	const Config& config;
+	/** project-launch-credential が旧世代の /ws/project 接続を閉じるのに使う (無ければ閉じない)。 */
+	ProjectRegistry* projects = nullptr;
 };
 
 struct ClassifiedError {

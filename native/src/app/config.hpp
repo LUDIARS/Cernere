@@ -10,6 +10,7 @@
 
 #include "core/env.hpp"
 #include "core/paseto_keys.hpp"
+#include "core/secret_box.hpp"
 
 namespace cr::app {
 
@@ -29,6 +30,8 @@ struct Config {
 	std::string version = "0.2.0";
 	/** PASETO の鍵 (CERNERE_PASETO_*)。無ければ PASETO は無効 (HS256 だけで動く)。 */
 	std::optional<core::paseto::Keyset> paseto;
+	/** CERNERE_SECRET_KEY (secret-box)。無ければ暗号化した値を読み書きする機能は失敗する (Node 版と同じく fail-closed)。 */
+	std::optional<core::secret_box::Key> secret_key;
 };
 
 /** 環境変数から読む。足りない・不正なら core::ConfigError (起動を拒否する)。 */

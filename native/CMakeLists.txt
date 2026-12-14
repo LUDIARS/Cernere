@@ -72,6 +72,7 @@ add_library(cr_core STATIC
   src/core/paseto.cpp
   src/core/paseto_keys.cpp
   src/core/bcrypt.cpp
+  src/core/secret_box.cpp
   src/core/sql_split.cpp
   src/core/ws_protocol.cpp
   src/core/guest_slots.cpp
@@ -118,7 +119,7 @@ set_target_properties(cernere-migrate PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAK
 
 if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
   # 外部サービスに繋がないテスト。
-  foreach(name core_jwt core_paseto core_bcrypt core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry app_auth_http app_commands)
+  foreach(name core_jwt core_paseto core_bcrypt core_secret_box core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry app_auth_http app_commands)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     cr_target(${name}_tests)

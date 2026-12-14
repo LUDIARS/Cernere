@@ -5,7 +5,9 @@
 #include <regex>
 #include <set>
 
+#include "app/command_util.hpp"
 #include "app/federation.hpp"
+#include "app/project_registry.hpp"
 #include "app/user_session.hpp"
 #include "core/bcrypt.hpp"
 #include "core/client_ip.hpp"
@@ -16,6 +18,7 @@
 #include "lapilli/crypto.hpp"
 #include "lapilli/text.hpp"
 #include "core/paseto_keys.hpp"
+#include "core/secret_box.hpp"
 
 namespace cr::app {
 
@@ -515,6 +518,151 @@ HttpReply project_user_token(AuthDeps& d, const Json& p, const std::string& auth
 	return ok(std::move(body));
 }
 
+// launch-credentials.ts の UUID_RE (版 1〜5・variant 8/9/a/b、大文字小文字を問わない)。
+bool is_launch_uuid(std::string_view s) {
+	if (s.size() != 36) return false;
+	auto hex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); };
+	for (std::size_t i = 0; i < s.size(); ++i) {
+		if (i == 8 || i == 13 || i == 18 || i == 23) {
+			if (s[i] != '-') return false;
+		} else if (!hex(s[i])) {
+			return false;
+		}
+	}
+	if (s[14] < '1' || s[14] > '5') return false;
+	const char v = static_cast<char>(s[19] | 0x20);
+	return v == '8' || v == '9' || v == 'a' || v == 'b';
+}
+
+struct LaunchIssue {
+	std::string client_id;
+	std::string issued_at;
+	std::int64_t generation = 0;
+	bool idempotent = false;
+};
+
+// issueProjectLaunchCredential (project/launch-credentials.ts)。
+Json issue_project_launch_credential(AuthDeps& d, const std::string& issuer_key, const std::string& target_key,
+                                     const std::string& launch_id, const std::string& client_secret) {
+	if (!is_launch_uuid(launch_id)) throw AppError(400, "launch_id must be a UUID");
+	if (lapilli::text::js_trim(target_key).empty()) throw AppError(400, "target_project_key is required");
+	if (lapilli::text::js_length(client_secret) < 32) {
+		throw AppError(400, "target_client_secret must be at least 32 characters");
+	}
+	const auto admins = d.db.query("SELECT id FROM users WHERE role = 'admin'");
+	if (admins.empty()) throw AppError(400, "Cernere has no admin user for the launched service");
+
+	LaunchIssue issued;
+	d.db.transaction([&](io::Database& tx) {
+		// target ごとに直列にし、同時の launch で今の hash と有効な履歴がねじれないようにする。
+		tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", {"project-launch:" + target_key});
+		const auto grant = tx.query(
+		    "SELECT is_active FROM project_credential_issuers WHERE target_project_key = $1 AND issuer_project_key = $2 LIMIT 1",
+		    {target_key, issuer_key});
+		if (grant.empty() || grant.at(0, "is_active") != std::optional<std::string>("t")) {
+			throw AppError(403, "Project \"" + issuer_key + "\" may not issue credentials for \"" + target_key + "\"");
+		}
+		const auto target = tx.query(
+		    "SELECT client_id, is_active, credential_generation FROM managed_projects WHERE key = $1 LIMIT 1", {target_key});
+		if (target.empty() || target.at(0, "is_active") != std::optional<std::string>("t")) {
+			throw AppError(404, "Target project not found");
+		}
+		const auto prev = tx.query(
+		    "SELECT client_id, client_secret_hash, client_secret_encrypted, credential_generation, " + cmd::iso("issued_at") +
+		        " AS issued_at, revoked_at IS NOT NULL AS revoked "
+		        "FROM project_launch_credentials "
+		        "WHERE issuer_project_key = $1 AND target_project_key = $2 AND launch_id = $3::uuid LIMIT 1",
+		    {issuer_key, target_key, launch_id});
+		if (!prev.empty()) {
+			if (prev.at(0, "revoked") == std::optional<std::string>("t")) {
+				throw AppError(409, "launch credential has already been superseded");
+			}
+			const auto hash = prev.at(0, "client_secret_hash");
+			const auto encrypted = prev.at(0, "client_secret_encrypted");
+			bool matches = false;
+			if (hash) {
+				matches = core::bcrypt::compare(client_secret, *hash);
+			} else if (encrypted) {
+				// 移行前の行 (暗号化した secret だけを持つ)。鍵が無ければ Node 版と同じく失敗する (500)。
+				if (!d.config.secret_key) throw std::runtime_error("CERNERE_SECRET_KEY is not set");
+				std::string plain = core::secret_box::decrypt(*d.config.secret_key, *encrypted);
+				matches = lapilli::crypto::constant_time_equal(plain, client_secret);
+				lapilli::crypto::cleanse(plain);
+			}
+			if (!matches) throw AppError(409, "launch_id was already used with a different credential");
+			if (!hash) {
+				tx.query(
+				    "UPDATE project_launch_credentials SET client_secret_hash = $4, client_secret_encrypted = NULL "
+				    "WHERE issuer_project_key = $1 AND target_project_key = $2 AND launch_id = $3::uuid",
+				    {issuer_key, target_key, launch_id, core::bcrypt::hash(client_secret)});
+			}
+			issued = LaunchIssue{*prev.at(0, "client_id"), *prev.at(0, "issued_at"), to_int(prev.at(0, "credential_generation")),
+			                     true};
+			return;
+		}
+		const std::string secret_hash = core::bcrypt::hash(client_secret);
+		const std::string now = core::to_iso8601(core::now_ms());
+		const std::int64_t generation = to_int(target.at(0, "credential_generation")) + 1;
+		tx.query(
+		    "UPDATE project_launch_credentials SET revoked_at = $2::timestamptz, client_secret_encrypted = NULL "
+		    "WHERE target_project_key = $1 AND revoked_at IS NULL",
+		    {target_key, now});
+		tx.query(
+		    "UPDATE managed_projects SET client_secret_hash = $2, credential_generation = $3, updated_at = $4::timestamptz "
+		    "WHERE key = $1",
+		    {target_key, secret_hash, std::to_string(generation), now});
+		tx.query(
+		    "INSERT INTO project_launch_credentials (id, target_project_key, issuer_project_key, launch_id, client_id, "
+		    "client_secret_hash, client_secret_encrypted, credential_generation, issued_at) "
+		    "VALUES ($1::uuid, $2, $3, $4::uuid, $5, $6, NULL, $7, $8::timestamptz)",
+		    {random_uuid(), target_key, issuer_key, launch_id, *target.at(0, "client_id"), secret_hash, std::to_string(generation),
+		     now});
+		issued = LaunchIssue{*target.at(0, "client_id"), now, generation, false};
+	});
+
+	// 旧世代の /ws/project 接続を閉じる (このプロセスの分だけ。Node 版と同じ)。
+	if (!issued.idempotent && d.projects) d.projects->close_before_generation(target_key, issued.generation);
+
+	Json admin_ids = Json::array();
+	for (std::size_t i = 0; i < admins.size(); ++i) admin_ids.push_back(*admins.at(i, "id"));
+	Json out = Json::object();
+	out["targetProjectKey"] = target_key;
+	out["launchId"] = launch_id;
+	out["clientId"] = issued.client_id;
+	out["adminUserIds"] = std::move(admin_ids);
+	out["issuedAt"] = issued.issued_at;
+	out["idempotent"] = issued.idempotent;
+	return out;
+}
+
+// projectLaunchCredential (http/auth-handler.ts)。
+HttpReply project_launch_credential(AuthDeps& d, const Json& p, const AuthRequestCtx& ctx) {
+	const auto client_id = string_field(p, "client_id");
+	const auto client_secret = string_field(p, "client_secret");
+	const auto target_key = string_field(p, "target_project_key");
+	const auto launch_id = string_field(p, "launch_id");
+	const auto target_secret = string_field(p, "target_client_secret");
+	if (!truthy(client_id) || !truthy(client_secret) || !truthy(target_key) || !truthy(launch_id) || !truthy(target_secret)) {
+		throw AppError(400, "client_id, client_secret, target_project_key, launch_id, and target_client_secret are required");
+	}
+	before_credential_check(d.sessions, "project_launch_credential", *client_id, ctx.ip);
+	const auto issuer = d.db.query("SELECT key, client_secret_hash, is_active FROM managed_projects WHERE client_id = $1 LIMIT 1",
+	                               {*client_id});
+	if (issuer.empty() || issuer.at(0, "is_active") != std::optional<std::string>("t") ||
+	    !core::bcrypt::compare(*client_secret, issuer.at(0, "client_secret_hash").value_or(""))) {
+		record_credential_failure(d.sessions, "project_launch_credential", *client_id, ctx.ip);
+		log_project_login_failed(client_id, "invalid launch issuer credentials", ctx);
+		throw unauthorized("Invalid project credentials");
+	}
+	const std::string issuer_key = *issuer.at(0, "key");
+	Json credential = issue_project_launch_credential(d, issuer_key, *target_key, *launch_id, *target_secret);
+	log_auth_event("project.launch_credential.issued",
+	               Json{{"issuerProjectKey", issuer_key}, {"targetProjectKey", *target_key}, {"launchId", *launch_id},
+	                    {"idempotent", credential["idempotent"]}},
+	               &ctx);
+	return ok(std::move(credential), 201);
+}
+
 HttpReply logout(AuthDeps& d, const Json& p) {
 	if (const auto rt = string_field(p, "refreshToken"); truthy(rt)) {
 		d.db.query("DELETE FROM refresh_sessions WHERE refresh_token = $1", {hash_refresh_token(*rt)});
@@ -525,7 +673,6 @@ HttpReply logout(AuthDeps& d, const Json& p) {
 // Node 版にあって、この版でまだ移していない action。
 const std::vector<std::string> unported_actions = {
     "exchange", "exchange/self", "link", "unlink", "composite-session-code",
-    "project-launch-credential",
 };
 
 } // namespace
@@ -608,6 +755,7 @@ HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std
 	if (action == "me") return me(deps, auth_header);
 	if (action == "service-token") return service_token(deps, parse_body(body), ctx);
 	if (action == "project-token") return project_user_token(deps, parse_body(body), auth_header);
+	if (action == "project-launch-credential") return project_launch_credential(deps, parse_body(body), ctx);
 	for (const auto& a : unported_actions) {
 		if (a == action) return ok(Json{{"error", "auth action '" + action + "' is not available in this server build"}}, 501);
 	}

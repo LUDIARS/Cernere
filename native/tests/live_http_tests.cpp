@@ -17,6 +17,7 @@
 #include "app/user_session.hpp"
 #include "app/ws_server.hpp"
 #include "core/bcrypt.hpp"
+#include "core/secret_box.hpp"
 #include "core/paseto_keys.hpp"
 #include "core/jwt.hpp"
 #include "core/time.hpp"
@@ -103,6 +104,19 @@ struct World {
 		         "VALUES ('livetest-onsite', 'livetest_onsite', 'Onsite', 'proj-onsite', $1, "
 		         "'{\"onsite_mfa\":{\"required\":true,\"min_assurance\":\"staff\"}}'::jsonb)",
 		         {core::bcrypt::hash("onsite-secret", 4)});
+		// project-launch-credential: probe が launched / legacy の credential を発行できる。
+		config.secret_key = core::secret_box::decode_key(std::string(32, 'k'));
+		db.query("INSERT INTO managed_projects (key, storage_slug, name, client_id, client_secret_hash, credential_generation) "
+		         "VALUES ('livetest-launched', 'livetest_launched', 'Launched', 'proj-launched', 'unused', 5), "
+		         "('livetest-legacy', 'livetest_legacy', 'Legacy', 'proj-legacy', 'unused', 1)");
+		db.query("INSERT INTO project_credential_issuers (target_project_key, issuer_project_key) "
+		         "VALUES ('livetest-launched', 'livetest-probe'), ('livetest-legacy', 'livetest-probe'), "
+		         "('livetest-memoria', 'livetest-onsite')");
+		db.query("UPDATE project_credential_issuers SET is_active = false WHERE issuer_project_key = 'livetest-onsite'");
+		db.query("INSERT INTO project_launch_credentials (id, target_project_key, issuer_project_key, launch_id, client_id, "
+		         "client_secret_encrypted, credential_generation) VALUES (gen_random_uuid(), 'livetest-legacy', 'livetest-probe', "
+		         "'11111111-1111-4111-8111-111111111111', 'proj-legacy', $1, 1)",
+		         {core::secret_box::encrypt(*config.secret_key, std::string(40, 'L'))});
 		sessions = std::make_unique<app::SessionStore>(redis, db, config);
 		dispatcher = std::make_unique<app::Dispatcher>(db, *sessions, config);
 		app::register_project_ws_commands(project_dispatcher);
@@ -184,10 +198,9 @@ LAPILLI_TEST("register and password login are retired (410), unknown and unporte
 	r = post("/api/auth/nope", "{}");
 	LAPILLI_CHECK_EQ(r.status, 404);
 	LAPILLI_CHECK_EQ(error_of(r), std::string("Unknown auth action: nope"));
-	r = post("/api/auth/project-launch-credential", "{}");
+	r = post("/api/auth/exchange/self", "{}");
 	LAPILLI_CHECK_EQ(r.status, 501);
-	LAPILLI_CHECK_EQ(error_of(r), std::string("auth action 'project-launch-credential' is not available in this server build"));
-	LAPILLI_CHECK_EQ(post("/api/auth/exchange/self", "{}").status, 501);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("auth action 'exchange/self' is not available in this server build"));
 	// 2 階層以上の未移植の受け口は一般の 404。
 	LAPILLI_CHECK_EQ(post("/api/auth/device/login", "{}").status, 404);
 }
@@ -461,4 +474,128 @@ LAPILLI_TEST("verify is rate limited per source") {
 		if (post("/api/auth/verify", R"({"token":"garbage"})").status == 429) ++limited;
 	}
 	LAPILLI_CHECK_EQ(limited, 1);
+}
+
+namespace {
+
+std::string launch_body(const std::string& client_secret, const std::string& target, const std::string& launch_id,
+                        const std::string& target_secret) {
+	Json b = Json::object();
+	b["client_id"] = "proj-probe";
+	b["client_secret"] = client_secret;
+	b["target_project_key"] = target;
+	b["launch_id"] = launch_id;
+	b["target_client_secret"] = target_secret;
+	return b.dump();
+}
+
+} // namespace
+
+LAPILLI_TEST("project-launch-credential: validation, issuer credentials and grants") {
+	auto& w = world();
+	const std::string secret(32, 's');
+	const std::string launch = "22222222-2222-4222-9222-222222222222";
+	auto r = post("/api/auth/project-launch-credential", R"({"client_id":"proj-probe"})");
+	LAPILLI_CHECK_EQ(r.status, 400);
+	LAPILLI_CHECK_EQ(error_of(r),
+	                 std::string("client_id, client_secret, target_project_key, launch_id, and target_client_secret are required"));
+	r = post("/api/auth/project-launch-credential", launch_body("wrong", "livetest-launched", launch, secret));
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Invalid project credentials"));
+	// 認証の後で検証する (Node 版と同じ順)。
+	r = post("/api/auth/project-launch-credential", launch_body("probe-secret", "livetest-launched", "not-a-uuid", secret));
+	LAPILLI_CHECK_EQ(r.status, 400);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("launch_id must be a UUID"));
+	r = post("/api/auth/project-launch-credential",
+	         launch_body("probe-secret", "livetest-launched", "22222222-2222-6222-9222-222222222222", secret)); // 版 6
+	LAPILLI_CHECK_EQ(error_of(r), std::string("launch_id must be a UUID"));
+	r = post("/api/auth/project-launch-credential", launch_body("probe-secret", "   ", launch, secret));
+	LAPILLI_CHECK_EQ(error_of(r), std::string("target_project_key is required"));
+	r = post("/api/auth/project-launch-credential", launch_body("probe-secret", "livetest-launched", launch, std::string(31, 's')));
+	LAPILLI_CHECK_EQ(error_of(r), std::string("target_client_secret must be at least 32 characters"));
+	r = post("/api/auth/project-launch-credential", launch_body("probe-secret", "livetest-launched", launch, secret));
+	LAPILLI_CHECK_EQ(r.status, 400);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Cernere has no admin user for the launched service"));
+	w.db.query("INSERT INTO users (id, login, display_name, role, access_status) "
+	           "VALUES ('cccccccc-0000-4000-8000-0000000000ad', 'launch-admin', 'launch-admin', 'admin', 'active')");
+	// 許可の無い組み合わせ (無効にした許可を含む) は 403、target が無ければ 404。
+	r = post("/api/auth/project-launch-credential", launch_body("probe-secret", "livetest-memoria", launch, secret));
+	LAPILLI_CHECK_EQ(r.status, 403);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Project \"livetest-probe\" may not issue credentials for \"livetest-memoria\""));
+	w.db.query("UPDATE managed_projects SET is_active = false WHERE key = 'livetest-launched'");
+	r = post("/api/auth/project-launch-credential", launch_body("probe-secret", "livetest-launched", launch, secret));
+	LAPILLI_CHECK_EQ(r.status, 404);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Target project not found"));
+	w.db.query("UPDATE managed_projects SET is_active = true WHERE key = 'livetest-launched'");
+}
+
+LAPILLI_TEST("project-launch-credential: issue, idempotent retry, rotation closes older connections, supersede") {
+	auto& w = world();
+	const std::string secret_a(40, 'a');
+	const std::string secret_b(40, 'b');
+	const std::string launch_a = "33333333-3333-4333-a333-333333333333";
+	const std::string launch_b = "44444444-4444-4444-b444-444444444444";
+	int closed = 0;
+	w.projects.add("livetest-launched", "proj_old", "proj-launched", 5, [&] { ++closed; });
+
+	auto r = post("/api/auth/project-launch-credential", launch_body("probe-secret", "livetest-launched", launch_a, secret_a));
+	LAPILLI_CHECK_EQ(r.status, 201);
+	LAPILLI_CHECK(r.body["targetProjectKey"] == "livetest-launched");
+	LAPILLI_CHECK(r.body["launchId"] == launch_a);
+	LAPILLI_CHECK(r.body["clientId"] == "proj-launched");
+	LAPILLI_CHECK(r.body["adminUserIds"] == Json::array({"cccccccc-0000-4000-8000-0000000000ad"}));
+	LAPILLI_CHECK(r.body["idempotent"] == false);
+	const std::string issued_at = r.body["issuedAt"].get<std::string>();
+	LAPILLI_CHECK_EQ(issued_at.size(), std::size_t(24));
+	LAPILLI_CHECK_EQ(closed, 1);
+	auto mp = w.db.query("SELECT credential_generation, client_secret_hash FROM managed_projects WHERE key = 'livetest-launched'");
+	LAPILLI_CHECK(mp.at(0, "credential_generation") == std::optional<std::string>("6"));
+	LAPILLI_CHECK(core::bcrypt::compare(secret_a, *mp.at(0, "client_secret_hash")));
+	// 発行した secret で target として login できる。
+	auto login = post("/api/auth/login", R"({"grant_type":"project_credentials","client_id":"proj-launched","client_secret":")" +
+	                                         secret_a + "\"}");
+	LAPILLI_CHECK_EQ(login.status, 200);
+
+	// 同じ launch_id と secret の再送は同じ結果 (世代は進まない)。違う secret は 409。
+	r = post("/api/auth/project-launch-credential", launch_body("probe-secret", "livetest-launched", launch_a, secret_a));
+	LAPILLI_CHECK_EQ(r.status, 201);
+	LAPILLI_CHECK(r.body["idempotent"] == true);
+	LAPILLI_CHECK(r.body["issuedAt"] == issued_at);
+	r = post("/api/auth/project-launch-credential", launch_body("probe-secret", "livetest-launched", launch_a, secret_b));
+	LAPILLI_CHECK_EQ(r.status, 409);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("launch_id was already used with a different credential"));
+	mp = w.db.query("SELECT credential_generation FROM managed_projects WHERE key = 'livetest-launched'");
+	LAPILLI_CHECK(mp.at(0, "credential_generation") == std::optional<std::string>("6"));
+
+	// 新しい launch で入れ替わり、前の launch は superseded。
+	r = post("/api/auth/project-launch-credential", launch_body("probe-secret", "livetest-launched", launch_b, secret_b));
+	LAPILLI_CHECK_EQ(r.status, 201);
+	LAPILLI_CHECK(r.body["idempotent"] == false);
+	r = post("/api/auth/project-launch-credential", launch_body("probe-secret", "livetest-launched", launch_a, secret_a));
+	LAPILLI_CHECK_EQ(r.status, 409);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("launch credential has already been superseded"));
+	const auto rows = w.db.query(
+	    "SELECT count(*) FILTER (WHERE revoked_at IS NULL) AS active, count(*) AS total, "
+	    "count(client_secret_encrypted) AS encrypted FROM project_launch_credentials WHERE target_project_key = 'livetest-launched'");
+	LAPILLI_CHECK(rows.at(0, "active") == std::optional<std::string>("1"));
+	LAPILLI_CHECK(rows.at(0, "total") == std::optional<std::string>("2"));
+	LAPILLI_CHECK(rows.at(0, "encrypted") == std::optional<std::string>("0"));
+	w.projects.remove("livetest-launched", "proj_old");
+}
+
+LAPILLI_TEST("project-launch-credential: a legacy encrypted row matches by decryption and is upgraded to a hash") {
+	auto& w = world();
+	const std::string launch = "11111111-1111-4111-8111-111111111111";
+	auto r = post("/api/auth/project-launch-credential", launch_body("probe-secret", "livetest-legacy", launch, std::string(40, 'X')));
+	LAPILLI_CHECK_EQ(r.status, 409);
+	r = post("/api/auth/project-launch-credential", launch_body("probe-secret", "livetest-legacy", launch, std::string(40, 'L')));
+	LAPILLI_CHECK_EQ(r.status, 201);
+	LAPILLI_CHECK(r.body["idempotent"] == true);
+	const auto row = w.db.query(
+	    "SELECT client_secret_hash, client_secret_encrypted FROM project_launch_credentials WHERE target_project_key = 'livetest-legacy'");
+	LAPILLI_CHECK(!row.at(0, "client_secret_encrypted").has_value());
+	LAPILLI_CHECK(core::bcrypt::compare(std::string(40, 'L'), row.at(0, "client_secret_hash").value_or("")));
+	// 2 回目からは hash で照合する。
+	r = post("/api/auth/project-launch-credential", launch_body("probe-secret", "livetest-legacy", launch, std::string(40, 'L')));
+	LAPILLI_CHECK_EQ(r.status, 201);
 }

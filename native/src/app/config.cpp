@@ -62,6 +62,7 @@ Config load_config(const core::EnvSource& env) {
 	} catch (const std::runtime_error& err) {
 		throw core::ConfigError(err.what());
 	}
+	c.secret_key = core::secret_box::load_key(env);
 	return c;
 }
 
