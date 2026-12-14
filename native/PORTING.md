@@ -1,6 +1,6 @@
 # Cernere サーバの C++ 移植 — 調査・棚卸しと対応表
 
-`server/` (TypeScript, 343 ファイル・約 33,400 行) を C++20 へ移す作業の正本。
+`server/` (TypeScript, 343 ファイル・約 33,400 行) を C++23 へ移す作業の正本。
 LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Discutere / Manus / Tirocinium) と同じ
 方針・同じ依存で進める。移植の目的は **外から接続を受けるプロセスから npm の依存と Node 同梱部品を外すこと**
 (脆弱性の受け口と常駐の V8 のメモリを減らす)。速度は目的ではない。
@@ -60,7 +60,7 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 
 | 依存 | 版 | 取得 |
 |---|---|---|
-| C++20 標準ライブラリ | GCC 13.3 / MSVC | — |
+| C++23 標準ライブラリ (`LUDIARS_CXX_STANDARD=23`。C++23 の機能は RULE_CODE_CPP §C1.7 の採否表で「採用」になるまで使わない) | GCC 13.3 | — |
 | Boost (Asio / Beast、ヘッダのみ) | 1.87.0 | Lapilli の宣言 (`boost-1.87.0-b2-nodocs.zip` SHA256 `40efbb1f…0d42`) |
 | nlohmann_json | 3.11.3 | Lapilli の宣言 (`json.tar.xz` SHA256 `d6c65aca…757d`) |
 | OpenSSL 3 | システム (Ubuntu 24.04: 3.0.13) | `find_package(OpenSSL 3)` |
@@ -310,14 +310,18 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 1. ~~**規約**~~ → **決定 (2026-12-13)**: 規約そのものを変える。AIFormat の `RULE_TECH_STACK.md` に
    サーバの C++ を足す (LUDIARS/AIFormat#3)。Cernere の C++ 版はその規約に従う。
 2. **ServiceMap**: 役割は変わらないので追記は不要と判断した。技術スタックの欄を足すなら LUDIARS の PR。
-3. **WebAuthn の attestation**: `none` と `packed` (自己署名) だけを受け付けるか、
-   `fido-u2f` / `tpm` / `android-key` / `apple` まで移すか。現状は MDS もルート証明書も設定していないので、
-   後者を移しても信頼の根拠は増えない。前者を推す。
-4. **SES の資格情報**: SDK の既定の連鎖 (env・ECS / IMDS のロール) のどこまでを C++ で持つか。env だけを推す。
+3. ~~**WebAuthn の attestation**~~ → **決定 (2026-12-14)**: `none` と `packed` (自己署名) だけを受け付ける。
+   Node 版も登録は `attestationType: "none"` で、MDS もルート証明書も設定していないので、
+   `fido-u2f` / `tpm` / `android-key` / `apple` を移しても信頼の根拠は増えない。移植するときは、それ以外の形式を登録時に 400 で断る。
+4. ~~**SES の資格情報**~~ → **決定 (2026-12-14)**: Portus の連鎖に揃える。env (`AWS_ACCESS_KEY_ID` ほか) →
+   共有の資格情報ファイル (`AWS_PROFILE`) → EC2 IMDS (v2) の順。ECS のタスクロールなどそれ以外の経路は持たない。
 5. ~~**frontend / packages**~~ → **決定 (2026-12-13)**: UI は移植しない。`frontend/` (React)・`packages/*` (SDK)・`site/` は対象外。
-6. **CLAUDE.md の migration の表**: 表は `42P01` / `42704` をスキップ対象に挙げるが、実装 (`migration-files.ts`) は
-   意図して外している。C++ 版は実装に合わせた。表を直すかどうか。
-7. **Lorica の版**: Lapilli が `cab4f12` に固定したまま、Lorica の main は互換を崩している。Lapilli の追随を待つか。
+6. ~~**CLAUDE.md の migration の表**~~ → **決定 (2026-12-14)**: 規約を実装に合わせる。表は `42P01` / `42704` を
+   スキップ対象に挙げるが、実装 (`migration-files.ts`) は意図して外している (先行ステートメントの失敗を隠すため)。
+   AIFormat の `RULE.md` §2 の表を実装の 7 つ (`42P07` / `42701` / `42710` / `42P06` / `42P04` / `23505` / `42P16`) に直す PR を出す。
+7. ~~**Lorica の版**~~ → **決定 (2026-12-14)**: Lapilli の追随を待つ。それまで Lorica は Lapilli が固定する `cab4f12` のまま。
+   Lorica の main (`input_budget` の代入の削除) で壊れるのは Lapilli `src/core/lines.cpp:34` の 1 か所だけ。
+   Lorica の main は C++23 (`lorica_use_iso_cxx23()`) を前提にするので、Cernere も先に C++23 (`LUDIARS_CXX_STANDARD=23`) にした。
 8. ~~**relay の連携範囲**~~ → **決定 (2026-12-13)**: 元の実装 (Node 版) を踏襲する。連携から外れた founder も、
    自分の id が連携の番号に残っている間は元の連携のメンバーへ relay できる (`relay_group`、`live_ws_tests` で固定)。
 9. ~~**migration 075〜079 は空の DB に通らない**~~ → **決定 (2026-12-13)**: 利用先の migration に依存しないよう、飛ばせるようにする。
@@ -325,14 +329,14 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
    空の DB では Node のランナーでも `GLab consolidation rolled back (SQLSTATE P0001)` で止まる。
    既存の migration は書き換えず、`CERNERE_MIGRATIONS_SKIP=glab` で 075〜079 を飛ばす仕組みを Node 版と C++ 版の両方に足した (§2.4)。
    飛ばさなければ 075 で止まることは `live_pg_tests` で固定している。
-10. **bcrypt の実装元**: 自前の暗号を書かない方針 (Portus と同じ) に合わせ、OS の libxcrypt を使った。Linux では
-    困らないが、Windows (MSVC) には libxcrypt が無いので Windows ではビルドできない。サーバを Windows で動かさないなら
-    このままでよい。動かすなら EksBlowfish を自前で持つ (golden で固定) か、Portus に bcrypt を足す。
+10. ~~**bcrypt の実装元**~~ → **決定 (2026-12-14)**: Cernere の C++ 版は Linux だけを対象にし、OS の libxcrypt を使い続ける。
+    自前の暗号を書かない方針 (Portus と同じ) に合う。Windows (MSVC) には libxcrypt が無いので Windows ではビルドできない
+    (vcpkg の libxcrypt も `linux | osx` だけ)。
 
 ## 8. 本社での手順
 
 ```sh
-# 依存: CMake 3.24+、Ninja、GCC 13 か MSVC 2022 以降、OpenSSL 3・libpq・libxcrypt の開発パッケージ
+# 依存: CMake 3.24+、Ninja、GCC 13 以降 (Linux だけ。§7-10)、OpenSSL 3・libpq・libxcrypt の開発パッケージ
 # (Ubuntu: libssl-dev libpq-dev libcrypt-dev)
 cmake -S native -B native/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   [-DLAPILLI_SOURCE_DIR=<Lapilli>] [-DLORICA_SOURCE_DIR=<Lorica@cab4f12>] \

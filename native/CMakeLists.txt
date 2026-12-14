@@ -1,12 +1,19 @@
 # Cernere の C++ 版 (Node/TypeScript サーバの移植先)。移植の正本の対応表は PORTING.md。
 #
 # 依存は LUDIARS の C++ 移植 (job cpp-node-20261030) と同じ閉じた許可リスト:
-#   C++20 標準ライブラリ / OS API / Boost 1.87.0 のヘッダ (Asio・Beast) / nlohmann_json 3.11.3 /
+#   C++23 標準ライブラリ / OS API / Boost 1.87.0 のヘッダ (Asio・Beast) / nlohmann_json 3.11.3 /
 #   OpenSSL 3 / libpq / Lorica。共通部品は Lapilli native (Lapilli::core / crypto) から取る。
 # これ以外 (hiredis・uWebSockets・ORM 等) は足さない。Redis の RESP は io/redis で自前に持つ。
 cmake_minimum_required(VERSION 3.24)
 project(CernereNative VERSION 0.1.0 LANGUAGES CXX)
-set(CMAKE_CXX_STANDARD 20)
+# 標準は RULE_CODE_CPP §C4.1 に従い最上位の LUDIARS_CXX_STANDARD で決める (許可値 20 / 23)。
+# Cernere は C++23 を選ぶ。C++23 の言語・ライブラリ機能を使うかは §C1.7 の採否表に従う (現状は未確認 = 使わない)。
+set(LUDIARS_CXX_STANDARD 23 CACHE STRING "C++ standard for LUDIARS targets (20 or 23)")
+set_property(CACHE LUDIARS_CXX_STANDARD PROPERTY STRINGS 20 23)
+if(NOT LUDIARS_CXX_STANDARD MATCHES "^(20|23)$")
+  message(FATAL_ERROR "LUDIARS_CXX_STANDARD must be 20 or 23 (got '${LUDIARS_CXX_STANDARD}')")
+endif()
+set(CMAKE_CXX_STANDARD ${LUDIARS_CXX_STANDARD})
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 include(FetchContent)
