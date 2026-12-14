@@ -51,7 +51,7 @@ Config load_config(const core::EnvSource& env) {
 		throw core::ConfigError(err.what());
 	}
 	if (c.is_production && c.listen_hosts.empty()) throw core::ConfigError("LISTEN_HOST must be set in production");
-	// 端末セッション (Device Credential) は段階 2 で移す。それまでは有効化された構成で起動しない
+	// 端末セッション (Device Credential) は段階 3 で移す。それまでは有効化された構成で起動しない
 	// (検証できない端末セッションを黙って通さない・黙って落とさない)。
 	if (c.device_sessions_enabled) {
 		throw core::ConfigError("CERNERE_DEVICE_SESSIONS_ENABLED is not supported by this server build yet (PORTING.md §5)");

@@ -112,7 +112,7 @@ void assert_user_session_current(io::Database& db, const Config& config, const J
 	const auto device = claims.find("deviceId");
 	if (device == claims.end() || device->is_null() || (device->is_string() && device->get_ref<const std::string&>().empty())) return;
 	if (!config.device_sessions_enabled) throw Revoked("Device sessions are not enabled");
-	// 端末セッションの照合 (device_credentials × passkeys) は段階 2。それまでは通さない。
+	// 端末セッションの照合 (device_credentials × passkeys) は段階 3。それまでは通さない。
 	throw Revoked("Device session was revoked");
 }
 
