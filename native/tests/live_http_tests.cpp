@@ -17,6 +17,7 @@
 #include "app/user_session.hpp"
 #include "app/ws_server.hpp"
 #include "core/bcrypt.hpp"
+#include "core/paseto_keys.hpp"
 #include "core/jwt.hpp"
 #include "core/time.hpp"
 #include "io/migrate.hpp"
@@ -38,7 +39,14 @@ namespace {
 
 const std::string user_a = "aaaaaaaa-0000-4000-8000-000000000001";
 const std::string user_b = "bbbbbbbb-0000-4000-8000-000000000002";
+const std::string user_f = "ffffffff-0000-4000-8000-000000000003"; // user_a と連携 (番号 = user_a)
 const std::string tool_id = "70000000-0000-4000-8000-000000000001";
+
+std::string seed_bytes() {
+	std::string s;
+	for (int i = 1; i <= 32; ++i) s.push_back(static_cast<char>(i));
+	return s;
+}
 
 struct World {
 	app::Config config;
@@ -54,14 +62,25 @@ struct World {
 		config.jwt_secret = "live-http-secret";
 		config.frontend_url = "http://localhost:5173";
 		config.is_development = false;
+		config.paseto = core::paseto::Keyset{"v1", seed_bytes(), core::paseto::ed25519_public_from_seed(seed_bytes()), {}};
+		config.paseto->verify_keys.push_back({"v1", config.paseto->public_key, true});
 		redis.command({"FLUSHDB"});
 		db.exec_script("DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;");
 		const std::filesystem::path migrations = test::env_or_empty("CR_MIGRATIONS_DIR");
 		io::run_migrations(db, migrations, [](const std::string&) {}, io::skipped_migrations_from(migrations, test::kFreshDbSkip));
-		for (const auto& [id, login] : {std::pair{user_a, "alice"}, std::pair{user_b, "bob"}}) {
+		for (const auto& [id, login] : {std::pair{user_a, "alice"}, std::pair{user_b, "bob"}, std::pair{user_f, "alice-phone"}}) {
 			db.query("INSERT INTO users (id, login, display_name, role, access_status) VALUES ($1, $2, $2, 'general', 'active')",
 			         {id, std::string(login)});
 		}
+		db.query("UPDATE users SET email = 'alice@example.com', github_id = 42, google_scopes = '[\"openid\"]'::jsonb WHERE id = $1", {user_a});
+		db.query("INSERT INTO account_federations (id, subject_id, primary_user_id) VALUES ('cccccccc-0000-4000-8000-000000000009', $1, $1)", {user_a});
+		for (const auto& [u, via] : {std::pair{user_a, "founder"}, std::pair{user_f, "qr_new_device"}}) {
+			db.query("INSERT INTO account_federation_members (federation_id, user_id, joined_via) VALUES ('cccccccc-0000-4000-8000-000000000009', $1, $2)",
+			         {u, std::string(via)});
+		}
+		db.query("INSERT INTO passkeys (id, user_id, credential_id, public_key) VALUES (gen_random_uuid(), $1, 'cred-a', '\\x00'::bytea)", {user_a});
+		db.query("INSERT INTO passkeys (id, user_id, credential_id, public_key, revoked_at) VALUES (gen_random_uuid(), $1, 'cred-b', '\\x00'::bytea, now())",
+		         {user_b});
 		db.query("INSERT INTO tool_clients (id, name, client_id, client_secret_hash, owner_user_id, scopes) "
 		         "VALUES ($1, 'cli', 'tool-cli', $2, $3, '[\"read\",\"write\"]'::jsonb)",
 		         {tool_id, core::bcrypt::hash("tool-secret", 4), user_a});
@@ -79,6 +98,16 @@ struct World {
 		server = std::make_unique<app::WsServer>(app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry});
 		port = server->listen("127.0.0.1", 0);
 		server->start();
+	}
+
+	std::string token_for(const std::string& user, std::int64_t auth_epoch = 0) const {
+		Json c = Json::object();
+		c["sub"] = user;
+		c["role"] = "general";
+		c["authEpoch"] = auth_epoch;
+		c["mfaRevision"] = 0;
+		c["tokenType"] = "user_access";
+		return core::jwt::sign_hs256(c, config.jwt_secret, core::now_ms() / 1000, 900);
 	}
 
 	/** refresh_sessions に 1 行入れる。 */
@@ -101,11 +130,11 @@ struct Reply {
 	http::response<http::string_body> raw;
 };
 
-Reply post(const std::string& target, const std::string& body, const std::string& authorization = {}) {
+Reply request(http::verb verb, const std::string& target, const std::string& body, const std::string& authorization) {
 	asio::io_context ioc;
 	tcp::socket s(ioc);
 	s.connect(tcp::endpoint(asio::ip::make_address("127.0.0.1"), world().port));
-	http::request<http::string_body> req{http::verb::post, target, 11};
+	http::request<http::string_body> req{verb, target, 11};
 	req.set(http::field::host, "127.0.0.1");
 	req.set(http::field::content_type, "application/json");
 	req.set(http::field::user_agent, "live-http-tests");
@@ -120,6 +149,12 @@ Reply post(const std::string& target, const std::string& body, const std::string
 	r.body = lapilli::json::try_parse(r.raw.body()).value_or(Json());
 	return r;
 }
+
+Reply post(const std::string& target, const std::string& body, const std::string& authorization = {}) {
+	return request(http::verb::post, target, body, authorization);
+}
+
+Reply get(const std::string& target, const std::string& authorization = {}) { return request(http::verb::get, target, "", authorization); }
 
 std::string error_of(const Reply& r) { return r.body.is_object() && r.body.contains("error") ? r.body["error"].get<std::string>() : std::string(); }
 
@@ -138,9 +173,9 @@ LAPILLI_TEST("register and password login are retired (410), unknown and unporte
 	r = post("/api/auth/nope", "{}");
 	LAPILLI_CHECK_EQ(r.status, 404);
 	LAPILLI_CHECK_EQ(error_of(r), std::string("Unknown auth action: nope"));
-	r = post("/api/auth/me", "{}");
+	r = post("/api/auth/service-token", "{}");
 	LAPILLI_CHECK_EQ(r.status, 501);
-	LAPILLI_CHECK_EQ(error_of(r), std::string("auth action 'me' is not available in this server build"));
+	LAPILLI_CHECK_EQ(error_of(r), std::string("auth action 'service-token' is not available in this server build"));
 	LAPILLI_CHECK_EQ(post("/api/auth/exchange/self", "{}").status, 501);
 	// 2 階層以上の未移植の受け口は一般の 404。
 	LAPILLI_CHECK_EQ(post("/api/auth/device/login", "{}").status, 404);
@@ -283,4 +318,72 @@ LAPILLI_TEST("logout deletes the refresh session") {
 	LAPILLI_CHECK_EQ(post("/api/auth/refresh", R"({"refreshToken":"rt-logout"})").status, 401);
 	// token が無くても 200 (Node 版と同じ)。
 	LAPILLI_CHECK_EQ(post("/api/auth/logout", "").status, 200);
+}
+
+LAPILLI_TEST("me (POST and GET): account flags, effective role and passkeys") {
+	for (const bool use_get : {false, true}) {
+		auto r = use_get ? get("/api/auth/me") : post("/api/auth/me", "");
+		LAPILLI_CHECK_EQ(r.status, 401);
+		LAPILLI_CHECK_EQ(error_of(r), std::string("Unauthorized: No token provided"));
+		r = use_get ? get("/api/auth/me", "Bearer " + world().token_for(user_a)) : post("/api/auth/me", "", "Bearer " + world().token_for(user_a));
+		LAPILLI_CHECK_EQ(r.status, 200);
+		LAPILLI_CHECK_EQ(r.body.dump(),
+		                 std::string(R"({"id":")") + user_a +
+		                     R"(","name":"alice","email":"alice@example.com","role":"general","hasGoogleAuth":false,"hasGitHubAuth":true,)"
+		                     R"("hasDiscordAuth":false,"discordUsername":null,"hasPassword":false,"hasPasskey":true,"googleScopes":["openid"]})");
+		// 失効したトークン (auth_epoch が違う)。
+		r = use_get ? get("/api/auth/me", "Bearer " + world().token_for(user_a, 9)) : post("/api/auth/me", "", "Bearer " + world().token_for(user_a, 9));
+		LAPILLI_CHECK_EQ(r.status, 401);
+		LAPILLI_CHECK_EQ(error_of(r), std::string("User session was revoked"));
+		r = use_get ? get("/api/auth/me", "Bearer garbage") : post("/api/auth/me", "", "Bearer garbage");
+		LAPILLI_CHECK_EQ(r.status, 401);
+		LAPILLI_CHECK_EQ(error_of(r), std::string("Invalid or expired token"));
+	}
+	// 失効したパスキーは数えない。
+	const auto r = get("/api/auth/me", "Bearer " + world().token_for(user_b));
+	LAPILLI_CHECK_EQ(r.body["hasPasskey"].get<bool>(), false);
+	LAPILLI_CHECK_EQ(r.body["googleScopes"].dump(), std::string("[]"));
+}
+
+LAPILLI_TEST("verify: project token, user token (federation subject), invalid") {
+	const auto login = post("/api/auth/login", R"({"grant_type":"project_credentials","client_id":"proj-memoria","client_secret":"proj-secret"})");
+	const std::string project_token = login.body["accessToken"].get<std::string>();
+	auto r = post("/api/auth/verify", "{\"token\":\"" + project_token + "\"}");
+	LAPILLI_CHECK_EQ(r.status, 200);
+	LAPILLI_CHECK_EQ(r.body.dump(), std::string(R"({"valid":true,"tokenType":"project","project":{"key":"livetest-memoria","name":"Memoria","clientId":"proj-memoria"}})"));
+	// 連携した端末のトークン → 連携番号 (user_a) と主の名前。
+	r = post("/api/auth/verify", "{\"token\":\"" + world().token_for(user_f) + "\"}");
+	LAPILLI_CHECK_EQ(r.body.dump(),
+	                 std::string(R"({"valid":true,"tokenType":"user","user":{"id":")") + user_a + R"(","name":"alice","email":"alice@example.com","role":"general"}})");
+	r = post("/api/auth/verify", "{\"token\":\"" + world().token_for(user_b) + "\"}");
+	LAPILLI_CHECK_EQ(r.body["user"]["id"].get<std::string>(), user_b);
+	LAPILLI_CHECK(r.body["user"]["email"].is_null());
+	for (const std::string& bad : {std::string(R"({"token":"garbage"})"), std::string("{}"), std::string(R"({"token":42})"),
+	                              "{\"token\":\"" + world().token_for(user_b, 3) + "\"}"}) {
+		r = post("/api/auth/verify", bad);
+		LAPILLI_CHECK_EQ(r.status, 200);
+		LAPILLI_CHECK_EQ(r.body.dump(), std::string(R"({"valid":false})"));
+	}
+	// 止めた project のトークン。
+	world().db.query("UPDATE managed_projects SET is_active = false WHERE key = 'livetest-memoria'");
+	r = post("/api/auth/verify", "{\"token\":\"" + project_token + "\"}");
+	LAPILLI_CHECK_EQ(r.body.dump(), std::string(R"({"valid":false})"));
+	world().db.query("UPDATE managed_projects SET is_active = true WHERE key = 'livetest-memoria'");
+}
+
+LAPILLI_TEST("public key endpoint lists the PASETO keys") {
+	const auto r = get("/.well-known/cernere-public-key");
+	LAPILLI_CHECK_EQ(r.status, 200);
+	LAPILLI_CHECK_EQ(std::string(r.raw[http::field::cache_control]), std::string("public, max-age=600"));
+	LAPILLI_CHECK_EQ(r.body.dump(), std::string(R"({"keys":[{"kid":"v1","alg":"EdDSA","public_key":"ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=","current":true}]})"));
+}
+
+// verify の枠 (60 回 / 60 秒) を使い切るので最後に置く。
+LAPILLI_TEST("verify is rate limited per source") {
+	world().redis.command({"DEL", "ratelimit:verify:127.0.0.1"});
+	int limited = 0;
+	for (int i = 0; i < 61; ++i) {
+		if (post("/api/auth/verify", R"({"token":"garbage"})").status == 429) ++limited;
+	}
+	LAPILLI_CHECK_EQ(limited, 1);
 }

@@ -4,12 +4,14 @@
 #include <map>
 #include <regex>
 
+#include "app/federation.hpp"
 #include "app/user_session.hpp"
 #include "core/bcrypt.hpp"
 #include "core/client_ip.hpp"
 #include "core/jwt.hpp"
 #include "core/time.hpp"
 #include "io/pg.hpp"
+#include "io/redis.hpp"
 #include "lapilli/crypto.hpp"
 
 namespace cr::app {
@@ -269,6 +271,98 @@ HttpReply refresh(AuthDeps& d, const Json& p) {
 	return ok(std::move(body));
 }
 
+HttpReply verify(AuthDeps& d, const Json& p, const AuthRequestCtx& ctx) {
+	// verify はトークンの有効性を問う口になるので、接続元ごとに 60 回 / 60 秒。
+	d.sessions.check_rate_limit("verify:" + core::rate_limit_subject(ctx.ip), 60, 60);
+	const auto token = string_field(p, "token");
+	const auto invalid = [] { return ok(Json{{"valid", false}}); };
+	if (!token || token->size() > core::jwt::max_token_bytes) return invalid();
+	const std::int64_t now = core::now_ms() / 1000;
+	// project トークンとして。署名・形が合わなければ利用者トークンとして試す。
+	std::optional<Json> project_claims;
+	try {
+		Json claims = core::jwt::verify_hs256(*token, d.config.jwt_secret, now);
+		core::jwt::check_project_claims(claims);
+		if (claims.contains("sub") && claims["sub"].is_string()) project_claims = std::move(claims);
+	} catch (const core::jwt::JwtError&) {
+	}
+	if (project_claims) {
+		const auto rows = d.db.query("SELECT key, name, client_id, is_active FROM managed_projects WHERE client_id = $1 LIMIT 1",
+		                             {(*project_claims)["sub"].get<std::string>()});
+		if (rows.empty() || rows.at(0, "is_active") != std::optional<std::string>("t")) return invalid();
+		Json project = Json::object();
+		project["key"] = rows.at(0, "key").value_or("");
+		project["name"] = rows.at(0, "name").value_or("");
+		project["clientId"] = rows.at(0, "client_id").value_or("");
+		Json body = Json::object();
+		body["valid"] = true;
+		body["tokenType"] = "project";
+		body["project"] = std::move(project);
+		return ok(std::move(body));
+	}
+	// 利用者トークンとして。失効・改ざん (AppError) は valid: false。DB / Redis の障害はそのまま投げる
+	// (Node 版はすべて valid: false にしていたので、一過性の障害が「トークン失効」に見えた)。
+	Json claims;
+	try {
+		claims = verify_user_token(d.db, d.config, *token, now);
+	} catch (const AppError&) {
+		return invalid();
+	}
+	// 呼び出し元はサービス (packages/id-cache)。利用者は連携番号と主の名前で返す (account-federation §3)。
+	const auto identity = load_service_identity(d.db, claims["sub"].get<std::string>());
+	if (!identity) return invalid();
+	Json user = Json::object();
+	user["id"] = identity->subject;
+	user["name"] = identity->display_name;
+	user["email"] = identity->email ? Json(*identity->email) : Json(nullptr);
+	user["role"] = identity->role;
+	Json body = Json::object();
+	body["valid"] = true;
+	body["tokenType"] = "user";
+	body["user"] = std::move(user);
+	return ok(std::move(body));
+}
+
+HttpReply me(AuthDeps& d, const std::string& auth_header) {
+	const auto token = core::jwt::extract_bearer(auth_header);
+	if (!token) throw unauthorized("Unauthorized: No token provided");
+	if (token->size() > core::jwt::max_token_bytes) throw unauthorized("Invalid or expired token");
+	const Json claims = verify_user_token(d.db, d.config, *token, core::now_ms() / 1000);
+	const std::string user_id = claims["sub"].get<std::string>();
+	const auto rows = d.db.query(
+	    "SELECT u.id::text AS id, u.display_name, u.email, u.google_id, u.github_id::text AS github_id, u.discord_id, "
+	    "u.discord_username, (u.password_hash IS NOT NULL AND u.password_hash <> '') AS has_password, "
+	    "u.google_scopes::text AS google_scopes, "
+	    "(SELECT count(*) FROM passkeys p WHERE p.user_id = u.id AND p.revoked_at IS NULL)::text AS passkeys "
+	    "FROM users u WHERE u.id = $1 LIMIT 1",
+	    {user_id});
+	if (rows.empty()) throw unauthorized("Unauthorized: User not found");
+	const auto present = [&](const char* column) {
+		const auto v = rows.at(0, column);
+		return v.has_value() && !v->empty();
+	};
+	Json scopes = Json::array();
+	if (const auto raw = rows.at(0, "google_scopes")) {
+		Json parsed = lapilli::json::parse(*raw);
+		if (!parsed.is_null()) scopes = std::move(parsed);
+	}
+	Json body = Json::object();
+	body["id"] = user_id;
+	body["name"] = rows.at(0, "display_name").value_or("");
+	body["email"] = rows.at(0, "email") ? Json(*rows.at(0, "email")) : Json(nullptr);
+	// role は有効な role (連携していれば主の role、account-federation §3.1)。
+	body["role"] = current_user_state(d.db, user_id).role;
+	body["hasGoogleAuth"] = present("google_id");
+	// github_id は bigint。0 は JS では偽 (!!0 === false) なので同じに扱う。
+	body["hasGitHubAuth"] = present("github_id") && *rows.at(0, "github_id") != "0";
+	body["hasDiscordAuth"] = present("discord_id");
+	body["discordUsername"] = rows.at(0, "discord_username") ? Json(*rows.at(0, "discord_username")) : Json(nullptr);
+	body["hasPassword"] = rows.at(0, "has_password") == std::optional<std::string>("t");
+	body["hasPasskey"] = to_int(rows.at(0, "passkeys")) > 0;
+	body["googleScopes"] = std::move(scopes);
+	return ok(std::move(body));
+}
+
 HttpReply logout(AuthDeps& d, const Json& p) {
 	if (const auto rt = string_field(p, "refreshToken"); truthy(rt)) {
 		d.db.query("DELETE FROM refresh_sessions WHERE refresh_token = $1", {hash_refresh_token(*rt)});
@@ -278,7 +372,7 @@ HttpReply logout(AuthDeps& d, const Json& p) {
 
 // Node 版にあって、この版でまだ移していない action。
 const std::vector<std::string> unported_actions = {
-    "verify", "exchange", "exchange/self", "me", "link", "unlink", "composite-session-code",
+    "exchange", "exchange/self", "link", "unlink", "composite-session-code",
     "project-token", "project-launch-credential", "service-token",
 };
 
@@ -336,7 +430,9 @@ ClassifiedError classify_error(const std::exception& err, bool is_development) {
 		return c;
 	}
 	// DB の例外は文言に SQL と params (利用者の入力) を含みうる。文言で分けずに 500 + 固定文言。
-	if (dynamic_cast<const io::DbError*>(&err) != nullptr) return {500, "Internal server error", {}};
+	if (dynamic_cast<const io::DbError*>(&err) != nullptr || dynamic_cast<const io::RedisError*>(&err) != nullptr) {
+		return {500, "Internal server error", {}};
+	}
 	const std::string msg = err.what();
 	const auto has = [&](const char* pattern) { return std::regex_search(msg, std::regex(pattern, std::regex::icase)); };
 	if (has("Unauthorized")) return {401, msg, {}};
@@ -351,11 +447,13 @@ ClassifiedError classify_error(const std::exception& err, bool is_development) {
 }
 
 HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std::string& body,
-                            const std::string& /*auth_header*/, const AuthRequestCtx& ctx) {
+                            const std::string& auth_header, const AuthRequestCtx& ctx) {
 	if (action == "register") return retired_login_result("password");
 	if (action == "login") return client_credential_login(deps, parse_body(body), ctx);
 	if (action == "refresh") return refresh(deps, parse_body(body));
 	if (action == "logout") return logout(deps, parse_body(body));
+	if (action == "verify") return verify(deps, parse_body(body), ctx);
+	if (action == "me") return me(deps, auth_header);
 	for (const auto& a : unported_actions) {
 		if (a == action) return ok(Json{{"error", "auth action '" + action + "' is not available in this server build"}}, 501);
 	}
@@ -374,6 +472,25 @@ HttpReply run_auth_route(AuthDeps& deps, const std::string& action, const std::s
 		if (!c.code.empty()) out["code"] = c.code;
 		return ok(std::move(out), c.status);
 	}
+}
+
+HttpReply run_me_get(AuthDeps& deps, const std::string& auth_header) {
+	try {
+		return me(deps, auth_header);
+	} catch (const std::exception& err) {
+		// GET /api/auth/me は失敗をすべて 401 + 文言で返す (Node 版と同じ)。DB / Redis の障害だけは文言を出さずに 500。
+		if (dynamic_cast<const io::DbError*>(&err) != nullptr || dynamic_cast<const io::RedisError*>(&err) != nullptr) {
+			std::cerr << (std::string("[http] GET auth/me 500: ") + err.what() + "\n") << std::flush;
+			return ok(Json{{"error", "Internal server error"}}, 500);
+		}
+		return ok(Json{{"error", std::string(err.what())}}, 401);
+	}
+}
+
+Json public_keys_body(const Config& config) {
+	Json body = Json::object();
+	body["keys"] = core::paseto::public_keys_json(config.paseto);
+	return body;
 }
 
 } // namespace cr::app

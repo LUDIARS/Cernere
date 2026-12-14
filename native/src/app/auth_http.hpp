@@ -3,7 +3,7 @@
 //
 // POST /api/auth/:action のうち、移したもの:
 //   register (410)・login (tool の client_credentials / project の project_credentials、それ以外は 410)・
-//   refresh・logout。
+//   refresh・logout・verify・me (GET /api/auth/me も)。
 // 未移植の action は 501 (`auth action '<a>' is not available in this server build`)、知らない action は 404
 // (Node 版と同じ文言)。並行稼働の間は、リバースプロキシで action ごとに振り分ける (PORTING.md §6)。
 //
@@ -55,6 +55,12 @@ HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std
 /** app.ts の POST /api/auth/:action: handle_auth_route を呼び、例外を classify_error で {error[, code]} にする。 */
 HttpReply run_auth_route(AuthDeps& deps, const std::string& action, const std::string& body,
                          const std::string& auth_header, const AuthRequestCtx& ctx);
+
+/** GET /api/auth/me: 失敗はすべて 401 + 文言 (Node 版と同じ)。DB / Redis の障害だけは文言を出さずに 500。 */
+HttpReply run_me_get(AuthDeps& deps, const std::string& auth_header);
+
+/** GET /.well-known/cernere-public-key の本文 ({keys: [...]}。PASETO が無効なら [])。 */
+Json public_keys_body(const Config& config);
 
 /** refresh_token の保存用ハッシュ (auth/token-hash.ts: SHA-256 の hex)。 */
 std::string hash_refresh_token(const std::string& token);

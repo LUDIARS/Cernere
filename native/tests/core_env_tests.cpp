@@ -63,3 +63,16 @@ LAPILLI_TEST("config: production requires LISTEN_HOST; device sessions are refus
 	const auto test = app::load_config(env_of({{"JWT_SECRET", "s"}, {"APP_ENV", "test"}}));
 	LAPILLI_CHECK(!test.is_production && !test.is_development);
 }
+
+LAPILLI_TEST("load_config reads PASETO keys and refuses a broken key set") {
+	const auto off = app::load_config(env_of({{"JWT_SECRET", "s"}}));
+	LAPILLI_CHECK(!off.paseto.has_value());
+	// seed = 0x01..0x20、公開鍵は core_paseto_tests の golden。
+	const std::string seed_b64 = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
+	const std::string pub_b64 = "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=";
+	const auto on = app::load_config(env_of({{"JWT_SECRET", "s"}, {"CERNERE_PASETO_SECRET_KEY", seed_b64}, {"CERNERE_PASETO_PUBLIC_KEY", pub_b64}}));
+	LAPILLI_CHECK(on.paseto.has_value());
+	LAPILLI_CHECK_EQ(on.paseto->kid, std::string("v1"));
+	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of({{"JWT_SECRET", "s"}, {"CERNERE_PASETO_SECRET_KEY", "AAAA"}, {"CERNERE_PASETO_PUBLIC_KEY", pub_b64}})),
+	                        core::ConfigError);
+}

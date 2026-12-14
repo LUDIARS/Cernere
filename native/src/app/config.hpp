@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/env.hpp"
+#include "core/paseto_keys.hpp"
 
 namespace cr::app {
 
@@ -26,6 +27,8 @@ struct Config {
 	bool is_production = false;
 	bool is_development = true;
 	std::string version = "0.2.0";
+	/** PASETO の鍵 (CERNERE_PASETO_*)。無ければ PASETO は無効 (HS256 だけで動く)。 */
+	std::optional<core::paseto::Keyset> paseto;
 };
 
 /** 環境変数から読む。足りない・不正なら core::ConfigError (起動を拒否する)。 */

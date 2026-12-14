@@ -90,6 +90,7 @@ add_library(cr_app STATIC
   src/app/session_registry.cpp
   src/app/dispatch.cpp
   src/app/auth_http.cpp
+  src/app/federation.cpp
   src/app/ws_server.cpp)
 target_link_libraries(cr_app PUBLIC cr_io)
 cr_target(cr_app)

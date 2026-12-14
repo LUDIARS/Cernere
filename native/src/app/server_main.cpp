@@ -16,6 +16,16 @@ int main() {
 	using namespace cr;
 	try {
 		const app::Config config = app::load_config(core::process_env());
+		if (!config.paseto) {
+			std::cerr << "[paseto] CERNERE_PASETO_SECRET_KEY/_PUBLIC_KEY not set — falling back to HS256 only\n";
+		} else {
+			std::string previous;
+			for (const auto& k : config.paseto->verify_keys) {
+				if (!k.current) previous += (previous.empty() ? "" : ",") + k.kid;
+			}
+			std::cout << "[paseto] enabled (signing kid=" << config.paseto->kid << (previous.empty() ? "" : ", previous=" + previous)
+			          << ")" << std::endl;
+		}
 		io::PgPool db(config.database_url);
 		if (!db.ping()) {
 			std::cerr << "[cernere] database is not reachable\n";

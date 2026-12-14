@@ -57,6 +57,11 @@ Config load_config(const core::EnvSource& env) {
 		throw core::ConfigError("CERNERE_DEVICE_SESSIONS_ENABLED is not supported by this server build yet (PORTING.md §5)");
 	}
 	if (auto v = env("CERNERE_VERSION")) c.version = *v;
+	try {
+		c.paseto = core::paseto::load_keys(env);
+	} catch (const std::runtime_error& err) {
+		throw core::ConfigError(err.what());
+	}
 	return c;
 }
 

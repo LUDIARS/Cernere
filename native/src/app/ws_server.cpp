@@ -601,6 +601,9 @@ private:
 		Request req = parser_->release();
 		if (websocket::is_upgrade(req)) return handle_upgrade(std::move(req));
 		if (auto action = auth_action(req)) return handle_auth(std::move(req), std::move(*action));
+		if (req.method() == http::verb::get && std::string(req.target()).substr(0, std::string(req.target()).find('?')) == "/api/auth/me") {
+			return handle_auth(std::move(req), std::string());
+		}
 		return write(handle_http(req));
 	}
 
@@ -617,6 +620,11 @@ private:
 			res.set(http::field::access_control_allow_credentials, "true");
 			res.keep_alive(req.keep_alive());
 			res.prepare_payload();
+			return res;
+		}
+		if (req.method() == http::verb::get && path == "/.well-known/cernere-public-key") {
+			Response res = json_response(config, http::status::ok, public_keys_body(config), req.version(), req.keep_alive());
+			res.set(http::field::cache_control, "public, max-age=600");
 			return res;
 		}
 		if (req.method() == http::verb::get && path == "/health") {
@@ -643,6 +651,7 @@ private:
 		return action;
 	}
 
+	// action が空なら GET /api/auth/me。
 	void handle_auth(Request req, std::string action) {
 		const Config& config = server_->deps.config;
 		AuthRequestCtx ctx;
@@ -657,7 +666,8 @@ private:
 		asio::post(server_->pool(), [self, request, action = std::move(action), ctx = std::move(ctx)] {
 			AuthDeps deps{self->server_->deps.db, self->server_->deps.sessions, self->server_->deps.config};
 			const std::string auth_header(request->base()[http::field::authorization]);
-			auto reply = std::make_shared<HttpReply>(run_auth_route(deps, action, request->body(), auth_header, ctx));
+			auto reply = std::make_shared<HttpReply>(action.empty() ? run_me_get(deps, auth_header)
+			                                                        : run_auth_route(deps, action, request->body(), auth_header, ctx));
 			asio::post(self->stream_.get_executor(), [self, request, reply] {
 				Response res = json_response(self->server_->deps.config, static_cast<http::status>(reply->status), reply->body,
 				                             request->version(), request->keep_alive());
