@@ -318,7 +318,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 5. ~~**frontend / packages**~~ → **決定 (2026-12-13)**: UI は移植しない。`frontend/` (React)・`packages/*` (SDK)・`site/` は対象外。
 6. ~~**CLAUDE.md の migration の表**~~ → **決定 (2026-12-14)**: 規約を実装に合わせる。表は `42P01` / `42704` を
    スキップ対象に挙げるが、実装 (`migration-files.ts`) は意図して外している (先行ステートメントの失敗を隠すため)。
-   AIFormat の `RULE.md` §2 の表を実装の 7 つ (`42P07` / `42701` / `42710` / `42P06` / `42P04` / `23505` / `42P16`) に直す PR を出す。
+   AIFormat の `RULE.md` §2 の表を実装の 7 つ (`42P07` / `42701` / `42710` / `42P06` / `42P04` / `23505` / `42P16`) に直す PR を出した (LUDIARS/AIFormat#4)。
 7. ~~**Lorica の版**~~ → **決定 (2026-12-14)**: Lapilli の追随を待つ。それまで Lorica は Lapilli が固定する `cab4f12` のまま。
    Lorica の main (`input_budget` の代入の削除) で壊れるのは Lapilli `src/core/lines.cpp:34` の 1 か所だけ。
    Lorica の main は C++23 (`lorica_use_iso_cxx23()`) を前提にするので、Cernere も先に C++23 (`LUDIARS_CXX_STANDARD=23`) にした。
