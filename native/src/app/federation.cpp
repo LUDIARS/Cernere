@@ -1,5 +1,7 @@
 #include "app/federation.hpp"
 
+#include "app/user_session.hpp"
+
 namespace cr::app {
 
 ServiceSubject resolve_service_subject(io::Database& db, const std::string& user_id) {
@@ -23,6 +25,30 @@ ServiceSubject resolve_service_subject(io::Database& db, const std::string& user
 	s.primary_user_id = user_id;
 	s.detached_founder = !rows.empty() && rows.at(0, "owns_subject") == std::optional<std::string>("t");
 	return s;
+}
+
+std::string get_access_status(io::Database& db, const std::string& user_id) {
+	const auto rows = db.query("SELECT access_status FROM users WHERE id = $1 LIMIT 1", {user_id});
+	if (rows.empty()) throw AppError(401, "User not found");
+	const auto v = rows.at(0, "access_status");
+	return v && (*v == "pending" || *v == "active") ? *v : std::string("locked");
+}
+
+ServiceSubject require_service_access(io::Database& db, const std::string& user_id) {
+	if (get_access_status(db, user_id) == "locked") throw AppError(403, "This account is locked.", "account_locked");
+	ServiceSubject resolved = resolve_service_subject(db, user_id);
+	if (resolved.detached_founder) {
+		throw AppError(403,
+		               "This account left its federation while the federation still uses its number. Rejoin or close the federation.",
+		               "federation_founder_detached");
+	}
+	// requireActiveUser (主のアカウント)。
+	const std::string primary = get_access_status(db, resolved.primary_user_id);
+	if (primary == "pending") {
+		throw AppError(403, "This account is waiting for approval. Request access from Cernere.", "approval_required");
+	}
+	if (primary != "active") throw AppError(403, "This account is locked.", "account_locked");
+	return resolved;
 }
 
 std::optional<ServiceIdentity> load_service_identity(io::Database& db, const std::string& user_id) {

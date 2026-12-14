@@ -3,6 +3,7 @@
 #include <iostream>
 #include <map>
 #include <regex>
+#include <set>
 
 #include "app/federation.hpp"
 #include "app/user_session.hpp"
@@ -13,6 +14,8 @@
 #include "io/pg.hpp"
 #include "io/redis.hpp"
 #include "lapilli/crypto.hpp"
+#include "lapilli/text.hpp"
+#include "core/paseto_keys.hpp"
 
 namespace cr::app {
 
@@ -21,6 +24,7 @@ namespace {
 constexpr std::int64_t access_token_seconds = 15 * 60;
 constexpr std::int64_t service_token_seconds = 60 * 60;
 constexpr std::int64_t refresh_token_days = 30;
+constexpr std::int64_t service_paseto_ttl_sec = 15 * 60;
 
 const char* const retired_message = "This sign-in method has been retired. Sign in with a passkey.";
 
@@ -363,6 +367,154 @@ HttpReply me(AuthDeps& d, const std::string& auth_header) {
 	return ok(std::move(body));
 }
 
+// project の schema_definition から宣言済みの service_scopes (declaredServiceScopes: 形の合うものだけ、重複なし・昇順)。
+Json declared_service_scopes(const io::PgValue& raw_definition) {
+	static const std::regex scope_re("^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$");
+	std::set<std::string> scopes;
+	if (raw_definition) {
+		const Json def = lapilli::json::parse(*raw_definition);
+		if (def.is_object()) {
+			const auto it = def.find("service_scopes");
+			if (it != def.end() && it->is_array()) {
+				for (const auto& v : *it) {
+					if (!v.is_string()) continue;
+					const auto& s = v.get_ref<const std::string&>();
+					if (s.size() <= 64 && std::regex_match(s, scope_re)) scopes.insert(s);
+				}
+			}
+		}
+	}
+	Json out = Json::array();
+	for (const auto& s : scopes) out.push_back(s);
+	return out;
+}
+
+// onsite_mfa の宣言 (onsiteRequirementOf の「要求するか」まで)。required === true なら要求あり。
+bool declares_onsite_mfa(const io::PgValue& raw_definition) {
+	if (!raw_definition) return false;
+	const Json def = lapilli::json::parse(*raw_definition);
+	if (!def.is_object()) return false;
+	const auto it = def.find("onsite_mfa");
+	if (it == def.end() || !it->is_object()) return false;
+	const auto req = it->find("required");
+	return req != it->end() && req->is_boolean() && req->get<bool>();
+}
+
+HttpReply service_token(AuthDeps& d, const Json& p, const AuthRequestCtx& ctx) {
+	const std::string client_id = string_field(p, "client_id").value_or("");
+	const std::string client_secret = string_field(p, "client_secret").value_or("");
+	const std::string target_key = lapilli::text::js_trim(string_field(p, "target_project_key").value_or(""));
+	if (client_id.empty() || client_secret.empty() || target_key.empty()) {
+		throw AppError(400, "client_id, client_secret, and target_project_key are required");
+	}
+	before_credential_check(d.sessions, "service_token", client_id, ctx.ip);
+	const auto caller = d.db.query(
+	    "SELECT key, storage_slug, client_secret_hash, is_active, schema_definition::text AS schema_definition "
+	    "FROM managed_projects WHERE client_id = $1 LIMIT 1",
+	    {client_id});
+	if (caller.empty() || caller.at(0, "is_active") != std::optional<std::string>("t") ||
+	    !core::bcrypt::compare(client_secret, caller.at(0, "client_secret_hash").value_or(""))) {
+		record_credential_failure(d.sessions, "service_token", client_id, ctx.ip);
+		log_project_login_failed(client_id, "invalid service-token credentials", ctx);
+		throw unauthorized("Invalid project credentials");
+	}
+	const auto target = d.db.query("SELECT storage_slug, is_active FROM managed_projects WHERE key = $1 LIMIT 1", {target_key});
+	if (target.empty() || target.at(0, "is_active") != std::optional<std::string>("t")) {
+		throw AppError(404, "Target project '" + target_key + "' not found or inactive");
+	}
+	const Json scopes = declared_service_scopes(caller.at(0, "schema_definition"));
+	if (scopes.empty()) throw AppError(403, "Project '" + *caller.at(0, "key") + "' declares no service_scopes");
+	if (!d.config.paseto) throw AppError(503, "service-token signing unavailable: PASETO keys not configured");
+	const std::string subject = *caller.at(0, "storage_slug");
+	const std::string audience = *target.at(0, "storage_slug");
+	const std::int64_t now = core::now_ms();
+	Json claims = Json::object();
+	claims["kind"] = "service";
+	claims["sub"] = subject;
+	claims["aud"] = audience;
+	claims["scope"] = scopes;
+	claims["iat"] = core::to_iso8601(now);
+	claims["exp"] = core::to_iso8601(now + service_paseto_ttl_sec * 1000);
+	claims["jti"] = random_uuid();
+	Json body = Json::object();
+	body["tokenType"] = "service";
+	body["accessToken"] = core::paseto::sign(*d.config.paseto, claims);
+	body["expiresIn"] = service_paseto_ttl_sec;
+	body["subject"] = subject;
+	body["audience"] = audience;
+	body["scope"] = scopes;
+	body["alg"] = "EdDSA";
+	return ok(std::move(body));
+}
+
+HttpReply project_user_token(AuthDeps& d, const Json& p, const std::string& auth_header) {
+	const auto token = core::jwt::extract_bearer(auth_header);
+	if (!token) throw unauthorized("Unauthorized: No token provided");
+	if (token->size() > core::jwt::max_token_bytes) throw unauthorized("Invalid or expired token");
+	const Json claims = verify_user_token(d.db, d.config, *token, core::now_ms() / 1000);
+	const std::string user_id = claims["sub"].get<std::string>();
+	// サービスへの user×project token は許可済みのユーザーにだけ出す (連携していれば主の許可状態)。
+	require_service_access(d.db, user_id);
+	// project_key ?? project_id (?? は undefined / null だけを飛ばす)。
+	std::optional<std::string> project_key;
+	const auto key_it = p.find("project_key");
+	const Json* key_value = key_it != p.end() && !key_it->is_null() ? &*key_it : nullptr;
+	if (key_value == nullptr) {
+		const auto id_it = p.find("project_id");
+		if (id_it != p.end() && !id_it->is_null()) key_value = &*id_it;
+	}
+	if (key_value && key_value->is_string() && !key_value->get_ref<const std::string&>().empty()) {
+		project_key = key_value->get<std::string>();
+	}
+	if (!project_key) throw AppError(400, "project_key is required");
+	d.sessions.check_rate_limit("project_user_token:" + user_id + ":" + *project_key, 60, 60);
+	const auto project = d.db.query("SELECT key, is_active, schema_definition::text AS schema_definition FROM managed_projects WHERE key = $1 LIMIT 1",
+	                                {*project_key});
+	if (project.empty() || project.at(0, "is_active") != std::optional<std::string>("t")) {
+		throw AppError(404, "project '" + *project_key + "' not found or inactive");
+	}
+	// sub は連携番号、role・表示名は主のもの (account-federation §3)。
+	const auto identity = load_service_identity(d.db, user_id);
+	if (!identity) throw unauthorized("Unauthorized: User not found");
+	const auto user = d.db.query("SELECT login, display_name, role FROM users WHERE id = $1 LIMIT 1", {identity->primary_user_id});
+	if (user.empty()) throw unauthorized("Unauthorized: User not found");
+	const std::string hub_url = lapilli::text::js_trim(string_field(p, "hub_url").value_or(""));
+	std::string display_name = lapilli::text::js_trim(user.at(0, "display_name").value_or(user.at(0, "login").value_or("")));
+	if (display_name.empty()) display_name = "user-" + identity->subject.substr(0, 8);
+	if (hub_url.empty()) throw AppError(400, "hub_url is required for project-token (HS256 fallback removed; aud is mandatory)");
+	if (!d.config.paseto) {
+		throw std::runtime_error(
+		    "project-token signing unavailable: PASETO keys not configured (set CERNERE_PASETO_SECRET_KEY / _PUBLIC_KEY)");
+	}
+	// 現地確認 MFA を宣言した project は、onsite MFA を移すまでこの版では扱わない (確認を飛ばして発行しない)。
+	if (declares_onsite_mfa(project.at(0, "schema_definition"))) {
+		Json refused = Json::object();
+		refused["error"] = "onsite MFA is not available in this server build";
+		refused["code"] = "onsite_not_supported";
+		return ok(std::move(refused), 501);
+	}
+	constexpr std::int64_t token_ttl = 15 * 60;
+	core::paseto::ProjectTokenParams params;
+	params.user_id = identity->subject;
+	params.project_key = *project.at(0, "key");
+	params.role = user.at(0, "role").value_or("general");
+	params.display_name = display_name;
+	params.audience = hub_url;
+	params.ttl_sec = token_ttl;
+	const std::string access_token =
+	    core::paseto::sign(*d.config.paseto, core::paseto::project_claims(params, core::now_ms(), random_uuid()));
+	Json body = Json::object();
+	body["tokenType"] = "user_for_project";
+	body["accessToken"] = access_token;
+	body["expiresIn"] = token_ttl;
+	body["projectKey"] = params.project_key;
+	body["userId"] = identity->subject;
+	body["displayName"] = display_name;
+	body["audience"] = hub_url;
+	body["alg"] = "EdDSA";
+	return ok(std::move(body));
+}
+
 HttpReply logout(AuthDeps& d, const Json& p) {
 	if (const auto rt = string_field(p, "refreshToken"); truthy(rt)) {
 		d.db.query("DELETE FROM refresh_sessions WHERE refresh_token = $1", {hash_refresh_token(*rt)});
@@ -373,7 +525,7 @@ HttpReply logout(AuthDeps& d, const Json& p) {
 // Node 版にあって、この版でまだ移していない action。
 const std::vector<std::string> unported_actions = {
     "exchange", "exchange/self", "link", "unlink", "composite-session-code",
-    "project-token", "project-launch-credential", "service-token",
+    "project-launch-credential",
 };
 
 } // namespace
@@ -454,6 +606,8 @@ HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std
 	if (action == "logout") return logout(deps, parse_body(body));
 	if (action == "verify") return verify(deps, parse_body(body), ctx);
 	if (action == "me") return me(deps, auth_header);
+	if (action == "service-token") return service_token(deps, parse_body(body), ctx);
+	if (action == "project-token") return project_user_token(deps, parse_body(body), auth_header);
 	for (const auto& a : unported_actions) {
 		if (a == action) return ok(Json{{"error", "auth action '" + action + "' is not available in this server build"}}, 501);
 	}

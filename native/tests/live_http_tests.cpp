@@ -40,6 +40,7 @@ namespace {
 const std::string user_a = "aaaaaaaa-0000-4000-8000-000000000001";
 const std::string user_b = "bbbbbbbb-0000-4000-8000-000000000002";
 const std::string user_f = "ffffffff-0000-4000-8000-000000000003"; // user_a と連携 (番号 = user_a)
+const std::string user_p = "eeeeeeee-0000-4000-8000-000000000006"; // 許可待ち
 const std::string tool_id = "70000000-0000-4000-8000-000000000001";
 
 std::string seed_bytes() {
@@ -68,6 +69,7 @@ struct World {
 		db.exec_script("DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;");
 		const std::filesystem::path migrations = test::env_or_empty("CR_MIGRATIONS_DIR");
 		io::run_migrations(db, migrations, [](const std::string&) {}, io::skipped_migrations_from(migrations, test::kFreshDbSkip));
+		db.query("INSERT INTO users (id, login, display_name, role, access_status) VALUES ($1, 'pat', 'pat', 'general', 'pending')", {user_p});
 		for (const auto& [id, login] : {std::pair{user_a, "alice"}, std::pair{user_b, "bob"}, std::pair{user_f, "alice-phone"}}) {
 			db.query("INSERT INTO users (id, login, display_name, role, access_status) VALUES ($1, $2, $2, 'general', 'active')",
 			         {id, std::string(login)});
@@ -93,6 +95,12 @@ struct World {
 		db.query("INSERT INTO managed_projects (key, storage_slug, name, client_id, client_secret_hash) "
 		         "VALUES ('livetest-probe', 'livetest_probe', 'Probe', 'proj-probe', $1)",
 		         {core::bcrypt::hash("probe-secret", 4)});
+		db.query("UPDATE managed_projects SET schema_definition = '{\"service_scopes\":[\"notes:write\",\"memo:read\",\"memo:read\",\"Bad\",7]}'::jsonb "
+		         "WHERE key = 'livetest-memoria'");
+		db.query("INSERT INTO managed_projects (key, storage_slug, name, client_id, client_secret_hash, schema_definition) "
+		         "VALUES ('livetest-onsite', 'livetest_onsite', 'Onsite', 'proj-onsite', $1, "
+		         "'{\"onsite_mfa\":{\"required\":true,\"min_assurance\":\"staff\"}}'::jsonb)",
+		         {core::bcrypt::hash("onsite-secret", 4)});
 		sessions = std::make_unique<app::SessionStore>(redis, db, config);
 		dispatcher = std::make_unique<app::Dispatcher>(db, *sessions, config);
 		server = std::make_unique<app::WsServer>(app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry});
@@ -173,9 +181,9 @@ LAPILLI_TEST("register and password login are retired (410), unknown and unporte
 	r = post("/api/auth/nope", "{}");
 	LAPILLI_CHECK_EQ(r.status, 404);
 	LAPILLI_CHECK_EQ(error_of(r), std::string("Unknown auth action: nope"));
-	r = post("/api/auth/service-token", "{}");
+	r = post("/api/auth/project-launch-credential", "{}");
 	LAPILLI_CHECK_EQ(r.status, 501);
-	LAPILLI_CHECK_EQ(error_of(r), std::string("auth action 'service-token' is not available in this server build"));
+	LAPILLI_CHECK_EQ(error_of(r), std::string("auth action 'project-launch-credential' is not available in this server build"));
 	LAPILLI_CHECK_EQ(post("/api/auth/exchange/self", "{}").status, 501);
 	// 2 階層以上の未移植の受け口は一般の 404。
 	LAPILLI_CHECK_EQ(post("/api/auth/device/login", "{}").status, 404);
@@ -376,6 +384,70 @@ LAPILLI_TEST("public key endpoint lists the PASETO keys") {
 	LAPILLI_CHECK_EQ(r.status, 200);
 	LAPILLI_CHECK_EQ(std::string(r.raw[http::field::cache_control]), std::string("public, max-age=600"));
 	LAPILLI_CHECK_EQ(r.body.dump(), std::string(R"({"keys":[{"kid":"v1","alg":"EdDSA","public_key":"ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=","current":true}]})"));
+}
+
+LAPILLI_TEST("service-token: PASETO service token from the declared scopes") {
+	auto r = post("/api/auth/service-token",
+	              R"({"client_id":"proj-memoria","client_secret":"proj-secret","target_project_key":" livetest-probe "})");
+	LAPILLI_CHECK_EQ(r.status, 200);
+	LAPILLI_CHECK_EQ(r.body["tokenType"].get<std::string>(), std::string("service"));
+	LAPILLI_CHECK_EQ(r.body["subject"].get<std::string>(), std::string("livetest_memoria"));
+	LAPILLI_CHECK_EQ(r.body["audience"].get<std::string>(), std::string("livetest_probe"));
+	LAPILLI_CHECK_EQ(r.body["scope"].dump(), std::string(R"(["memo:read","notes:write"])"));
+	LAPILLI_CHECK_EQ(r.body["expiresIn"].get<int>(), 900);
+	LAPILLI_CHECK_EQ(r.body["alg"].get<std::string>(), std::string("EdDSA"));
+	const Json claims = core::paseto::verify(*world().config.paseto, r.body["accessToken"].get<std::string>(), "livetest_probe", core::now_ms());
+	LAPILLI_CHECK_EQ(claims["kind"].get<std::string>(), std::string("service"));
+	LAPILLI_CHECK_EQ(claims["kid"].get<std::string>(), std::string("v1"));
+
+	r = post("/api/auth/service-token", R"({"client_id":"proj-memoria","client_secret":"proj-secret"})");
+	LAPILLI_CHECK_EQ(r.status, 400);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("client_id, client_secret, and target_project_key are required"));
+	r = post("/api/auth/service-token", R"({"client_id":"proj-memoria","client_secret":"nope","target_project_key":"livetest-probe"})");
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Invalid project credentials"));
+	r = post("/api/auth/service-token", R"({"client_id":"proj-memoria","client_secret":"proj-secret","target_project_key":"missing"})");
+	LAPILLI_CHECK_EQ(r.status, 404);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Target project 'missing' not found or inactive"));
+	r = post("/api/auth/service-token", R"({"client_id":"proj-onsite","client_secret":"onsite-secret","target_project_key":"livetest-probe"})");
+	LAPILLI_CHECK_EQ(r.status, 403);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Project 'livetest-onsite' declares no service_scopes"));
+}
+
+LAPILLI_TEST("project-token: PASETO user_for_project token for the federation subject") {
+	const std::string bearer = "Bearer " + world().token_for(user_f);
+	auto r = post("/api/auth/project-token", R"({"project_key":"livetest-memoria","hub_url":" https://hub.example.com "})", bearer);
+	LAPILLI_CHECK_EQ(r.status, 200);
+	LAPILLI_CHECK_EQ(r.body["tokenType"].get<std::string>(), std::string("user_for_project"));
+	LAPILLI_CHECK_EQ(r.body["userId"].get<std::string>(), user_a); // 連携番号
+	LAPILLI_CHECK_EQ(r.body["displayName"].get<std::string>(), std::string("alice")); // 主の名前
+	LAPILLI_CHECK_EQ(r.body["audience"].get<std::string>(), std::string("https://hub.example.com"));
+	LAPILLI_CHECK_EQ(r.body["expiresIn"].get<int>(), 900);
+	const Json claims = core::paseto::verify_project_token(*world().config.paseto, r.body["accessToken"].get<std::string>(),
+	                                                       "https://hub.example.com", core::now_ms());
+	LAPILLI_CHECK_EQ(claims["sub"].get<std::string>(), user_a);
+	LAPILLI_CHECK_EQ(claims["projectKey"].get<std::string>(), std::string("livetest-memoria"));
+	// project_id でも受ける (後方互換)。
+	LAPILLI_CHECK_EQ(post("/api/auth/project-token", R"({"project_id":"livetest-memoria","hub_url":"https://hub.example.com"})", bearer).status, 200);
+
+	r = post("/api/auth/project-token", R"({"project_key":"livetest-memoria"})", bearer);
+	LAPILLI_CHECK_EQ(r.status, 400);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("hub_url is required for project-token (HS256 fallback removed; aud is mandatory)"));
+	r = post("/api/auth/project-token", R"({"hub_url":"https://hub.example.com"})", bearer);
+	LAPILLI_CHECK_EQ(r.status, 400);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("project_key is required"));
+	r = post("/api/auth/project-token", R"({"project_key":"nope","hub_url":"https://hub.example.com"})", bearer);
+	LAPILLI_CHECK_EQ(r.status, 404);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("project 'nope' not found or inactive"));
+	LAPILLI_CHECK_EQ(post("/api/auth/project-token", R"({"project_key":"livetest-memoria","hub_url":"https://h"})").status, 401);
+	// 許可待ちの利用者には出さない。
+	r = post("/api/auth/project-token", R"({"project_key":"livetest-memoria","hub_url":"https://h"})", "Bearer " + world().token_for(user_p));
+	LAPILLI_CHECK_EQ(r.status, 403);
+	LAPILLI_CHECK_EQ(r.body["code"].get<std::string>(), std::string("approval_required"));
+	// 現地確認 MFA を宣言した project は、この版では確認を飛ばさずに断る。
+	r = post("/api/auth/project-token", R"({"project_key":"livetest-onsite","hub_url":"https://h"})", bearer);
+	LAPILLI_CHECK_EQ(r.status, 501);
+	LAPILLI_CHECK_EQ(r.body["code"].get<std::string>(), std::string("onsite_not_supported"));
 }
 
 // verify の枠 (60 回 / 60 秒) を使い切るので最後に置く。

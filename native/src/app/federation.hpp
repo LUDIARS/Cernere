@@ -26,6 +26,15 @@ struct ServiceIdentity {
 	std::string role;
 };
 
+/** getAccessStatus: pending | active | locked (読めない値は locked)。利用者が居なければ AppError(401, "User not found")。 */
+std::string get_access_status(io::Database& db, const std::string& user_id);
+
+/**
+ * requireServiceAccess: サービスへ入れるか (許可制 案 A)。locked は 403 account_locked、外れた founder は
+ * 403 federation_founder_detached、主が pending なら 403 approval_required。
+ */
+ServiceSubject require_service_access(io::Database& db, const std::string& user_id);
+
 /** loadServiceIdentity: 主のアカウントが無ければ nullopt。 */
 std::optional<ServiceIdentity> load_service_identity(io::Database& db, const std::string& user_id);
 
