@@ -1,0 +1,526 @@
+#include "app/commands_self.hpp"
+
+#include "app/user_session.hpp"
+#include "lapilli/text.hpp"
+
+namespace cr::app {
+
+namespace {
+
+std::string iso(const std::string& column) {
+	return "to_char(" + column + " AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')";
+}
+
+Json parse_jsonb(const io::PgValue& v) {
+	if (!v) return nullptr;
+	return lapilli::json::parse(*v);
+}
+
+Json nullable(const io::PgValue& v) { return v ? Json(*v) : Json(nullptr); }
+
+/** JS の真偽 (if (value))。 */
+bool js_truthy(const Json& v) {
+	if (v.is_null()) return false;
+	if (v.is_boolean()) return v.get<bool>();
+	if (v.is_number_integer()) return v.get<long long>() != 0;
+	if (v.is_number()) {
+		const double d = v.get<double>();
+		return d != 0 && d == d;
+	}
+	if (v.is_string()) return !v.get_ref<const std::string&>().empty();
+	return true; // object / array
+}
+
+/** requireStr (commands.ts): 空でない文字列でなければ 400 "<key> is required"。 */
+std::string require_str(const Json& p, const char* key) {
+	if (p.is_object()) {
+		const auto it = p.find(key);
+		if (it != p.end() && it->is_string() && !it->get_ref<const std::string&>().empty()) return it->get<std::string>();
+	}
+	throw AppError(400, std::string(key) + " is required");
+}
+
+const Json* field(const Json& p, const char* key) {
+	if (!p.is_object()) return nullptr;
+	const auto it = p.find(key);
+	return it == p.end() ? nullptr : &*it;
+}
+
+// ── profile ──────────────────────────────────────────────────
+
+const std::string profile_columns = "user_id::text AS user_id, role_title, bio, expertise::text AS expertise, "
+                                    "hobbies::text AS hobbies, privacy::text AS privacy, " +
+                                    iso("created_at") + " AS created_at, " + iso("updated_at") + " AS updated_at";
+
+/** drizzle の select() と同じキー (schema の宣言順・camelCase)。行が無ければ null。 */
+Json read_profile(io::Database& db, const std::string& user_id) {
+	const auto rows = db.query("SELECT " + profile_columns + " FROM user_profiles WHERE user_id = $1 LIMIT 1", {user_id});
+	if (rows.empty()) return nullptr;
+	Json out = Json::object();
+	out["userId"] = rows.at(0, "user_id").value_or("");
+	out["roleTitle"] = rows.at(0, "role_title").value_or("");
+	out["bio"] = rows.at(0, "bio").value_or("");
+	out["expertise"] = parse_jsonb(rows.at(0, "expertise"));
+	out["hobbies"] = parse_jsonb(rows.at(0, "hobbies"));
+	out["privacy"] = parse_jsonb(rows.at(0, "privacy"));
+	out["createdAt"] = rows.at(0, "created_at").value_or("");
+	out["updatedAt"] = rows.at(0, "updated_at").value_or("");
+	return out;
+}
+
+Json default_privacy() { return Json{{"bio", true}, {"roleTitle", true}, {"expertise", true}, {"hobbies", true}}; }
+
+bool profile_exists(io::Database& db, const std::string& user_id) {
+	return !db.query("SELECT 1 FROM user_profiles WHERE user_id = $1 LIMIT 1", {user_id}).empty();
+}
+
+Json profile_get(CommandContext& ctx, const Json&) {
+	Json row = read_profile(ctx.db, ctx.user_id);
+	if (!row.is_null()) return row;
+	Json out = Json::object();
+	out["userId"] = ctx.user_id;
+	out["roleTitle"] = "";
+	out["bio"] = "";
+	out["expertise"] = Json::array();
+	out["hobbies"] = Json::array();
+	out["privacy"] = default_privacy();
+	return out;
+}
+
+Json profile_set_display_name(CommandContext& ctx, const Json& p) {
+	// z.object({ displayName: z.string().trim().min(1).max(80) }).strict()
+	const auto bad = [] { return AppError(400, "displayName must be 1-80 characters"); };
+	if (!p.is_object() || p.size() != 1 || !p.contains("displayName") || !p["displayName"].is_string()) throw bad();
+	const std::string name = lapilli::text::js_trim(p["displayName"].get<std::string>());
+	const auto len = lapilli::text::js_length(name);
+	if (len < 1 || len > 80) throw bad();
+	ctx.db.query("UPDATE users SET display_name = $1, display_name_source = 'user', updated_at = now() WHERE id = $2",
+	             {name, ctx.user_id});
+	return Json{{"displayName", name}};
+}
+
+bool is_string_array(const Json& v) {
+	if (!v.is_array()) return false;
+	for (const auto& e : v) {
+		if (!e.is_string()) return false;
+	}
+	return true;
+}
+
+Json profile_update(CommandContext& ctx, const Json& p) {
+	// Node 版は型を確かめずに書く (数値やオブジェクトも列へ渡る)。C++ 版は型が違えば 400 (PORTING.md §4)。
+	const Json* role_title = field(p, "roleTitle");
+	const Json* bio = field(p, "bio");
+	const Json* expertise = field(p, "expertise");
+	const Json* hobbies = field(p, "hobbies");
+	if ((role_title && !role_title->is_string()) || (bio && !bio->is_string())) {
+		throw AppError(400, "roleTitle and bio must be strings");
+	}
+	if ((expertise && !is_string_array(*expertise)) || (hobbies && !is_string_array(*hobbies))) {
+		throw AppError(400, "expertise and hobbies must be arrays of strings");
+	}
+	if (!profile_exists(ctx.db, ctx.user_id)) {
+		ctx.db.query("INSERT INTO user_profiles (user_id, role_title, bio, expertise, hobbies, privacy, created_at, updated_at) "
+		             "VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, now(), now())",
+		             {ctx.user_id, role_title ? role_title->get<std::string>() : std::string(),
+		              bio ? bio->get<std::string>() : std::string(),
+		              lapilli::json::stringify(expertise ? *expertise : Json::array()),
+		              lapilli::json::stringify(hobbies ? *hobbies : Json::array()),
+		              lapilli::json::stringify(default_privacy())});
+	} else {
+		std::string sets = "updated_at = now()";
+		io::PgParams params{ctx.user_id};
+		const auto add = [&](const char* column, const std::string& value, const char* cast) {
+			params.emplace_back(value);
+			sets += std::string(", ") + column + " = $" + std::to_string(params.size()) + cast;
+		};
+		if (role_title) add("role_title", role_title->get<std::string>(), "");
+		if (bio) add("bio", bio->get<std::string>(), "");
+		if (expertise) add("expertise", lapilli::json::stringify(*expertise), "::jsonb");
+		if (hobbies) add("hobbies", lapilli::json::stringify(*hobbies), "::jsonb");
+		ctx.db.query("UPDATE user_profiles SET " + sets + " WHERE user_id = $1", params);
+	}
+	return read_profile(ctx.db, ctx.user_id);
+}
+
+Json profile_update_privacy(CommandContext& ctx, const Json& p) {
+	// Node 版は真の値なら何でも保存する。C++ 版は真偽値だけのオブジェクトに限る (PORTING.md §4)。
+	const Json* privacy = field(p, "privacy");
+	bool ok = privacy && privacy->is_object();
+	if (ok) {
+		for (const auto& [k, v] : privacy->items()) {
+			if (!v.is_boolean()) ok = false;
+		}
+	}
+	if (!ok) throw AppError(400, "privacy object is required");
+	const std::string value = lapilli::json::stringify(*privacy);
+	if (!profile_exists(ctx.db, ctx.user_id)) {
+		ctx.db.query("INSERT INTO user_profiles (user_id, privacy, created_at, updated_at) VALUES ($1, $2::jsonb, now(), now())",
+		             {ctx.user_id, value});
+	} else {
+		ctx.db.query("UPDATE user_profiles SET privacy = $2::jsonb, updated_at = now() WHERE user_id = $1", {ctx.user_id, value});
+	}
+	return Json{{"ok", true}};
+}
+
+Json profile_list_optouts(CommandContext& ctx, const Json&) {
+	const auto rows = ctx.db.query("SELECT service_id, category_key, " + iso("opted_out_at") +
+	                                   " AS opted_out_at FROM user_data_optouts WHERE user_id = $1",
+	                               {ctx.user_id});
+	Json out = Json::array();
+	for (std::size_t i = 0; i < rows.size(); ++i) {
+		out.push_back(Json{{"serviceId", rows.at(i, "service_id").value_or("")},
+		                   {"categoryKey", rows.at(i, "category_key").value_or("")},
+		                   {"optedOutAt", rows.at(i, "opted_out_at").value_or("")}});
+	}
+	return out;
+}
+
+Json profile_optout(CommandContext& ctx, const Json& p) {
+	const std::string service_id = require_str(p, "serviceId");
+	const std::string category_key = require_str(p, "categoryKey");
+	ctx.db.query("INSERT INTO user_data_optouts (user_id, service_id, category_key, opted_out_at) VALUES ($1, $2, $3, now()) "
+	             "ON CONFLICT DO NOTHING",
+	             {ctx.user_id, service_id, category_key});
+	// 実データ削除 (core の personality カテゴリ)。
+	if (service_id == "core" && category_key == "personality") {
+		ctx.db.query("UPDATE user_profiles SET role_title = '', bio = '', expertise = '[]'::jsonb, hobbies = '[]'::jsonb, "
+		             "updated_at = now() WHERE user_id = $1",
+		             {ctx.user_id});
+	}
+	return Json{{"ok", true}};
+}
+
+Json profile_remove_optout(CommandContext& ctx, const Json& p) {
+	const std::string service_id = require_str(p, "serviceId");
+	const std::string category_key = require_str(p, "categoryKey");
+	ctx.db.query("DELETE FROM user_data_optouts WHERE user_id = $1 AND service_id = $2 AND category_key = $3",
+	             {ctx.user_id, service_id, category_key});
+	return Json{{"ok", true}};
+}
+
+// ── user ─────────────────────────────────────────────────────
+
+Json user_test_account_deletion(CommandContext&, const Json&) {
+	return Json{{"enabled", hq_test_account_deletion_enabled(core::process_env())}};
+}
+
+Json user_get(CommandContext& ctx, const Json& p) {
+	const std::string target = require_str(p, "userId");
+	// users.id は UUID。形が違えば Node 版は Postgres の 22P02 をそのまま返す。C++ 版は見つからない扱い (PORTING.md §4)。
+	if (!is_uuid(target)) throw AppError(404, "User not found");
+	const auto rows = ctx.db.query("SELECT id::text AS id, login, display_name, avatar_url, email, role FROM users WHERE id = $1 LIMIT 1",
+	                               {target});
+	if (rows.empty()) throw AppError(404, "User not found");
+	Json out = Json::object();
+	out["id"] = rows.at(0, "id").value_or("");
+	out["login"] = rows.at(0, "login").value_or("");
+	out["displayName"] = rows.at(0, "display_name").value_or("");
+	out["avatarUrl"] = nullable(rows.at(0, "avatar_url"));
+	// メールと role は本人と system admin にだけ返す (誰でも作れるアカウントから全員の連絡先を集めさせない)。
+	if (target == ctx.user_id || is_effective_admin(ctx.db, ctx.user_id)) {
+		out["email"] = nullable(rows.at(0, "email"));
+		const auto role = load_effective_role(ctx.db, target);
+		out["role"] = role ? role->role : rows.at(0, "role").value_or("general");
+	}
+	return out;
+}
+
+Json user_search(CommandContext& ctx, const Json& p) {
+	const std::string query = require_str(p, "query");
+	if (lapilli::text::js_length(query) < 2) throw AppError(400, "Query must be at least 2 characters");
+	const std::string pattern = ilike_contains_pattern(query);
+	// メールでの検索とメールの表示は system admin だけ (メールは任意の MFA 用で、公開情報ではない)。
+	const bool admin = is_effective_admin(ctx.db, ctx.user_id);
+	const auto rows = ctx.db.query(
+	    std::string("SELECT id::text AS id, login, display_name, avatar_url, email FROM users WHERE ") +
+	        (admin ? "(login ILIKE $1 OR display_name ILIKE $1 OR email ILIKE $1)" : "(login ILIKE $1 OR display_name ILIKE $1)") +
+	        " LIMIT 10",
+	    {pattern});
+	Json out = Json::array();
+	for (std::size_t i = 0; i < rows.size(); ++i) {
+		Json u = Json::object();
+		u["id"] = rows.at(i, "id").value_or("");
+		u["login"] = rows.at(i, "login").value_or("");
+		u["displayName"] = rows.at(i, "display_name").value_or("");
+		u["avatarUrl"] = nullable(rows.at(i, "avatar_url"));
+		if (admin) u["email"] = nullable(rows.at(i, "email"));
+		out.push_back(std::move(u));
+	}
+	return out;
+}
+
+Json user_get_profile(CommandContext& ctx, const Json& p) {
+	// 他ユーザーの公開プロフィール (privacy フィルタ付き)。
+	const std::string target = require_str(p, "userId");
+	if (!is_uuid(target)) throw AppError(404, "User not found");
+	const auto rows = ctx.db.query("SELECT id::text AS id, display_name, avatar_url FROM users WHERE id = $1 LIMIT 1", {target});
+	if (rows.empty()) throw AppError(404, "User not found");
+	const Json profile = read_profile(ctx.db, target);
+	const Json privacy = profile.is_null() ? default_privacy() : profile["privacy"];
+	const auto shown = [&](const char* key) {
+		if (!privacy.is_object()) return false;
+		const auto it = privacy.find(key);
+		return it != privacy.end() && js_truthy(*it);
+	};
+	Json out = Json::object();
+	out["userId"] = rows.at(0, "id").value_or("");
+	out["displayName"] = rows.at(0, "display_name").value_or("");
+	out["avatarUrl"] = nullable(rows.at(0, "avatar_url"));
+	// 隠した項目は Node 版 (undefined → JSON から落ちる) と同じくキーごと出さない。
+	if (shown("roleTitle")) out["roleTitle"] = profile.is_null() ? Json("") : profile["roleTitle"];
+	if (shown("bio")) out["bio"] = profile.is_null() ? Json("") : profile["bio"];
+	if (shown("expertise")) out["expertise"] = profile.is_null() ? Json::array() : profile["expertise"];
+	if (shown("hobbies")) out["hobbies"] = profile.is_null() ? Json::array() : profile["hobbies"];
+	return out;
+}
+
+// ── security_event ───────────────────────────────────────────
+
+Json security_event_list(CommandContext& ctx, const Json&) {
+	const auto rows = ctx.db.query("SELECT id::text AS id, kind, severity, detail::text AS detail, " + iso("created_at") +
+	                                   " AS created_at FROM security_events WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50",
+	                               {ctx.user_id});
+	Json events = Json::array();
+	for (std::size_t i = 0; i < rows.size(); ++i) {
+		events.push_back(Json{{"id", rows.at(i, "id").value_or("")},
+		                      {"kind", rows.at(i, "kind").value_or("")},
+		                      {"severity", rows.at(i, "severity").value_or("")},
+		                      {"detail", parse_jsonb(rows.at(i, "detail"))},
+		                      {"createdAt", rows.at(i, "created_at").value_or("")}});
+	}
+	return Json{{"events", std::move(events)}};
+}
+
+// ── user_access ──────────────────────────────────────────────
+
+std::string parse_access_status(const io::PgValue& v) {
+	return v == std::optional<std::string>("pending") || v == std::optional<std::string>("active") ? *v : "locked";
+}
+
+Json user_access_status(CommandContext& ctx, const Json&) {
+	// getMyAccess + 連携しているアカウントは主の許可状態で表示する (account-federation §3)。
+	const auto state = current_user_state(ctx.db, ctx.user_id);
+	const auto rows = ctx.db.query("SELECT id::text AS id, state, purpose, " + iso("created_at") +
+	                                   " AS created_at FROM registration_requests WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1",
+	                               {ctx.user_id});
+	Json out = Json::object();
+	out["status"] = state.effective_access_status;
+	if (rows.empty()) {
+		out["request"] = nullptr;
+	} else {
+		out["request"] = Json{{"id", rows.at(0, "id").value_or("")},
+		                      {"state", rows.at(0, "state").value_or("")},
+		                      {"purpose", rows.at(0, "purpose").value_or("")},
+		                      {"createdAt", rows.at(0, "created_at").value_or("")}};
+	}
+	return out;
+}
+
+Json user_access_apply(CommandContext& ctx, const Json& p) {
+	// z.object({ purpose: z.string() }).strict() → z.string().trim().min(1).max(500)
+	if (!p.is_object() || p.size() != 1 || !p.contains("purpose") || !p["purpose"].is_string()) {
+		throw AppError(400, "purpose is required");
+	}
+	const std::string purpose = lapilli::text::js_trim(p["purpose"].get<std::string>());
+	const auto len = lapilli::text::js_length(purpose);
+	if (len < 1 || len > 500) throw AppError(400, "Describe how you will use Cernere (1-500 characters)");
+	std::string request_id;
+	ctx.db.transaction([&](io::Database& tx) {
+		const auto user = tx.query("SELECT access_status FROM users WHERE id = $1 FOR UPDATE", {ctx.user_id});
+		if (user.empty() || parse_access_status(user.at(0, "access_status")) != "pending") {
+			throw AppError(409, "Only accounts waiting for approval can apply");
+		}
+		if (!tx.query("SELECT 1 FROM registration_requests WHERE user_id = $1 AND state = 'open' LIMIT 1", {ctx.user_id}).empty()) {
+			throw AppError(409, "A request is already waiting for review");
+		}
+		request_id = random_uuid();
+		tx.query("INSERT INTO registration_requests (id, user_id, state, purpose) VALUES ($1, $2, 'open', $3)",
+		         {request_id, ctx.user_id, purpose});
+	});
+	return Json{{"requestId", request_id}};
+}
+
+Json user_access_withdraw(CommandContext& ctx, const Json&) {
+	const auto rows = ctx.db.query("UPDATE registration_requests SET state = 'withdrawn', decided_at = now() "
+	                               "WHERE user_id = $1 AND state = 'open' RETURNING id",
+	                               {ctx.user_id});
+	return Json{{"withdrawn", !rows.empty()}};
+}
+
+void put_review_origin(Json& out, const io::PgValue& origin) {
+	const Json fields = access_review_origin(origin); // 一時オブジェクトの items() を回すと寿命が切れる
+	for (const auto& [k, v] : fields.items()) out[k] = v;
+}
+
+Json user_access_list(CommandContext& ctx, const Json& p) {
+	// z.object({ status: z.enum([...]) }).strict()、payload が無ければ { status: "requests" }。
+	std::string status = "requests";
+	if (!p.is_null()) {
+		const bool ok = p.is_object() && p.size() == 1 && p.contains("status") && p["status"].is_string();
+		status = ok ? p["status"].get<std::string>() : "";
+		if (status != "requests" && status != "pending" && status != "active" && status != "locked") {
+			throw AppError(400, "status must be requests, pending, active or locked");
+		}
+	}
+	// requireActiveAdmin: 有効な role が admin で、自分の許可状態が active。
+	const auto actor = load_effective_role(ctx.db, ctx.user_id);
+	if (!actor || actor->role != "admin" || actor->own_access_status != "active") {
+		throw AppError(403, "An active administrator is required");
+	}
+	io::PgParams params;
+	std::string where = "r.id IS NOT NULL";
+	if (status != "requests") {
+		params.emplace_back(status);
+		where = "u.access_status = $1";
+	}
+	const auto rows = ctx.db.query(
+	    "SELECT u.id::text AS user_id, u.display_name, u.access_status, u.access_revision::text AS revision, " +
+	        iso("u.created_at") + " AS created_at, u.registration_origin, u.registration_place_id, r.id::text AS request_id, "
+	        "r.purpose, " + iso("r.created_at") + " AS requested_at, v.discord_user_id, " + iso("v.guild_joined_at") +
+	        " AS guild_joined_at, v.requires_approval "
+	        "FROM users u "
+	        "LEFT JOIN vob_registration_tokens v ON v.consumed_by_user_id = u.id "
+	        "LEFT JOIN registration_requests r ON r.user_id = u.id AND r.state = 'open' "
+	        "WHERE " + where + " ORDER BY u.created_at ASC LIMIT 200",
+	    params);
+	bool any_requires_approval = false;
+	for (std::size_t i = 0; i < rows.size(); ++i) {
+		if (rows.at(i, "requires_approval") == std::optional<std::string>("t")) any_requires_approval = true;
+	}
+	long long approval_window_days = 0;
+	if (any_requires_approval) {
+		const auto s = ctx.db.query("SELECT approval_window_days::text AS days FROM discord_bot_settings WHERE id = 1 LIMIT 1");
+		approval_window_days = s.empty() ? 7 : std::stoll(s.at(0, "days").value_or("7"));
+	}
+	Json items = Json::array();
+	for (std::size_t i = 0; i < rows.size(); ++i) {
+		Json item = Json::object();
+		item["userId"] = rows.at(i, "user_id").value_or("");
+		item["displayName"] = rows.at(i, "display_name").value_or("");
+		item["status"] = parse_access_status(rows.at(i, "access_status"));
+		item["revision"] = std::stoll(rows.at(i, "revision").value_or("0"));
+		item["createdAt"] = rows.at(i, "created_at").value_or("");
+		put_review_origin(item, rows.at(i, "registration_origin"));
+		item["registrationPlaceId"] = nullable(rows.at(i, "registration_place_id"));
+		if (const auto discord = rows.at(i, "discord_user_id")) {
+			item["vob"] = Json{{"discordUserId", *discord},
+			                   {"guildJoinedAt", nullable(rows.at(i, "guild_joined_at"))},
+			                   {"requiresApproval", rows.at(i, "requires_approval") == std::optional<std::string>("t")},
+			                   {"approvalWindowDays", approval_window_days}};
+		} else {
+			item["vob"] = nullptr;
+		}
+		if (const auto request = rows.at(i, "request_id")) {
+			item["request"] = Json{{"id", *request},
+			                       {"purpose", rows.at(i, "purpose").value_or("")},
+			                       {"createdAt", rows.at(i, "requested_at").value_or("")}};
+		} else {
+			item["request"] = nullptr;
+		}
+		items.push_back(std::move(item));
+	}
+	return Json{{"items", std::move(items)}};
+}
+
+// ── device_session ───────────────────────────────────────────
+
+Json device_session_list(CommandContext& ctx, const Json&) {
+	Json out = Json::object();
+	out["enabled"] = ctx.config.device_sessions_enabled;
+	// currentDeviceId は今のセッションの authorization.deviceId (無ければキーごと出さない)。
+	if (const auto session = ctx.sessions.get_session(ctx.session_id)) {
+		if (session->authorization.is_object()) {
+			const auto it = session->authorization.find("deviceId");
+			if (it != session->authorization.end() && !it->is_null()) out["currentDeviceId"] = *it;
+		}
+	}
+	const auto rows = ctx.db.query("SELECT id::text AS id, client_kind, " + iso("created_at") + " AS created_at, " +
+	                                   iso("last_used_at") + " AS last_used_at, " + iso("expires_at") +
+	                                   " AS expires_at FROM device_credentials "
+	                                   "WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()",
+	                               {ctx.user_id});
+	Json devices = Json::array();
+	for (std::size_t i = 0; i < rows.size(); ++i) {
+		devices.push_back(Json{{"deviceId", rows.at(i, "id").value_or("")},
+		                       {"clientKind", rows.at(i, "client_kind").value_or("")},
+		                       {"createdAt", rows.at(i, "created_at").value_or("")},
+		                       {"lastUsedAt", rows.at(i, "last_used_at").value_or("")},
+		                       {"expiresAt", rows.at(i, "expires_at").value_or("")}});
+	}
+	out["devices"] = std::move(devices);
+	return out;
+}
+
+} // namespace
+
+bool hq_test_account_deletion_enabled(const core::EnvSource& env) {
+	if (env("CERNERE_HQ_TEST_ACCOUNT_DELETION") != std::optional<std::string>("true")) return false;
+	if (env("LISTEN_HOST") != std::optional<std::string>("127.0.0.1")) return false;
+	for (const char* key : {"CERNERE_ENV", "APP_ENV", "NODE_ENV"}) {
+		const auto v = env(key);
+		if (v == std::optional<std::string>("production") || v == std::optional<std::string>("prod")) return false;
+	}
+	// new URL(DATABASE_URL): protocol が postgres: / postgresql: で pathname が /cernere_test。
+	const std::string url = env("DATABASE_URL").value_or("");
+	std::string rest;
+	if (lapilli::text::starts_with(url, "postgres://")) rest = url.substr(11);
+	else if (lapilli::text::starts_with(url, "postgresql://")) rest = url.substr(13);
+	else return false;
+	const auto slash = rest.find('/');
+	if (slash == std::string::npos) return false;
+	std::string path = rest.substr(slash);
+	path = path.substr(0, path.find_first_of("?#"));
+	return path == "/cernere_test";
+}
+
+Json access_review_origin(const std::optional<std::string>& origin) {
+	if (!origin || *origin == "venue" || *origin == "discord_vob") {
+		return Json{{"registrationOrigin", origin ? Json(*origin) : Json(nullptr)}, {"exception", false}, {"defaultDecision", nullptr}};
+	}
+	return Json{{"registrationOrigin", "outside_venue"}, {"exception", true}, {"defaultDecision", "reject"}};
+}
+
+std::string ilike_contains_pattern(const std::string& query) {
+	std::string out = "%";
+	for (const char c : query) {
+		if (c == '\\' || c == '%' || c == '_') out += '\\';
+		out += c;
+	}
+	out += '%';
+	return out;
+}
+
+void register_commands(Dispatcher& d) {
+	d.declare_module("profile", "Unknown profile action", true, {});
+	d.add("profile", "get", profile_get);
+	d.add("profile", "set_display_name", profile_set_display_name);
+	d.add("profile", "update", profile_update);
+	d.add("profile", "update_privacy", profile_update_privacy);
+	d.add("profile", "list_optouts", profile_list_optouts);
+	d.add("profile", "optout", profile_optout);
+	d.add("profile", "remove_optout", profile_remove_optout);
+
+	// delete_account は action proof と全データ消去 (project/service.ts deleteUserAccount) が要るので段階 3。
+	d.declare_module("user", "Unknown user action", true, {"delete_account"});
+	d.add("user", "test_account_deletion", user_test_account_deletion);
+	d.add("user", "get", user_get);
+	d.add("user", "search", user_search);
+	d.add("user", "get_profile", user_get_profile);
+
+	d.declare_module("security_event", "Unknown security_event action", false, {});
+	d.add("security_event", "list", security_event_list);
+
+	// decide は action proof (user_access.decide) が要るので段階 3。
+	d.declare_module("user_access", "Unknown user_access action", false, {"decide"});
+	d.add("user_access", "status", user_access_status);
+	d.add("user_access", "apply", user_access_apply);
+	d.add("user_access", "withdraw", user_access_withdraw);
+	d.add("user_access", "list", user_access_list);
+
+	// revoke / revoke_all は action proof が要るので段階 3。
+	d.declare_module("device_session", "Unknown device session action", false, {"revoke", "revoke_all"});
+	d.add("device_session", "list", device_session_list);
+}
+
+} // namespace cr::app

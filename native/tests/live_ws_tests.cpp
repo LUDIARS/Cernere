@@ -1,6 +1,7 @@
 // /auth WebSocket を端から端まで (実際の Postgres / Redis、127.0.0.1 の C++ サーバ、Beast のクライアント):
 // JWT で接続 → connected、ping/pong、module_request (profile)、operation_logs、relay の範囲、session_id での再接続、
-// 失効 (auth_epoch の変更) で 1008、ゲストの制限と 429、/health・404。
+// 失効 (auth_epoch の変更) で 1008、ゲストの制限と 429、/health・404、
+// 本人向けモジュール (profile・user・security_event・user_access・device_session.list)。
 
 #include <filesystem>
 #include <thread>
@@ -42,6 +43,8 @@ const std::string user_f = "ffffffff-0000-4000-8000-000000000003";
 // 外れた founder: user_c の id を番号に持つ連携に、user_c 自身は属していない (メンバーは user_d だけ)。
 const std::string user_c = "cccccccc-1111-4000-8000-000000000004";
 const std::string user_d = "dddddddd-0000-4000-8000-000000000005";
+const std::string user_admin = "eeeeeeee-0000-4000-8000-000000000006";
+const std::string user_pending = "eeeeeeee-0000-4000-8000-000000000007";
 
 struct World {
 	app::Config config;
@@ -65,6 +68,11 @@ struct World {
 			db.query("INSERT INTO users (id, login, display_name, role, access_status) VALUES ($1, $2, $2, 'general', $3)",
 			         {id, std::string(login), std::string(status)});
 		}
+		db.query("INSERT INTO users (id, login, display_name, role, access_status, email) VALUES ($1, 'root', 'Root', 'admin', 'active', 'root@example.test')",
+		         {user_admin});
+		db.query("INSERT INTO users (id, login, display_name, role, access_status) VALUES ($1, 'newbie', 'Newbie', 'general', 'pending')",
+		         {user_pending});
+		db.query("UPDATE users SET email = 'bob@example.test' WHERE id = $1", {user_b});
 		// user_a と user_f は連携 (subject = user_a)。
 		db.query("INSERT INTO account_federations (id, subject_id, primary_user_id) VALUES ($1, $2, $2)",
 		         {std::string("cccccccc-0000-4000-8000-000000000009"), user_a});
@@ -78,7 +86,7 @@ struct World {
 		         {std::string("cccccccc-0000-4000-8000-00000000000a"), user_d});
 		sessions = std::make_unique<app::SessionStore>(redis, db, config);
 		dispatcher = std::make_unique<app::Dispatcher>(db, *sessions, config);
-		app::register_phase1_commands(*dispatcher);
+		app::register_commands(*dispatcher);
 		app::ServerLimits limits;
 		limits.ping_interval = std::chrono::milliseconds(300);
 		limits.guest.per_source = 2;
@@ -89,14 +97,20 @@ struct World {
 		server->start();
 	}
 
-	std::string token_for(const std::string& user, std::int64_t auth_epoch = 0) const {
+	std::string token_for(const std::string& user, std::int64_t auth_epoch = 0, const std::string& role = "general") const {
 		Json c = Json::object();
 		c["sub"] = user;
-		c["role"] = "general";
+		c["role"] = role;
 		c["authEpoch"] = auth_epoch;
 		c["mfaRevision"] = 0;
 		c["tokenType"] = "user_access";
 		return core::jwt::sign_hs256(c, config.jwt_secret, core::now_ms() / 1000, 900);
+	}
+
+	/** 今の auth_epoch でのトークン (前のテストが失効させた利用者でも入れる)。 */
+	std::string live_token(const std::string& user, const std::string& role = "general") {
+		const auto rows = db.query("SELECT auth_epoch::text AS e FROM users WHERE id = $1", {user});
+		return token_for(user, std::stoll(rows.at(0, "e").value_or("0")), role);
 	}
 };
 
@@ -145,6 +159,18 @@ struct Client {
 
 	void send(const Json& m) { ws.write(asio::buffer(lapilli::json::stringify(m))); }
 };
+
+/** module_request を送り、ping 以外の次の応答を返す。 */
+Json request(Client& c, const std::string& module, const std::string& action, const Json& payload = Json::object()) {
+	Json m{{"type", "module_request"}, {"module", module}, {"action", action}};
+	if (!payload.is_null()) m["payload"] = payload;
+	c.send(m);
+	return c.read_skip_ping();
+}
+
+std::string error_of(const Json& reply) {
+	return reply.value("type", "") == "error" ? reply.value("message", "") : std::string("(no error)");
+}
 
 int http_status(unsigned short port, const std::string& target, std::string* body = nullptr) {
 	asio::io_context io;
@@ -390,4 +416,175 @@ LAPILLI_TEST("guest message over 16 KiB is closed with 1009") {
 	}
 	LAPILLI_CHECK(closed);
 	LAPILLI_CHECK(g.ws.reason().code == 1009);
+}
+
+LAPILLI_TEST("profile: update creates then patches, type checks, privacy, public view, optouts, unknown action") {
+	auto& w = world();
+	Client c;
+	c.connect(w.port, "/auth?token=" + w.live_token(user_d));
+	c.read();
+	Json r = request(c, "profile", "update", Json{{"roleTitle", "Engineer"}, {"expertise", Json::array({"c++"})}});
+	LAPILLI_CHECK_EQ(r["payload"]["roleTitle"].get<std::string>(), std::string("Engineer"));
+	LAPILLI_CHECK_EQ(r["payload"]["bio"].get<std::string>(), std::string(""));
+	LAPILLI_CHECK(r["payload"]["expertise"] == Json::array({"c++"}));
+	LAPILLI_CHECK(r["payload"]["privacy"]["bio"] == true);
+	r = request(c, "profile", "update", Json{{"bio", "hello"}});
+	LAPILLI_CHECK_EQ(r["payload"]["roleTitle"].get<std::string>(), std::string("Engineer"));
+	LAPILLI_CHECK_EQ(r["payload"]["bio"].get<std::string>(), std::string("hello"));
+	LAPILLI_CHECK_EQ(error_of(request(c, "profile", "update", Json{{"bio", 5}})), std::string("roleTitle and bio must be strings"));
+	LAPILLI_CHECK_EQ(error_of(request(c, "profile", "update", Json{{"hobbies", Json::array({1})}})),
+	                 std::string("expertise and hobbies must be arrays of strings"));
+	LAPILLI_CHECK_EQ(error_of(request(c, "profile", "update_privacy", Json{{"privacy", "x"}})), std::string("privacy object is required"));
+	r = request(c, "profile", "update_privacy", Json{{"privacy", Json{{"bio", false}, {"roleTitle", true}, {"expertise", true}, {"hobbies", false}}}});
+	LAPILLI_CHECK(r["payload"]["ok"] == true);
+
+	// 他人 (user_b) から見た公開プロフィール: 隠した項目はキーごと無い。
+	Client b;
+	b.connect(w.port, "/auth?token=" + w.live_token(user_b));
+	b.read();
+	r = request(b, "user", "get_profile", Json{{"userId", user_d}});
+	LAPILLI_CHECK_EQ(r["payload"]["displayName"].get<std::string>(), std::string("dave"));
+	LAPILLI_CHECK_EQ(r["payload"]["roleTitle"].get<std::string>(), std::string("Engineer"));
+	LAPILLI_CHECK(!r["payload"].contains("bio"));
+	LAPILLI_CHECK(!r["payload"].contains("hobbies"));
+	// プロフィールの無い人は既定 (全部公開・空)。
+	r = request(b, "user", "get_profile", Json{{"userId", user_c}});
+	LAPILLI_CHECK_EQ(r["payload"]["bio"].get<std::string>(), std::string(""));
+	LAPILLI_CHECK(r["payload"]["hobbies"] == Json::array());
+	LAPILLI_CHECK_EQ(error_of(request(b, "user", "get_profile", Json{{"userId", "nope"}})), std::string("User not found"));
+
+	// オプトアウト: core/personality はプロフィールの中身も消す。
+	r = request(c, "profile", "optout", Json{{"serviceId", "core"}, {"categoryKey", "personality"}});
+	LAPILLI_CHECK(r["payload"]["ok"] == true);
+	request(c, "profile", "optout", Json{{"serviceId", "core"}, {"categoryKey", "personality"}}); // 2 回目も ok
+	r = request(c, "profile", "list_optouts");
+	LAPILLI_CHECK_EQ(r["payload"].size(), std::size_t(1));
+	LAPILLI_CHECK_EQ(r["payload"][0]["serviceId"].get<std::string>(), std::string("core"));
+	LAPILLI_CHECK(r["payload"][0]["optedOutAt"].get<std::string>().size() == 24);
+	r = request(c, "profile", "get");
+	LAPILLI_CHECK_EQ(r["payload"]["roleTitle"].get<std::string>(), std::string(""));
+	LAPILLI_CHECK(r["payload"]["expertise"] == Json::array());
+	LAPILLI_CHECK(r["payload"]["privacy"]["bio"] == false); // privacy は残る
+	request(c, "profile", "remove_optout", Json{{"serviceId", "core"}, {"categoryKey", "personality"}});
+	LAPILLI_CHECK(request(c, "profile", "list_optouts")["payload"] == Json::array());
+	LAPILLI_CHECK_EQ(error_of(request(c, "profile", "optout", Json{{"serviceId", "core"}})), std::string("categoryKey is required"));
+	LAPILLI_CHECK_EQ(error_of(request(c, "profile", "zzz")), std::string("Unknown profile action: zzz"));
+}
+
+LAPILLI_TEST("user: get shows email and role only to self and admins; search escapes wildcards") {
+	auto& w = world();
+	Client b, root;
+	b.connect(w.port, "/auth?token=" + w.live_token(user_b));
+	b.read();
+	root.connect(w.port, "/auth?token=" + w.live_token(user_admin, "admin"));
+	root.read();
+	Json r = request(b, "user", "get", Json{{"userId", user_b}});
+	LAPILLI_CHECK_EQ(r["payload"]["email"].get<std::string>(), std::string("bob@example.test"));
+	LAPILLI_CHECK_EQ(r["payload"]["role"].get<std::string>(), std::string("general"));
+	LAPILLI_CHECK(r["payload"]["avatarUrl"].is_null());
+	r = request(b, "user", "get", Json{{"userId", user_admin}});
+	LAPILLI_CHECK_EQ(r["payload"]["login"].get<std::string>(), std::string("root"));
+	LAPILLI_CHECK(!r["payload"].contains("email"));
+	LAPILLI_CHECK(!r["payload"].contains("role"));
+	r = request(root, "user", "get", Json{{"userId", user_b}});
+	LAPILLI_CHECK_EQ(r["payload"]["email"].get<std::string>(), std::string("bob@example.test"));
+	// 連携している user_f の role は主 (user_a) の role。
+	r = request(root, "user", "get", Json{{"userId", user_f}});
+	LAPILLI_CHECK_EQ(r["payload"]["role"].get<std::string>(), std::string("general"));
+	LAPILLI_CHECK_EQ(error_of(request(b, "user", "get", Json{{"userId", "eeeeeeee-0000-4000-8000-0000000000ff"}})), std::string("User not found"));
+	LAPILLI_CHECK_EQ(error_of(request(b, "user", "get", Json::object())), std::string("userId is required"));
+
+	r = request(b, "user", "search", Json{{"query", "bo"}});
+	LAPILLI_CHECK_EQ(r["payload"].size(), std::size_t(1));
+	LAPILLI_CHECK_EQ(r["payload"][0]["id"].get<std::string>(), user_b);
+	LAPILLI_CHECK(!r["payload"][0].contains("email"));
+	LAPILLI_CHECK(request(b, "user", "search", Json{{"query", "%%"}})["payload"] == Json::array());
+	LAPILLI_CHECK(request(b, "user", "search", Json{{"query", "example.test"}})["payload"] == Json::array());
+	r = request(root, "user", "search", Json{{"query", "example.test"}});
+	LAPILLI_CHECK_EQ(r["payload"].size(), std::size_t(2));
+	LAPILLI_CHECK(r["payload"][0].contains("email"));
+	LAPILLI_CHECK_EQ(error_of(request(b, "user", "search", Json{{"query", "b"}})), std::string("Query must be at least 2 characters"));
+
+	LAPILLI_CHECK(request(b, "user", "test_account_deletion")["payload"]["enabled"] == false);
+	LAPILLI_CHECK(error_of(request(b, "user", "delete_account")).find("not available in this server build") != std::string::npos);
+	LAPILLI_CHECK_EQ(error_of(request(b, "user", "zzz")), std::string("Unknown user action: zzz"));
+}
+
+LAPILLI_TEST("user_access: pending user applies and withdraws; admins list requests") {
+	auto& w = world();
+	Client p, b, root;
+	p.connect(w.port, "/auth?token=" + w.live_token(user_pending));
+	p.read();
+	b.connect(w.port, "/auth?token=" + w.live_token(user_b));
+	b.read();
+	root.connect(w.port, "/auth?token=" + w.live_token(user_admin, "admin"));
+	root.read();
+
+	Json r = request(p, "user_access", "status");
+	LAPILLI_CHECK_EQ(r["payload"]["status"].get<std::string>(), std::string("pending"));
+	LAPILLI_CHECK(r["payload"]["request"].is_null());
+	// 許可待ちでは本人用以外は断られる。
+	LAPILLI_CHECK_EQ(error_of(request(p, "user", "search", Json{{"query", "bo"}})),
+	                 std::string("This account is waiting for approval. Request access from Cernere."));
+	LAPILLI_CHECK_EQ(error_of(request(p, "user_access", "apply", Json{{"purpose", "   "}})),
+	                 std::string("Describe how you will use Cernere (1-500 characters)"));
+	LAPILLI_CHECK_EQ(error_of(request(p, "user_access", "apply", Json{{"purpose", "x"}, {"more", 1}})), std::string("purpose is required"));
+	r = request(p, "user_access", "apply", Json{{"purpose", "  study  "}});
+	const std::string request_id = r["payload"]["requestId"].get<std::string>();
+	LAPILLI_CHECK_EQ(error_of(request(p, "user_access", "apply", Json{{"purpose", "again"}})), std::string("A request is already waiting for review"));
+	r = request(p, "user_access", "status");
+	LAPILLI_CHECK_EQ(r["payload"]["request"]["id"].get<std::string>(), request_id);
+	LAPILLI_CHECK_EQ(r["payload"]["request"]["purpose"].get<std::string>(), std::string("study"));
+	LAPILLI_CHECK_EQ(r["payload"]["request"]["state"].get<std::string>(), std::string("open"));
+
+	LAPILLI_CHECK_EQ(error_of(request(b, "user_access", "list", nullptr)), std::string("An active administrator is required"));
+	LAPILLI_CHECK_EQ(error_of(request(b, "user_access", "apply", Json{{"purpose", "x"}})), std::string("Only accounts waiting for approval can apply"));
+	r = request(root, "user_access", "list", nullptr);
+	LAPILLI_CHECK_EQ(r["payload"]["items"].size(), std::size_t(1));
+	const Json item = r["payload"]["items"][0];
+	LAPILLI_CHECK_EQ(item["userId"].get<std::string>(), user_pending);
+	LAPILLI_CHECK_EQ(item["status"].get<std::string>(), std::string("pending"));
+	LAPILLI_CHECK(item["revision"] == 0);
+	LAPILLI_CHECK(item["registrationOrigin"].is_null());
+	LAPILLI_CHECK(item["exception"] == false);
+	LAPILLI_CHECK(item["vob"].is_null());
+	LAPILLI_CHECK_EQ(item["request"]["purpose"].get<std::string>(), std::string("study"));
+	r = request(root, "user_access", "list", Json{{"status", "active"}});
+	LAPILLI_CHECK(r["payload"]["items"].size() >= 6);
+	LAPILLI_CHECK_EQ(error_of(request(root, "user_access", "list", Json::object())),
+	                 std::string("status must be requests, pending, active or locked"));
+	LAPILLI_CHECK(error_of(request(root, "user_access", "decide", Json{{"userId", user_pending}})).find("not available") != std::string::npos);
+	LAPILLI_CHECK_EQ(error_of(request(root, "user_access", "zzz")), std::string("Unknown user_access action"));
+
+	LAPILLI_CHECK(request(p, "user_access", "withdraw")["payload"]["withdrawn"] == true);
+	LAPILLI_CHECK(request(p, "user_access", "withdraw")["payload"]["withdrawn"] == false);
+	LAPILLI_CHECK(request(root, "user_access", "list", nullptr)["payload"]["items"] == Json::array());
+}
+
+LAPILLI_TEST("security_event.list and device_session.list") {
+	auto& w = world();
+	w.db.query("INSERT INTO security_events (id, user_id, kind, severity, detail, created_at) VALUES "
+	           "('11111111-0000-4000-8000-000000000001', $1, 'login.new_device', 'normal', '{\"ip\":\"x\"}', now() - interval '1 hour'), "
+	           "('11111111-0000-4000-8000-000000000002', $1, 'access.approved', 'high', '{}', now())",
+	           {user_c});
+	w.db.query("INSERT INTO device_credentials (id, user_id, client_kind, token_key_id, current_secret_hash, expires_at) VALUES "
+	           "('22222222-0000-4000-8000-000000000001', $1, 'browser', 'k1', 'h', now() + interval '1 day'), "
+	           "('22222222-0000-4000-8000-000000000002', $1, 'native', 'k1', 'h', now() - interval '1 day')",
+	           {user_c});
+	Client c;
+	c.connect(w.port, "/auth?token=" + w.live_token(user_c));
+	c.read();
+	Json r = request(c, "security_event", "list");
+	LAPILLI_CHECK_EQ(r["payload"]["events"].size(), std::size_t(2));
+	LAPILLI_CHECK_EQ(r["payload"]["events"][0]["kind"].get<std::string>(), std::string("access.approved"));
+	LAPILLI_CHECK_EQ(r["payload"]["events"][1]["detail"]["ip"].get<std::string>(), std::string("x"));
+	LAPILLI_CHECK_EQ(error_of(request(c, "security_event", "zzz")), std::string("Unknown security_event action"));
+
+	r = request(c, "device_session", "list");
+	LAPILLI_CHECK(r["payload"]["enabled"] == false);
+	LAPILLI_CHECK(!r["payload"].contains("currentDeviceId"));
+	LAPILLI_CHECK_EQ(r["payload"]["devices"].size(), std::size_t(1)); // 期限切れは出ない
+	LAPILLI_CHECK_EQ(r["payload"]["devices"][0]["clientKind"].get<std::string>(), std::string("browser"));
+	LAPILLI_CHECK(error_of(request(c, "device_session", "revoke_all")).find("not available") != std::string::npos);
+	LAPILLI_CHECK_EQ(error_of(request(c, "device_session", "zzz")), std::string("Unknown device session action"));
 }

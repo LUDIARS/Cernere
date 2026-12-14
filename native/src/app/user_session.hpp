@@ -51,6 +51,15 @@ bool is_uuid(std::string_view text);
 /** currentUserSessionState。利用者が居ない・locked なら Revoked。 */
 CurrentUserState current_user_state(io::Database& db, const std::string& user_id);
 
+/** loadEffectiveRole + 自分の許可状態。locked でも読む (アカウントが無い・id が UUID でなければ nullopt)。 */
+struct EffectiveRole {
+	std::string role;              // 有効な role (pickEffectiveRole)
+	std::string own_access_status; // 自分の access_status (parseAccessStatus 済み)
+};
+std::optional<EffectiveRole> load_effective_role(io::Database& db, const std::string& user_id);
+/** isEffectiveAdmin。 */
+bool is_effective_admin(io::Database& db, const std::string& user_id);
+
 /** assertUserSessionCurrent。claims は user_access の claims (check_user_access_claims 済み)。 */
 void assert_user_session_current(io::Database& db, const Config& config, const Json& claims);
 

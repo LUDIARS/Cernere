@@ -7,7 +7,9 @@
 
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
+#include <vector>
 
 #include "app/session_store.hpp"
 
@@ -28,6 +30,13 @@ public:
 	Dispatcher(io::Database& db, SessionStore& sessions, const Config& config);
 
 	void add(const std::string& module, const std::string& action, CommandHandler handler);
+	/**
+	 * 移植済みモジュールの未知のアクションを Node 版と同じ 400 で断る。
+	 * unknown_message は Node 版の文言、append_action なら末尾に ": <action>" を付ける。
+	 * unported は Node 版にあって未移植のアクション (501 で断る)。
+	 */
+	void declare_module(const std::string& module, std::string unknown_message, bool append_action,
+	                    std::vector<std::string> unported);
 	[[nodiscard]] bool has_module(const std::string& module) const;
 
 	/** 成功なら結果。失敗は AppError / io::DbError / io::RedisError (呼び出し側で command_error に)。 */
@@ -42,7 +51,13 @@ private:
 	io::Database& db_;
 	SessionStore& sessions_;
 	const Config& config_;
+	struct ModuleSpec {
+		std::string unknown_message;
+		bool append_action = false;
+		std::set<std::string> unported;
+	};
 	std::map<std::string, std::map<std::string, CommandHandler>> handlers_;
+	std::map<std::string, ModuleSpec> specs_;
 };
 
 /** "<Module>.<Action>" (capitalize は先頭 1 文字だけ大文字)。 */
@@ -52,7 +67,7 @@ Json redact_sensitive(const Json& value, int depth = 0);
 /** isAllowedWhilePending (auth/pending-allowlist.ts)。 */
 bool is_allowed_while_pending(const std::string& user_id, const std::string& module, const std::string& action, const Json& payload);
 
-/** 段階 1 で移したモジュール (profile.get / profile.set_display_name) を登録する。 */
-void register_phase1_commands(Dispatcher& dispatcher);
+/** 移植済みの /auth モジュールを登録する (commands_self.cpp)。 */
+void register_commands(Dispatcher& dispatcher);
 
 } // namespace cr::app

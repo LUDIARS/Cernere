@@ -76,6 +76,11 @@ void Dispatcher::add(const std::string& module, const std::string& action, Comma
 	handlers_[module][action] = std::move(handler);
 }
 
+void Dispatcher::declare_module(const std::string& module, std::string unknown_message, bool append_action,
+                                std::vector<std::string> unported) {
+	specs_[module] = ModuleSpec{std::move(unknown_message), append_action, {unported.begin(), unported.end()}};
+}
+
 bool Dispatcher::has_module(const std::string& module) const { return handlers_.count(module) != 0; }
 
 Json Dispatcher::execute(CommandContext& ctx, const std::string& module, const std::string& action, const Json& payload) {
@@ -94,7 +99,12 @@ Json Dispatcher::execute(CommandContext& ctx, const std::string& module, const s
 	}
 	const auto a = m->second.find(action);
 	if (a == m->second.end()) {
-		// 移植済みモジュールの未移植アクションも同じく断る。
+		const auto spec = specs_.find(module);
+		// Node 版に無いアクションは Node 版と同じ 400。
+		if (spec != specs_.end() && spec->second.unported.count(action) == 0) {
+			throw AppError(400, spec->second.unknown_message + (spec->second.append_action ? ": " + action : std::string()));
+		}
+		// 移植済みモジュールの未移植アクションは 501 で断る。
 		throw AppError(501, "action '" + module + "." + action + "' is not available in this server build");
 	}
 	return a->second(ctx, payload);
@@ -141,66 +151,6 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
 		                    "error", std::string(e.what()));
 		throw;
 	}
-}
-
-// ── 段階 1 のモジュール ────────────────────────────────────────
-
-namespace {
-
-std::string iso_column(const char* column) {
-	return std::string("to_char(") + column + " AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')";
-}
-
-Json parse_jsonb(const io::PgValue& v) {
-	if (!v) return nullptr;
-	return lapilli::json::parse(*v);
-}
-
-Json profile_get(CommandContext& ctx, const Json&) {
-	const auto rows = ctx.db.query("SELECT user_id::text AS user_id, role_title, bio, expertise::text AS expertise, "
-	                               "hobbies::text AS hobbies, privacy::text AS privacy, " +
-	                                   iso_column("created_at") + " AS created_at, " + iso_column("updated_at") +
-	                                   " AS updated_at FROM user_profiles WHERE user_id = $1 LIMIT 1",
-	                               {ctx.user_id});
-	Json out = Json::object();
-	if (rows.empty()) {
-		out["userId"] = ctx.user_id;
-		out["roleTitle"] = "";
-		out["bio"] = "";
-		out["expertise"] = Json::array();
-		out["hobbies"] = Json::array();
-		out["privacy"] = Json{{"bio", true}, {"roleTitle", true}, {"expertise", true}, {"hobbies", true}};
-		return out;
-	}
-	// drizzle の select() と同じキー (schema の宣言順・camelCase)。
-	out["userId"] = rows.at(0, "user_id").value_or("");
-	out["roleTitle"] = rows.at(0, "role_title").value_or("");
-	out["bio"] = rows.at(0, "bio").value_or("");
-	out["expertise"] = parse_jsonb(rows.at(0, "expertise"));
-	out["hobbies"] = parse_jsonb(rows.at(0, "hobbies"));
-	out["privacy"] = parse_jsonb(rows.at(0, "privacy"));
-	out["createdAt"] = rows.at(0, "created_at").value_or("");
-	out["updatedAt"] = rows.at(0, "updated_at").value_or("");
-	return out;
-}
-
-Json profile_set_display_name(CommandContext& ctx, const Json& p) {
-	// z.object({ displayName: z.string().trim().min(1).max(80) }).strict()
-	const auto bad = [] { return AppError(400, "displayName must be 1-80 characters"); };
-	if (!p.is_object() || p.size() != 1 || !p.contains("displayName") || !p["displayName"].is_string()) throw bad();
-	const std::string name = lapilli::text::js_trim(p["displayName"].get<std::string>());
-	const auto len = lapilli::text::js_length(name);
-	if (len < 1 || len > 80) throw bad();
-	ctx.db.query("UPDATE users SET display_name = $1, display_name_source = 'user', updated_at = now() WHERE id = $2",
-	             {name, ctx.user_id});
-	return Json{{"displayName", name}};
-}
-
-} // namespace
-
-void register_phase1_commands(Dispatcher& dispatcher) {
-	dispatcher.add("profile", "get", profile_get);
-	dispatcher.add("profile", "set_display_name", profile_set_display_name);
 }
 
 } // namespace cr::app

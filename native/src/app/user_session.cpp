@@ -65,6 +65,34 @@ CurrentUserState current_user_state(io::Database& db, const std::string& user_id
 	return s;
 }
 
+std::optional<EffectiveRole> load_effective_role(io::Database& db, const std::string& user_id) {
+	if (!is_uuid(user_id)) return std::nullopt;
+	const auto rows = db.query(
+	    "SELECT u.id::text AS sub, u.role, u.access_status, f.primary_user_id::text AS primary_user_id, "
+	    "p.role AS primary_role, p.access_status AS primary_access_status "
+	    "FROM users u "
+	    "LEFT JOIN account_federation_members m ON m.user_id = u.id "
+	    "LEFT JOIN account_federations f ON f.id = m.federation_id "
+	    "LEFT JOIN users p ON p.id = f.primary_user_id "
+	    "WHERE u.id = $1 LIMIT 1",
+	    {user_id});
+	if (rows.empty()) return std::nullopt;
+	EffectiveRole r;
+	r.role = rows.at(0, "role").value_or("general");
+	r.own_access_status = parse_access_status(rows.at(0, "access_status"));
+	const auto primary = rows.at(0, "primary_user_id");
+	if (primary && *primary != rows.at(0, "sub").value_or("")) {
+		const auto primary_role = rows.at(0, "primary_role");
+		if (primary_role && rows.at(0, "primary_access_status") == std::optional<std::string>("active")) r.role = *primary_role;
+	}
+	return r;
+}
+
+bool is_effective_admin(io::Database& db, const std::string& user_id) {
+	const auto r = load_effective_role(db, user_id);
+	return r && r->role == "admin";
+}
+
 void assert_user_session_current(io::Database& db, const Config& config, const Json& claims) {
 	const auto user = current_user_state(db, claims.at("sub").get<std::string>());
 	const auto num = [&](const char* key) -> std::optional<std::int64_t> {

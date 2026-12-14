@@ -40,7 +40,7 @@ int main() {
 		app::SessionStore sessions(redis, db, config);
 		app::SessionRegistry registry;
 		app::Dispatcher dispatcher(db, sessions, config);
-		app::register_phase1_commands(dispatcher);
+		app::register_commands(dispatcher);
 
 		app::WsServer server({config, db, redis, sessions, dispatcher, registry});
 		const auto port = static_cast<unsigned short>(config.listen_port);
