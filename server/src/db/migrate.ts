@@ -16,7 +16,9 @@ import { config } from "../config.js";
 import {
   isIgnorableMigrationError,
   listMigrationFiles,
+  renamedMigrationsIn,
   resolveMigrationsDir,
+  skippedMigrationsFromEnv,
   splitStatements,
 } from "./migration-files.js";
 
@@ -35,12 +37,6 @@ export async function runMigrations(): Promise<void> {
     // Rust (sqlx) からの移行: _sqlx_migrations があれば適用済みをコピー
     await importFromSqlx(sql);
 
-    // 適用済みバージョンを取得
-    const applied = await sql<{ version: string }[]>`
-      SELECT version FROM _migrations ORDER BY version
-    `;
-    const appliedSet = new Set(applied.map((r) => r.version));
-
     const migrationsDir = resolveMigrationsDir();
 
     if (!fs.existsSync(migrationsDir)) {
@@ -49,12 +45,27 @@ export async function runMigrations(): Promise<void> {
       return;
     }
 
+    // 番号の重複を解くために改名した migration は、適用済みの記録も新しい version へ移す (流し直さない)。
+    await renameAppliedMigrations(sql, renamedMigrationsIn(migrationsDir));
+
+    // 適用済みバージョンを取得
+    const applied = await sql<{ version: string }[]>`
+      SELECT version FROM _migrations ORDER BY version
+    `;
+    const appliedSet = new Set(applied.map((r) => r.version));
+
     const files = listMigrationFiles(migrationsDir);
+    // 利用先の登録状態を前提にする migration は CERNERE_MIGRATIONS_SKIP で飛ばせる (記録しない)。
+    const skipped = skippedMigrationsFromEnv(migrationsDir);
 
     let appliedCount = 0;
     for (const file of files) {
       const version = file.replace(".sql", "");
       if (appliedSet.has(version)) {
+        continue;
+      }
+      if (skipped.has(version)) {
+        console.log(`[migrate] Skipped by CERNERE_MIGRATIONS_SKIP: ${file}`);
         continue;
       }
 
@@ -89,10 +100,27 @@ export async function runMigrations(): Promise<void> {
     if (appliedCount > 0) {
       console.log(`[migrate] Applied ${appliedCount} migration(s)`);
     } else {
-      console.log(`[migrate] All ${files.length} migrations already applied`);
+      const note = skipped.size > 0 ? ` (${skipped.size} skipped by CERNERE_MIGRATIONS_SKIP)` : "";
+      console.log(`[migrate] All ${files.length - skipped.size} migrations already applied${note}`);
     }
   } finally {
     await sql.end();
+  }
+}
+
+/**
+ * renamed-migrations.json の旧 version の記録を新 version へ書き換える。
+ * 新 version の記録が既にあれば旧 version の記録を消すだけにする (何度流しても同じ結果)。
+ */
+async function renameAppliedMigrations(sql: postgres.Sql, renames: ReadonlyArray<[string, string]>): Promise<void> {
+  for (const [from, to] of renames) {
+    const moved = await sql.begin(async (tx) => {
+      const old = await tx`DELETE FROM _migrations WHERE version = ${from} RETURNING applied_at`;
+      if (old.length === 0) return false;
+      await tx`INSERT INTO _migrations (version, applied_at) VALUES (${to}, ${old[0].applied_at}) ON CONFLICT (version) DO NOTHING`;
+      return true;
+    });
+    if (moved) console.log(`[migrate] Renamed applied migration: ${from} -> ${to}`);
   }
 }
 
