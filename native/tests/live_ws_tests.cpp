@@ -15,10 +15,12 @@
 
 #include "app/config.hpp"
 #include "app/dispatch.hpp"
+#include "app/mfa.hpp"
 #include "app/session_registry.hpp"
 #include "app/session_store.hpp"
 #include "app/ws_server.hpp"
 #include "core/jwt.hpp"
+#include "core/secret_box.hpp"
 #include "core/time.hpp"
 #include "io/migrate.hpp"
 #include "io/pg.hpp"
@@ -46,6 +48,9 @@ const std::string user_c = "cccccccc-1111-4000-8000-000000000004";
 const std::string user_d = "dddddddd-0000-4000-8000-000000000005";
 const std::string user_admin = "eeeeeeee-0000-4000-8000-000000000006";
 const std::string user_pending = "eeeeeeee-0000-4000-8000-000000000007";
+const std::string user_g = "eeeeeeee-0000-4000-8000-000000000008"; // TOTP を有効にした利用者 (ゲストの昇格)
+
+const std::string totp_secret = app::new_totp_secret();
 
 struct World {
 	app::Config config;
@@ -62,6 +67,7 @@ struct World {
 	World() {
 		config.jwt_secret = "live-ws-secret";
 		config.frontend_url = "http://localhost:5173";
+		config.secret_key = core::secret_box::decode_key(std::string(32, 'k'));
 		db.exec_script("DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;");
 		const std::filesystem::path migrations = test::env_or_empty("CR_MIGRATIONS_DIR");
 		io::run_migrations(db, migrations, [](const std::string&) {}, io::skipped_migrations_from(migrations, test::kFreshDbSkip));
@@ -76,6 +82,9 @@ struct World {
 		db.query("INSERT INTO users (id, login, display_name, role, access_status) VALUES ($1, 'newbie', 'Newbie', 'general', 'pending')",
 		         {user_pending});
 		db.query("UPDATE users SET email = 'bob@example.test' WHERE id = $1", {user_b});
+		db.query("INSERT INTO users (id, login, display_name, role, access_status, email, mfa_enabled, mfa_methods, totp_enabled, totp_secret) "
+		         "VALUES ($1, 'gina', 'Gina', 'general', 'active', 'gina@mfa.invalid', true, '[\"totp\"]'::jsonb, true, $2)",
+		         {user_g, core::secret_box::encrypt(*config.secret_key, totp_secret)});
 		// user_a と user_f は連携 (subject = user_a)。
 		db.query("INSERT INTO account_federations (id, subject_id, primary_user_id) VALUES ($1, $2, $2)",
 		         {std::string("cccccccc-0000-4000-8000-000000000009"), user_a});
@@ -411,6 +420,61 @@ LAPILLI_TEST("disconnect marks ustate session_expired when no other session is o
 		std::this_thread::sleep_for(std::chrono::milliseconds(20));
 	}
 	LAPILLI_CHECK(false);
+}
+
+LAPILLI_TEST("guest: auth.mfa-verify promotes the connection; mfa-send-code and other actions") {
+	auto& w = world();
+	const app::MfaUser mu = app::load_mfa_user(w.db, user_g);
+	const auto ticket = [&](const std::string& purpose) {
+		return app::issue_mfa_ticket(w.redis, Json{{"userId", user_g}, {"snapshot", app::mfa_snapshot(mu)}, {"purpose", purpose},
+		                                           {"binding", nullptr}, {"projectKey", nullptr}, {"mfaRevision", mu.mfa_revision},
+		                                           {"onsite", nullptr}});
+	};
+	Client g;
+	g.connect(w.port, "/auth");
+	const std::string guest_sid = g.read()["session_id"].get<std::string>();
+	const auto auth = [&g](const std::string& action, Json payload) {
+		Json m{{"type", "module_request"}, {"module", "auth"}, {"action", action}};
+		if (!payload.is_null()) m["payload"] = std::move(payload);
+		g.send(m);
+		return g.read();
+	};
+	LAPILLI_CHECK_EQ(auth("mfa-verify", nullptr)["message"].get<std::string>(), std::string("Payload required"));
+	LAPILLI_CHECK_EQ(auth("login", Json::object())["message"].get<std::string>(),
+	                 std::string("This sign-in method has been retired. Sign in with a passkey. (password)"));
+	LAPILLI_CHECK_EQ(auth("refresh", Json::object())["message"].get<std::string>(),
+	                 std::string("Guest auth action 'refresh' not supported. Use 'register' or 'login'."));
+	LAPILLI_CHECK_EQ(auth("mfa-send-code", Json{{"mfaToken", "x"}, {"extra", 1}})["message"].get<std::string>(), std::string("Invalid MFA request"));
+	LAPILLI_CHECK_EQ(auth("mfa-send-code", Json{{"mfaToken", ticket("guest")}})["message"].get<std::string>(), std::string("MFA method is required"));
+	// REST 用の券はゲストでは使えない。
+	Json r = auth("mfa-verify", Json{{"mfaToken", ticket("rest")}, {"method", "totp"}, {"code", "000000"}});
+	LAPILLI_CHECK_EQ(r["code"].get<std::string>(), std::string("auth_error"));
+	LAPILLI_CHECK_EQ(r["message"].get<std::string>(), std::string("MFA challenge does not match this operation"));
+	// 正しいコードで昇格: 新しいセッション、トークン対、同じ接続で認証済みの操作ができる。
+	const std::int64_t step = core::now_ms() / 1000 / 30;
+	r = auth("mfa-verify", Json{{"mfaToken", ticket("guest")}, {"method", "totp"}, {"code", app::totp_code_at(totp_secret, step)}});
+	LAPILLI_CHECK_EQ(r["type"].get<std::string>(), std::string("authenticated"));
+	const std::string sid = r["session_id"].get<std::string>();
+	LAPILLI_CHECK(sid != guest_sid && sid.rfind("guest_", 0) != 0);
+	LAPILLI_CHECK(r["user_state"]["userId"] == user_g);
+	LAPILLI_CHECK(r["user_state"]["state"] == "logged_in");
+	LAPILLI_CHECK(r["refresh_token"].is_string());
+	const auto claims = core::jwt::verify_hs256(r["access_token"].get<std::string>(), w.config.jwt_secret, core::now_ms() / 1000);
+	LAPILLI_CHECK(claims["sub"] == user_g);
+	LAPILLI_CHECK(w.redis.get("session:" + sid).has_value());
+	g.send(Json{{"type", "module_request"}, {"module", "profile"}, {"action", "get"}});
+	Json reply;
+	for (int i = 0; i < 5; ++i) {
+		reply = g.read();
+		if (reply["type"] != "ping") break;
+	}
+	LAPILLI_CHECK_EQ(reply["type"].get<std::string>(), std::string("module_response"));
+	// 昇格したので relay も使える (自分だけ宛てなので届く先は無いが、拒まれない)。
+	LAPILLI_CHECK(w.registry.is_online(user_g));
+	// 昇格した接続のセッションでも再接続できる。
+	Client again;
+	again.connect(w.port, "/auth", "session, " + sid);
+	LAPILLI_CHECK_EQ(again.read()["type"].get<std::string>(), std::string("connected"));
 }
 
 LAPILLI_TEST("guests: restricted modules, no relay, per-source limit, unknown path") {

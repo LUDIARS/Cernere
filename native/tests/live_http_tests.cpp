@@ -3,6 +3,8 @@
 // 失敗の数え上げ (credential-rate-limit)、未移植の action と知らない action、壊れた本文。
 
 #include <filesystem>
+#include <mutex>
+#include <regex>
 
 #include <boost/asio/connect.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -11,6 +13,7 @@
 
 #include "app/auth_code.hpp"
 #include "app/auth_http.hpp"
+#include "app/mfa.hpp"
 #include "app/config.hpp"
 #include "app/dispatch.hpp"
 #include "app/session_registry.hpp"
@@ -44,6 +47,7 @@ const std::string user_a = "aaaaaaaa-0000-4000-8000-000000000001";
 const std::string user_b = "bbbbbbbb-0000-4000-8000-000000000002";
 const std::string user_f = "ffffffff-0000-4000-8000-000000000003"; // user_a と連携 (番号 = user_a)
 const std::string user_p = "eeeeeeee-0000-4000-8000-000000000006"; // 許可待ち
+const std::string user_m = "dddddddd-0000-4000-8000-00000000000d"; // MFA の設定を変える
 const std::string tool_id = "70000000-0000-4000-8000-000000000001";
 
 std::string seed_bytes() {
@@ -63,6 +67,9 @@ struct World {
 	std::unique_ptr<app::Dispatcher> dispatcher;
 	std::unique_ptr<app::WsServer> server;
 	unsigned short port = 0;
+	std::mutex mail_mu;
+	std::vector<app::MailMessage> mails;
+	bool fail_mail = false;
 
 	World() {
 		config.jwt_secret = "live-http-secret";
@@ -125,7 +132,17 @@ struct World {
 		sessions = std::make_unique<app::SessionStore>(redis, db, config);
 		dispatcher = std::make_unique<app::Dispatcher>(db, *sessions, config);
 		app::register_project_ws_commands(project_dispatcher);
-		server = std::make_unique<app::WsServer>(app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher});
+		config.mfa_mail_configured = true;
+		db.query("INSERT INTO users (id, login, display_name, email, role, access_status, password_hash) "
+		         "VALUES ($1, 'mona', 'mona', 'mona@example.com', 'general', 'active', $2)",
+		         {user_m, core::bcrypt::hash("mona-password", 4)});
+		app::MailSender mail = [this](const app::MailMessage& m) {
+			std::lock_guard lock(mail_mu);
+			if (fail_mail) throw std::runtime_error("smtp down");
+			mails.push_back(m);
+		};
+		server = std::make_unique<app::WsServer>(
+		    app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, mail});
 		port = server->listen("127.0.0.1", 0);
 		server->start();
 	}
@@ -181,7 +198,7 @@ struct Reply {
 };
 
 Reply request(http::verb verb, const std::string& target, const std::string& body, const std::string& authorization,
-              const std::string& origin = {}) {
+              const std::string& origin = {}, const std::string& action_proof = {}) {
 	asio::io_context ioc;
 	tcp::socket s(ioc);
 	s.connect(tcp::endpoint(asio::ip::make_address("127.0.0.1"), world().port));
@@ -191,6 +208,7 @@ Reply request(http::verb verb, const std::string& target, const std::string& bod
 	req.set(http::field::user_agent, "live-http-tests");
 	if (!authorization.empty()) req.set(http::field::authorization, authorization);
 	if (!origin.empty()) req.set(http::field::origin, origin);
+	if (!action_proof.empty()) req.set("x-cernere-action-proof", action_proof);
 	req.body() = body;
 	req.prepare_payload();
 	http::write(s, req);
@@ -714,4 +732,190 @@ LAPILLI_TEST("code/exchange: kiosk codes need a project token declaring auth-cod
 	r = post("/api/auth/code/exchange", Json{{"code", pending}}.dump(), kiosk);
 	LAPILLI_CHECK_EQ(r.status, 403);
 	LAPILLI_CHECK(r.body["code"] == "approval_required");
+}
+
+namespace {
+
+// 今の auth_epoch / mfa_revision でのトークン (MFA の変更で前のトークンは失効する)。
+std::string current_token(const std::string& user) {
+	auto& w = world();
+	const auto rows = w.db.query("SELECT auth_epoch, mfa_revision FROM users WHERE id = $1", {user});
+	Json c = Json::object();
+	c["sub"] = user;
+	c["role"] = "general";
+	c["authEpoch"] = std::stoll(*rows.at(0, "auth_epoch"));
+	c["mfaRevision"] = std::stoll(*rows.at(0, "mfa_revision"));
+	c["tokenType"] = "user_access";
+	return "Bearer " + core::jwt::sign_hs256(c, w.config.jwt_secret, core::now_ms() / 1000, 900);
+}
+
+Reply mfa(const std::string& action, const Json& body, const std::string& auth = {}) {
+	return post("/api/auth/mfa/" + action, body.dump(), auth);
+}
+
+std::string last_mail_code() {
+	auto& w = world();
+	std::lock_guard lock(w.mail_mu);
+	if (w.mails.empty()) return {};
+	std::smatch m;
+	const std::string text = w.mails.back().text;
+	return std::regex_search(text, m, std::regex("([0-9]{6})")) ? m[1].str() : std::string();
+}
+
+std::int64_t current_step() { return core::now_ms() / 1000 / 30; }
+
+} // namespace
+
+LAPILLI_TEST("mfa: status, password re-authentication, email then TOTP enrollment, MFA-gated management") {
+	auto& w = world();
+	auto r = get("/api/auth/mfa/status", current_token(user_m));
+	LAPILLI_CHECK_EQ(r.status, 200);
+	LAPILLI_CHECK_EQ(std::string(r.raw[http::field::cache_control]), std::string("no-store"));
+	LAPILLI_CHECK(r.body["mfaEnabled"] == false);
+	LAPILLI_CHECK(r.body["hasPassword"] == true);
+	LAPILLI_CHECK(r.body["hasEmail"] == true);
+	LAPILLI_CHECK(r.body["totpAvailable"] == true);
+	LAPILLI_CHECK(r.body["emailMfaAvailable"] == true);
+	LAPILLI_CHECK(r.body["smsAvailable"] == false);
+	LAPILLI_CHECK_EQ(get("/api/auth/mfa/status").status, 401);
+	LAPILLI_CHECK_EQ(error_of(get("/api/auth/mfa/status")), std::string("User authentication required"));
+
+	// パスワードでの再認証。違えば 403。
+	r = mfa("manage/begin", Json{{"password", "wrong"}}, current_token(user_m));
+	LAPILLI_CHECK_EQ(r.status, 403);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Re-enter your password or verify a registered passkey"));
+	const std::string token1 = current_token(user_m);
+	r = mfa("manage/begin", Json{{"password", "mona-password"}}, token1);
+	LAPILLI_CHECK_EQ(r.status, 200);
+	const std::string management1 = r.body["managementToken"].get<std::string>();
+	// 管理券は発行したトークンに結び付く (別のトークンでは使えない)。
+	std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+	r = mfa("email/setup", Json{{"managementToken", management1}}, current_token(user_m));
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("MFA challenge does not match this operation"));
+
+	// メールの要素: 送信に失敗したら 503 で code は残らない。
+	w.fail_mail = true;
+	r = mfa("email/setup", Json{{"managementToken", management1}}, token1);
+	LAPILLI_CHECK_EQ(r.status, 503);
+	// 本番扱い (is_development = false) では 5xx の文言を伏せる (Node 版の classifyError と同じ)。
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Internal server error"));
+	LAPILLI_CHECK(w.redis.get("mfa-mail:" + lapilli::crypto::sha256_hex(management1)) == std::nullopt);
+	w.fail_mail = false;
+	w.redis.command({"DEL", "mfa-limit:send-spacing:" + user_m});
+	r = mfa("email/setup", Json{{"managementToken", management1}}, token1);
+	LAPILLI_CHECK_EQ(r.status, 200);
+	LAPILLI_CHECK(r.body["sent"] == true);
+	LAPILLI_CHECK(w.mails.back().to == "mona@example.com");
+	const std::string mail_code = last_mail_code();
+	LAPILLI_CHECK_EQ(mail_code.size(), std::size_t(6));
+	r = mfa("email/enable", Json{{"managementToken", management1}, {"code", mail_code == "000000" ? "111111" : "000000"}}, token1);
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Invalid or expired MFA code"));
+	w.db.query("INSERT INTO refresh_sessions (auth_epoch, id, user_id, refresh_token, expires_at) "
+	           "VALUES (0, gen_random_uuid(), $1, 'mona-refresh', now() + interval '1 day')", {user_m});
+	r = mfa("email/enable", Json{{"managementToken", management1}, {"code", mail_code}}, token1);
+	LAPILLI_CHECK_EQ(r.status, 200);
+	LAPILLI_CHECK(r.body["updated"] == true);
+	// 要素を変えたら refresh session を消し、mfa_revision が進んで前のトークンは使えない。
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM refresh_sessions WHERE user_id = $1", {user_m}).empty());
+	LAPILLI_CHECK_EQ(get("/api/auth/mfa/status", token1).status, 401);
+	// 券は使い切り。
+	LAPILLI_CHECK_EQ(mfa("email/enable", Json{{"managementToken", management1}, {"code", mail_code}}, token1).status, 401);
+
+	// MFA が有効なら、管理の開始はパスワードの後に MFA を求める。
+	const std::string token2 = current_token(user_m);
+	r = mfa("manage/begin", Json{{"password", "mona-password"}}, token2);
+	LAPILLI_CHECK_EQ(r.status, 200);
+	LAPILLI_CHECK(r.body["mfaRequired"] == true);
+	LAPILLI_CHECK(r.body["mfaMethods"] == Json::array({"email"}));
+	const std::string challenge = r.body["mfaToken"].get<std::string>();
+	r = mfa("manage/send-code", Json{{"mfaToken", challenge}, {"method", "totp"}}, token2);
+	LAPILLI_CHECK_EQ(r.status, 400);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("An enabled email MFA factor is required"));
+	w.redis.command({"DEL", "mfa-limit:send-spacing:" + user_m});
+	LAPILLI_CHECK_EQ(mfa("manage/send-code", Json{{"mfaToken", challenge}, {"method", "email"}}, token2).status, 200);
+	r = mfa("manage/verify", Json{{"mfaToken", challenge}, {"method", "email"}, {"code", last_mail_code()}}, token2);
+	LAPILLI_CHECK_EQ(r.status, 200);
+	const std::string management2 = r.body["managementToken"].get<std::string>();
+
+	// TOTP: setup は同じ券の間は同じ秘密鍵を返す。
+	r = mfa("totp/setup", Json{{"managementToken", management2}}, token2);
+	LAPILLI_CHECK_EQ(r.status, 200);
+	const std::string secret = r.body["secret"].get<std::string>();
+	LAPILLI_CHECK(r.body["provisioningUri"].get<std::string>().find("otpauth://totp/Cernere%3Amona%40example.com?secret=" + secret) == 0);
+	LAPILLI_CHECK(mfa("totp/setup", Json{{"managementToken", management2}}, token2).body["secret"] == secret);
+	r = mfa("totp/enable", Json{{"managementToken", management2}, {"code", "12345"}}, token2);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Invalid Authenticator code"));
+	const std::int64_t step = current_step();
+	r = mfa("totp/enable", Json{{"managementToken", management2}, {"code", app::totp_code_at(secret, step)}}, token2);
+	LAPILLI_CHECK_EQ(r.status, 200);
+	const auto row = w.db.query("SELECT totp_secret, totp_enabled, mfa_methods::text AS m, mfa_revision FROM users WHERE id = $1", {user_m});
+	LAPILLI_CHECK(row.at(0, "totp_secret")->rfind("v1:", 0) == 0); // 保存は secret-box の暗号文
+	LAPILLI_CHECK(row.at(0, "totp_enabled") == std::optional<std::string>("t"));
+	LAPILLI_CHECK(lapilli::json::parse(*row.at(0, "m")) == Json::array({"email", "totp"}));
+	LAPILLI_CHECK(row.at(0, "mfa_revision") == std::optional<std::string>("2"));
+	r = get("/api/auth/mfa/status", current_token(user_m));
+	LAPILLI_CHECK(r.body["methods"] == Json::array({"totp", "email"}));
+
+	// REST の verify: TOTP でトークン対。使った step は 2 度目に通らない。
+	const app::MfaUser mu = app::load_mfa_user(w.db, user_m);
+	Json record = Json{{"userId", user_m}, {"snapshot", app::mfa_snapshot(mu)}, {"purpose", "rest"}, {"binding", nullptr},
+	                   {"projectKey", nullptr}, {"mfaRevision", mu.mfa_revision}, {"onsite", nullptr}};
+	const std::string rest = app::issue_mfa_ticket(w.redis, record);
+	r = mfa("verify", Json{{"mfaToken", rest}, {"method", "totp"}, {"code", app::totp_code_at(secret, step)}});
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Invalid or already used Authenticator code. Wait for the next code."));
+	r = mfa("verify", Json{{"mfaToken", rest}, {"method", "totp"}, {"code", app::totp_code_at(secret, step + 1)}});
+	LAPILLI_CHECK_EQ(r.status, 200);
+	LAPILLI_CHECK(r.body["userId"] == user_m);
+	LAPILLI_CHECK(r.body["user"]["email"] == "mona@example.com");
+	LAPILLI_CHECK(r.body["authEpoch"] == 0);
+	const auto claims = core::jwt::verify_hs256(r.body["accessToken"].get<std::string>(), w.config.jwt_secret, core::now_ms() / 1000);
+	LAPILLI_CHECK(claims["authentication"]["amr"] == Json::array({"pwd", "otp", "mfa"}));
+	LAPILLI_CHECK(claims["authentication"]["revision"] == 2);
+	LAPILLI_CHECK_EQ(post("/api/auth/refresh", Json{{"refreshToken", r.body["refreshToken"]}}.dump()).status, 200);
+	LAPILLI_CHECK_EQ(mfa("verify", Json{{"mfaToken", rest}, {"method", "totp"}, {"code", app::totp_code_at(secret, step + 1)}}).status, 401);
+}
+
+LAPILLI_TEST("mfa: attempt limits, malformed requests, settings change invalidates tickets, phase-3 parts are 501") {
+	auto& w = world();
+	const app::MfaUser mu = app::load_mfa_user(w.db, user_m);
+	Json record = Json{{"userId", user_m}, {"snapshot", app::mfa_snapshot(mu)}, {"purpose", "rest"}, {"binding", nullptr},
+	                   {"projectKey", nullptr}, {"mfaRevision", mu.mfa_revision}, {"onsite", nullptr}};
+	// 1 枚の券で間違えられるのは 5 回まで。
+	const std::string t = app::issue_mfa_ticket(w.redis, record);
+	int unauthorized = 0;
+	for (int i = 0; i < 5; ++i) {
+		if (mfa("verify", Json{{"mfaToken", t}, {"method", "totp"}, {"code", "999999"}}).status == 401) ++unauthorized;
+	}
+	LAPILLI_CHECK_EQ(unauthorized, 5);
+	auto r = mfa("verify", Json{{"mfaToken", t}, {"method", "totp"}, {"code", "999999"}});
+	LAPILLI_CHECK_EQ(r.status, 429);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("MFA attempt limit reached. Please wait before retrying."));
+
+	// 形の誤り。
+	LAPILLI_CHECK_EQ(error_of(post("/api/auth/mfa/verify", "{nope")), std::string("Invalid JSON"));
+	LAPILLI_CHECK_EQ(error_of(mfa("verify", Json{{"mfaToken", t}, {"extra", true}})), std::string("Invalid MFA request"));
+	LAPILLI_CHECK_EQ(error_of(mfa("verify", Json{{"mfaToken", t}})), std::string("MFA method is required"));
+	LAPILLI_CHECK_EQ(error_of(mfa("verify", Json{{"mfaToken", "mfa_short"}, {"method", "totp"}})), std::string("MFA challenge is invalid or expired"));
+	LAPILLI_CHECK_EQ(post("/api/auth/mfa/nope", "{}").status, 404);
+	// 中身の壊れた券は 401。
+	const std::string broken = "mfa_" + std::string(43, 'B');
+	w.redis.set_ex("mfa-ticket:" + lapilli::crypto::sha256_hex(broken), R"({"userId":"x"})", 60);
+	LAPILLI_CHECK_EQ(error_of(mfa("verify", Json{{"mfaToken", broken}, {"method", "totp"}, {"code", "123456"}})), std::string("MFA challenge is invalid"));
+
+	// 券を出した後に設定が変わったら 409。
+	const std::string t2 = app::issue_mfa_ticket(w.redis, record);
+	w.db.query("UPDATE users SET email = 'mona2@example.com' WHERE id = $1", {user_m});
+	r = mfa("verify", Json{{"mfaToken", t2}, {"method", "email"}, {"code", "123456"}});
+	LAPILLI_CHECK_EQ(r.status, 409);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Authentication settings changed. Start again."));
+	w.db.query("UPDATE users SET email = 'mona@example.com' WHERE id = $1", {user_m});
+
+	// 段階 3 へ回した部分。
+	r = mfa("onsite/start", Json{{"mfaToken", t}});
+	LAPILLI_CHECK_EQ(r.status, 501);
+	r = request(http::verb::post, "/api/auth/mfa/manage/begin", "{}", current_token(user_m), "", "proof-from-passkey");
+	LAPILLI_CHECK_EQ(r.status, 501);
 }

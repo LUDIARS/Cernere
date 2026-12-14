@@ -32,6 +32,17 @@ struct Config {
 	std::optional<core::paseto::Keyset> paseto;
 	/** CERNERE_SECRET_KEY (secret-box)。無ければ暗号化した値を読み書きする機能は失敗する (Node 版と同じく fail-closed)。 */
 	std::optional<core::secret_box::Key> secret_key;
+	// メール (auth/mailer.ts・auth/mfa-mail.ts)。AWS_SES_ENABLED なら SES、それ以外は SMTP。
+	bool aws_ses_enabled = false;
+	std::string aws_region = "ap-northeast-1";
+	std::string aws_ses_from_email = "noreply@example.com";
+	std::string smtp_host = "localhost";
+	int smtp_port = 1025;
+	std::string smtp_user;
+	std::string smtp_pass;
+	std::string mail_from = "noreply@cernere.local";
+	/** isMfaMailConfigured: 送り元を env で明示したときだけ true (既定値では送らない)。 */
+	bool mfa_mail_configured = false;
 };
 
 /** 環境変数から読む。足りない・不正なら core::ConfigError (起動を拒否する)。 */

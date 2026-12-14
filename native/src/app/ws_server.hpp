@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "app/config.hpp"
+#include "app/mfa.hpp"
 #include "app/dispatch.hpp"
 #include "app/project_dispatch.hpp"
 #include "app/project_registry.hpp"
@@ -47,6 +48,8 @@ struct ServerDeps {
 	SessionRegistry& registry;
 	ProjectRegistry& projects;
 	ProjectDispatcher& project_dispatcher;
+	/** MFA のメールを送る (段階 3 までは空。空ならメールの要素は 501)。 */
+	MailSender mail = {};
 };
 
 class WsServer {

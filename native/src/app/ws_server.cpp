@@ -1,5 +1,6 @@
 #include "app/ws_server.hpp"
 
+#include <array>
 #include <atomic>
 #include <deque>
 #include <functional>
@@ -491,8 +492,7 @@ private:
 				if (msg->module != "auth") {
 					send(core::ws::error_message("guest_restricted", "Guest sessions can only use 'auth' module. Got '" + msg->module + "'"));
 				} else {
-					// ゲストの auth.mfa-verify / mfa-send-code (昇格) は段階 2 (PORTING.md §3.2)。
-					send(core::ws::error_message("auth_error", "Guest authentication is not available in this server build"));
+					handle_guest_auth(*msg);
 				}
 			}
 			return;
@@ -516,6 +516,98 @@ private:
 		case Type::unknown:
 			return;
 		}
+	}
+
+	/**
+	 * ws/guest.ts handleGuestAuthCommand + handler.ts の昇格。mfa-verify が通れば新しいセッションを作り、
+	 * 同じ接続のまま認証済みにする (authenticated)。失敗は auth_error。
+	 */
+	void handle_guest_auth(const core::ws::ClientMessage& msg) {
+		Json result;
+		try {
+			result = guest_auth_command(msg.action, msg.payload);
+		} catch (const std::exception& e) {
+			send(core::ws::error_message("auth_error", guest_error_message(e)));
+			return;
+		}
+		const auto str = [&result](const char* k) -> std::string {
+			const auto it = result.find(k);
+			return it != result.end() && it->is_string() ? it->get<std::string>() : std::string();
+		};
+		const std::string user_id = str("userId");
+		const std::string access_token = str("accessToken");
+		const std::string refresh_token = str("refreshToken");
+		if (user_id.empty() || access_token.empty() || refresh_token.empty()) {
+			send(core::ws::module_response("auth", msg.action, std::move(result)));
+			return;
+		}
+		if (closed_.load()) return;
+		const std::string new_session_id = random_uuid();
+		const auto now = core::now_ms();
+		UserFullState state;
+		try {
+			server_->deps.sessions.put_session(new_session_id, user_id, now + session_ttl_secs * 1000, access_token);
+			state.user_id = user_id;
+			state.session_id = new_session_id;
+			state.last_ping_at = static_cast<double>(now / 1000);
+		} catch (const std::exception& e) {
+			send(core::ws::error_message("auth_error", guest_error_message(e)));
+			return;
+		}
+		if (id_.guest_source) {
+			server_->guests.release(*id_.guest_source);
+			id_.guest_source.reset();
+		}
+		id_.user_id = user_id;
+		id_.session_id = new_session_id;
+		promoted_.store(true);
+		server_->deps.registry.register_session(new_session_id, user_id, self_as<WsSession>());
+		try {
+			server_->deps.sessions.set_user_state(state);
+		} catch (const std::exception& e) {
+			log_line(std::string("[ws] set_user_state failed: ") + e.what());
+		}
+		Json authenticated = Json::object();
+		authenticated["type"] = "authenticated";
+		authenticated["session_id"] = new_session_id;
+		authenticated["user_state"] = state.to_json();
+		authenticated["access_token"] = access_token;
+		authenticated["refresh_token"] = refresh_token;
+		send(authenticated);
+		log_line("[ws] guest promoted user=" + user_id + " sid=" + new_session_id);
+		on_strand([self = self_as<WsSession>()] {
+			self->guest_timer_.cancel();
+			self->arm_ping();
+		});
+	}
+
+	Json guest_auth_command(const std::string& action, const Json& payload) {
+		if (payload.is_null()) throw AppError(400, "Payload required");
+		if (action == "register" || action == "login") {
+			throw AppError(410, "This sign-in method has been retired. Sign in with a passkey. (password)", "login_method_retired");
+		}
+		MfaDeps mfa{server_->deps.db, server_->deps.redis, server_->deps.config, server_->deps.mail};
+		const auto field = [](const Json& p, const char* k) {
+			const auto it = p.find(k);
+			return it != p.end() && it->is_string() ? it->get<std::string>() : std::string();
+		};
+		if (action == "mfa-verify") {
+			const Json input = parse_mfa_input(payload);
+			return verify_mfa_challenge(mfa, field(input, "mfaToken"), require_mfa_method(input), field(input, "code"), "guest",
+			                            std::nullopt, std::nullopt,
+			                            [&mfa](const MfaUser& u, io::Database& tx, const Json& a) { return issue_mfa_login(mfa, u, tx, a); });
+		}
+		if (action == "mfa-send-code") {
+			const Json input = parse_mfa_input(payload);
+			send_mfa_challenge_code(mfa, field(input, "mfaToken"), require_mfa_method(input), "guest");
+			return Json::object();
+		}
+		throw AppError(400, "Guest auth action '" + action + "' not supported. Use 'register' or 'login'.");
+	}
+
+	/** Node 版は err.message をそのまま返す。ここでは業務エラーの文言だけ返し、DB などの内部の文言は伏せる (PORTING.md §4)。 */
+	std::string guest_error_message(const std::exception& e) const {
+		return classify_error(e, server_->deps.config.is_development).message;
 	}
 
 	void handle_module_request(const core::ws::ClientMessage& msg) {
@@ -597,7 +689,8 @@ private:
 	asio::steady_timer guest_timer_;
 	// worker の待ち行列の中だけで触る (待ち行列の mutex が順序を作る)。
 	Identity id_;
-	bool promoted_ = false;
+	// guest_timer_ (strand) からも読むので atomic。
+	std::atomic<bool> promoted_{false};
 };
 
 // ── /ws/project の 1 接続 (ws/project-handler.ts) ──────────────
@@ -760,6 +853,7 @@ private:
 		Request req = parser_->release();
 		if (websocket::is_upgrade(req)) return handle_upgrade(std::move(req));
 		if (auto action = auth_action(req)) return handle_auth(std::move(req), std::move(*action));
+		if (auto action = mfa_action(req)) return handle_mfa(std::move(req), std::move(*action));
 		if (req.method() == http::verb::get && std::string(req.target()).substr(0, std::string(req.target()).find('?')) == "/api/auth/me") {
 			return handle_auth(std::move(req), std::string());
 		}
@@ -808,6 +902,45 @@ private:
 		if (action.empty()) return std::nullopt;
 		if (action.find('/') != std::string::npos && action != "exchange/self" && action != "code/exchange") return std::nullopt;
 		return action;
+	}
+
+	// /api/auth/mfa/* (http/mfa-routes.ts): GET status と POST の決まった action だけ。
+	static std::optional<std::string> mfa_action(const Request& req) {
+		const std::string target(req.target());
+		const std::string path = target.substr(0, target.find('?'));
+		constexpr std::string_view prefix = "/api/auth/mfa/";
+		if (path.rfind(prefix, 0) != 0) return std::nullopt;
+		std::string action = path.substr(prefix.size());
+		if (req.method() == http::verb::get) return action == "status" ? std::optional<std::string>(action) : std::nullopt;
+		if (req.method() != http::verb::post) return std::nullopt;
+		static const std::array<std::string_view, 12> posts = {"send-code", "verify", "onsite/start", "manage/begin", "manage/verify",
+		                                                        "manage/send-code", "totp/setup", "totp/enable", "totp/disable",
+		                                                        "email/setup", "email/enable", "email/disable"};
+		if (std::find(posts.begin(), posts.end(), action) == posts.end()) return std::nullopt;
+		return action;
+	}
+
+	void handle_mfa(Request req, std::string action) {
+		const Config& config = server_->deps.config;
+		const std::string cf(req["cf-connecting-ip"]);
+		auto ip = core::resolve_client_ip(peer_address(stream_.socket()),
+		                                  cf.empty() ? std::nullopt : std::optional<std::string_view>(cf), config.trusted_proxies);
+		auto self = shared_from_this();
+		auto request = std::make_shared<Request>(std::move(req));
+		asio::post(server_->pool(), [self, request, action = std::move(action), ip = std::move(ip)] {
+			auto& deps = self->server_->deps;
+			MfaDeps mfa{deps.db, deps.redis, deps.config, deps.mail};
+			const bool post = request->method() == http::verb::post;
+			auto reply = std::make_shared<MfaHttpReply>(run_mfa_route(mfa, action, post, request->body(),
+			                                                          std::string(request->base()[http::field::authorization]),
+			                                                          std::string(request->base()["x-cernere-action-proof"]), ip));
+			asio::post(self->stream_.get_executor(), [self, request, reply] {
+				Response res = json_response(self->server_->deps.config, static_cast<http::status>(reply->status), reply->body,
+				                             request->version(), request->keep_alive());
+				res.set(http::field::cache_control, "no-store");
+				self->write(std::move(res));
+			});
+		});
 	}
 
 	// action が空なら GET /api/auth/me。
