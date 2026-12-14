@@ -1,0 +1,5 @@
+# OpenSSL 3 keeps per-thread state (ERR stack, the public/private DRBG) for every thread that touches it.
+# The server's I/O and worker threads live as long as the process and call OPENSSL_thread_stop() on the
+# way out, but LeakSanitizer still reports part of that state. It does not grow with traffic, so it is
+# suppressed here only for OpenSSL itself; leaks in Cernere or Lapilli code are still reported.
+leak:libcrypto.so

@@ -1,0 +1,34 @@
+#pragma once
+// 実際の Redis / Postgres を使うテストの共通部品。必要な環境変数が無ければ 77 で終わる (ctest の skip)。
+//   CR_TEST_REDIS_URL     例: redis://127.0.0.1:6379/15 (このテストは使う DB を書き換える)
+//   CR_TEST_DATABASE_URL  例: postgres://cernere@127.0.0.1:55432/cernere_test (public schema を作り直す)
+//   CR_MIGRATIONS_DIR     ctest が渡す (リポジトリの migrations/)
+
+#include <cstdlib>
+#include <iostream>
+#include <string>
+
+namespace cr::test {
+
+inline std::string env_or_empty(const char* key) {
+	const char* v = std::getenv(key); // NOLINT(concurrency-mt-unsafe)
+	return v == nullptr ? std::string() : std::string(v);
+}
+
+struct RequireEnv {
+	RequireEnv(std::initializer_list<const char*> keys) {
+		for (const char* key : keys) {
+			if (env_or_empty(key).empty()) {
+				std::cout << "skip: " << key << " is not set\n";
+				std::exit(77); // NOLINT(concurrency-mt-unsafe)
+			}
+		}
+	}
+};
+
+// 空の DB で飛ばす migration のまとまり。075〜079 (GLab 統合) は利用先の登録状態 (glab が active) を前提にしており、
+// 空の DB では Node のランナーでも P0001 で止まる。本番と同じく CERNERE_MIGRATIONS_SKIP=glab で飛ばす
+// (migrations/consumer-migrations.json、PORTING.md §2.4)。
+inline constexpr const char* kFreshDbSkip = "glab";
+
+} // namespace cr::test

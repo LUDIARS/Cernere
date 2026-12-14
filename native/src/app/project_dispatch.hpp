@@ -1,0 +1,72 @@
+#pragma once
+// /ws/project の要求の分配 (server/src/ws/project-dispatch.ts) と、project トークンの検証
+// (ws/project-handler.ts resolveProjectWsAuth・project/project-credential-state.ts)。
+//
+// project は userId を明示して呼ぶ。project_key は接続 (トークン) に結び付いたもので、payload からは変えられない。
+
+#include <functional>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+
+#include "app/config.hpp"
+#include "app/project_registry.hpp"
+#include "io/pg.hpp"
+#include "lapilli/json.hpp"
+
+namespace cr::app {
+
+using Json = lapilli::json::Json;
+
+struct ProjectCommandContext {
+	const std::string& project_key;
+	io::Database& db;
+	const Config& config;
+	ProjectRegistry& projects;
+};
+
+using ProjectHandler = std::function<Json(ProjectCommandContext& ctx, const Json& payload)>;
+
+class ProjectDispatcher {
+public:
+	void add(const std::string& module, const std::string& action, ProjectHandler handler);
+	/** Node 版にあって未移植のコマンド (501 の文言で断る)。module だけを渡すと、その module の全 action。 */
+	void add_unported(const std::string& module, const std::string& action = {});
+	/** 失敗は AppError / io::DbError など (呼び出し側で public_project_command_error に)。 */
+	Json dispatch(ProjectCommandContext& ctx, const std::string& module, const std::string& action, const Json& payload) const;
+
+private:
+	std::map<std::string, ProjectHandler> handlers_;
+	std::set<std::string> unported_;
+	std::set<std::string> unported_modules_;
+};
+
+struct ProjectClaims {
+	std::string client_id;
+	std::string project_key;
+	std::int64_t credential_generation = 0;
+	std::int64_t exp = 0;
+};
+
+/** isCurrentProjectCredential: 有効で、client_id・key・世代がすべて今の値と一致するか。 */
+bool is_current_project_credential(io::Database& db, const std::string& client_id, const std::string& project_key,
+                                   std::int64_t credential_generation);
+
+/** verifyProjectToken: 署名・tokenType・クレームの形だけ (DB に触れない)。合わなければ nullopt。 */
+std::optional<ProjectClaims> verify_project_token_claims(const Config& config, std::string_view token, std::int64_t now_secs);
+
+/**
+ * resolveProjectWsAuth: 署名・tokenType・クレームの形 → DB の今の資格情報との一致。
+ * 合わなければ nullopt。DB の障害は投げる (Node 版は null = 401 にしていた。PORTING.md §4)。
+ */
+std::optional<ProjectClaims> resolve_project_auth(io::Database& db, const Config& config, const std::optional<std::string>& token,
+                                                  std::int64_t now_secs);
+
+/** publicProjectCommandError: voluptas_survey は固定文言、DB / Redis の障害は文言を出さない、それ以外は例外の文言。 */
+std::string public_project_command_error(const std::string& module, const std::exception& error);
+
+/** 移植済みの project コマンドを登録する。 */
+void register_project_ws_commands(ProjectDispatcher& dispatcher);
+
+} // namespace cr::app

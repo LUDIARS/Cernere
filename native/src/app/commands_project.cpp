@@ -1,0 +1,240 @@
+// /auth WS の project_definition / org_project (server/src/commands.ts projectDefCmd / orgProjectCmd)。
+//
+// 削除系 (project_definition.delete・org_project.disable) は action proof が要るので段階 3 まで 501。
+
+#include "app/command_util.hpp"
+#include "app/commands_self.hpp"
+#include "core/time.hpp"
+
+namespace cr::app {
+
+namespace {
+
+using namespace cmd;
+
+const std::string definition_columns = "id::text AS id, code, name, data_schema::text AS data_schema, commands::text AS commands, "
+                                       "plugin_repository, " +
+                                       iso("created_at") + " AS created_at, " + iso("updated_at") + " AS updated_at";
+
+/** drizzle の select() と同じキー (schema の宣言順)。 */
+Json definition_json(const io::PgRows& rows, std::size_t i) {
+	Json d = Json::object();
+	d["id"] = rows.at(i, "id").value_or("");
+	d["code"] = rows.at(i, "code").value_or("");
+	d["name"] = rows.at(i, "name").value_or("");
+	d["dataSchema"] = parse_jsonb(rows.at(i, "data_schema"));
+	d["commands"] = parse_jsonb(rows.at(i, "commands"));
+	d["pluginRepository"] = rows.at(i, "plugin_repository").value_or("");
+	d["createdAt"] = rows.at(i, "created_at").value_or("");
+	d["updatedAt"] = rows.at(i, "updated_at").value_or("");
+	return d;
+}
+
+void require_system_admin(CommandContext& ctx) {
+	if (!is_effective_admin(ctx.db, ctx.user_id)) throw AppError(403, "System admin required");
+}
+
+/** p[key] ?? fallback (null / 未指定なら fallback) を JSON 文字列に。 */
+std::string json_or(const Json& p, const char* key, const Json& fallback) {
+	const Json* v = field(p, key);
+	return lapilli::json::stringify(v && !v->is_null() ? *v : fallback);
+}
+
+Json definition_list(CommandContext& ctx, const Json&) {
+	const auto rows = ctx.db.query("SELECT " + definition_columns + " FROM project_definitions");
+	Json out = Json::array();
+	for (std::size_t i = 0; i < rows.size(); ++i) out.push_back(definition_json(rows, i));
+	return out;
+}
+
+Json definition_get(CommandContext& ctx, const Json& p) {
+	const std::string id = require_str(p, "id");
+	if (!is_uuid(id)) throw AppError(404, "Project definition not found");
+	const auto rows = ctx.db.query("SELECT " + definition_columns + " FROM project_definitions WHERE id = $1 LIMIT 1", {id});
+	if (rows.empty()) throw AppError(404, "Project definition not found");
+	return definition_json(rows, 0);
+}
+
+Json definition_create(CommandContext& ctx, const Json& p) {
+	require_system_admin(ctx);
+	const std::string code = require_str(p, "code");
+	const std::string name = require_str(p, "name");
+	const Json* plugin = field(p, "pluginRepository");
+	const std::string id = random_uuid();
+	try {
+		ctx.db.query("INSERT INTO project_definitions (id, code, name, data_schema, commands, plugin_repository, created_at, updated_at) "
+		             "VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, now(), now())",
+		             {id, code, name, json_or(p, "dataSchema", Json::object()), json_or(p, "commands", Json::array()),
+		              plugin && plugin->is_string() ? plugin->get<std::string>() : std::string()});
+	} catch (const io::DbError& e) {
+		// Node 版は Postgres の文言をそのまま返す。C++ 版は重複を 409 にする (PORTING.md §4)。
+		if (e.sqlstate() == "23505") throw AppError(409, "Project definition code already exists");
+		throw;
+	}
+	return Json{{"id", id}};
+}
+
+Json definition_update(CommandContext& ctx, const Json& p) {
+	require_system_admin(ctx);
+	const std::string id = require_str(p, "id");
+	const std::string name = require_str(p, "name");
+	if (!is_uuid(id)) return Json{{"ok", true}}; // 該当なし (Node 版の「0 行の更新」と同じ結果)
+	io::PgParams params{id, name, json_or(p, "dataSchema", Json::object()), json_or(p, "commands", Json::array())};
+	std::string sets = "name = $2, data_schema = $3::jsonb, commands = $4::jsonb, updated_at = now()";
+	// optStr が undefined なら drizzle は列を書かない (元の値のまま)。
+	if (const Json* plugin = field(p, "pluginRepository"); plugin && plugin->is_string()) {
+		params.emplace_back(plugin->get<std::string>());
+		sets += ", plugin_repository = $5";
+	}
+	ctx.db.query("UPDATE project_definitions SET " + sets + " WHERE id = $1", params);
+	return Json{{"ok", true}};
+}
+
+std::optional<std::string> member_role(CommandContext& ctx, const std::string& org_id) {
+	if (!is_uuid(org_id)) return std::nullopt;
+	const auto rows = ctx.db.query("SELECT role FROM organization_members WHERE organization_id = $1 AND user_id = $2 LIMIT 1",
+	                               {org_id, ctx.user_id});
+	if (rows.empty()) return std::nullopt;
+	return rows.at(0, "role");
+}
+
+Json org_project_list(CommandContext& ctx, const Json& p) {
+	const std::string org_id = require_str(p, "organizationId");
+	// requireOrgVisibility: メンバーか system admin。どちらでもなければ組織の有無も明かさない 404。
+	if (!member_role(ctx, org_id) && !is_effective_admin(ctx.db, ctx.user_id)) throw AppError(404, "Organization not found");
+	if (!is_uuid(org_id)) return Json::array();
+	const auto rows = ctx.db.query("SELECT d.id::text AS id, d.code, d.name, d.data_schema::text AS data_schema, "
+	                               "d.commands::text AS commands, d.plugin_repository, " +
+	                                   iso("d.created_at") + " AS created_at, " + iso("d.updated_at") +
+	                                   " AS updated_at FROM organization_projects op "
+	                                   "JOIN project_definitions d ON d.id = op.project_definition_id WHERE op.organization_id = $1",
+	                               {org_id});
+	Json out = Json::array();
+	for (std::size_t i = 0; i < rows.size(); ++i) out.push_back(definition_json(rows, i));
+	return out;
+}
+
+Json org_project_enable(CommandContext& ctx, const Json& p) {
+	const std::string org_id = require_str(p, "organizationId");
+	// requireOrgManager: owner / admin / maintainer / leader か、非メンバーの system admin。
+	const auto role = member_role(ctx, org_id);
+	const bool manager = role ? (*role == "owner" || *role == "admin" || *role == "maintainer" || *role == "leader")
+	                          : is_effective_admin(ctx.db, ctx.user_id);
+	if (!manager) throw AppError(403, "Insufficient organization permissions");
+	const std::string definition_id = require_str(p, "projectDefinitionId");
+	if (!is_uuid(org_id)) throw AppError(404, "Organization not found");
+	if (!is_uuid(definition_id)) throw AppError(404, "Project definition not found");
+	try {
+		ctx.db.query("INSERT INTO organization_projects (organization_id, project_definition_id) VALUES ($1, $2)", {org_id, definition_id});
+	} catch (const io::DbError& e) {
+		// Node 版は Postgres の文言をそのまま返す。C++ 版は重複を 409、参照先が無いものを 404 にする (PORTING.md §4)。
+		if (e.sqlstate() == "23505") throw AppError(409, "Project is already enabled for this organization");
+		if (e.sqlstate() == "23503") throw AppError(404, "Organization or project definition not found");
+		throw;
+	}
+	return Json{{"ok", true}};
+}
+
+// ── managed_project (利用者の /auth から見る一覧と詳細) ───────────
+
+Json iso_or_null(const std::optional<std::int64_t>& ms) { return ms ? Json(core::to_iso8601(*ms)) : Json(nullptr); }
+
+/** extractFrontendUrl: schema_definition.endpoint.frontend_url が空でない文字列なら、それ以外は null。 */
+Json frontend_url(const Json& def) {
+	if (!def.is_object()) return nullptr;
+	const auto endpoint = def.find("endpoint");
+	if (endpoint == def.end() || !endpoint->is_object()) return nullptr;
+	const auto url = endpoint->find("frontend_url");
+	if (url == endpoint->end() || !url->is_string() || url->get_ref<const std::string&>().empty()) return nullptr;
+	return *url;
+}
+
+Json managed_list(CommandContext& ctx, const Json&) {
+	const auto rows = ctx.db.query("SELECT key, name, description, is_active, " + iso("created_at") +
+	                               " AS created_at, schema_definition::text AS schema_definition FROM managed_projects");
+	// 接続の登録簿 (このプロセスの /ws/project) から状態を足す。
+	const auto status = ctx.projects ? ctx.projects->all_status() : std::map<std::string, ProjectStatus>{};
+	Json out = Json::array();
+	for (std::size_t i = 0; i < rows.size(); ++i) {
+		const std::string key = rows.at(i, "key").value_or("");
+		Json p = Json::object();
+		p["key"] = key;
+		p["name"] = rows.at(i, "name").value_or("");
+		p["description"] = rows.at(i, "description").value_or("");
+		p["isActive"] = rows.at(i, "is_active") == std::optional<std::string>("t");
+		p["createdAt"] = rows.at(i, "created_at").value_or("");
+		p["frontendUrl"] = frontend_url(parse_jsonb(rows.at(i, "schema_definition")));
+		const auto s = status.find(key);
+		p["connectionCount"] = s == status.end() ? 0 : s->second.connection_count;
+		p["lastConnectedAt"] = s == status.end() ? Json(nullptr) : iso_or_null(s->second.last_connected_at_ms);
+		p["lastDisconnectedAt"] = s == status.end() ? Json(nullptr) : iso_or_null(s->second.last_disconnected_at_ms);
+		out.push_back(std::move(p));
+	}
+	return out;
+}
+
+/** user_data.columns を module ごとに ({name, type, description}。無い項目はキーごと出さない)。 */
+Json columns_by_module(const Json& def) {
+	Json out = Json::object();
+	if (!def.is_object()) return out;
+	const auto user_data = def.find("user_data");
+	if (user_data == def.end() || !user_data->is_object()) return out;
+	const auto columns = user_data->find("columns");
+	if (columns == user_data->end() || !columns->is_object()) return out;
+	for (const auto& [name, col] : columns->items()) {
+		std::string module = "default";
+		Json entry{{"name", name}};
+		if (col.is_object()) {
+			if (const auto m = col.find("module"); m != col.end() && !m->is_null()) module = m->is_string() ? m->get<std::string>() : m->dump();
+			if (const auto t = col.find("type"); t != col.end()) entry["type"] = *t;
+			if (const auto d = col.find("description"); d != col.end()) entry["description"] = *d;
+		}
+		if (!out.contains(module)) out[module] = Json::array();
+		out[module].push_back(std::move(entry));
+	}
+	return out;
+}
+
+Json managed_get(CommandContext& ctx, const Json& p) {
+	const std::string key = require_str(p, "key");
+	const auto rows = ctx.db.query("SELECT key, name, description, client_id, schema_definition::text AS schema_definition, is_active, " +
+	                                   iso("created_at") + " AS created_at, " + iso("updated_at") +
+	                                   " AS updated_at FROM managed_projects WHERE key = $1 LIMIT 1",
+	                               {key});
+	if (rows.empty()) throw AppError(404, "Project not found");
+	const Json def = parse_jsonb(rows.at(0, "schema_definition"));
+	Json out = Json::object();
+	out["key"] = rows.at(0, "key").value_or("");
+	out["name"] = rows.at(0, "name").value_or("");
+	out["description"] = rows.at(0, "description").value_or("");
+	out["clientId"] = rows.at(0, "client_id").value_or("");
+	out["schemaDefinition"] = def;
+	out["columnsByModule"] = columns_by_module(def);
+	out["isActive"] = rows.at(0, "is_active") == std::optional<std::string>("t");
+	out["createdAt"] = rows.at(0, "created_at").value_or("");
+	out["updatedAt"] = rows.at(0, "updated_at").value_or("");
+	return out;
+}
+
+} // namespace
+
+void register_project_commands(Dispatcher& d) {
+	// templates / get_template は service/ のファイルと ProjectDefinition の検査、それ以外は admin・proof・データ操作で後の段階。
+	d.declare_module("managed_project", "Unknown managed_project action", true,
+	                 {"templates", "get_template", "register", "delete", "update_schema", "rotate_secret", "definition_history",
+	                  "list_optouts", "optout", "remove_optout", "my_data", "my_data_all", "overview", "open_url", "connections"});
+	d.add("managed_project", "list", managed_list);
+	d.add("managed_project", "get", managed_get);
+
+	d.declare_module("project_definition", "Unknown project_definition action", true, {"delete"});
+	d.add("project_definition", "list", definition_list);
+	d.add("project_definition", "get", definition_get);
+	d.add("project_definition", "create", definition_create);
+	d.add("project_definition", "update", definition_update);
+
+	d.declare_module("org_project", "Unknown org_project action", true, {"disable"});
+	d.add("org_project", "list", org_project_list);
+	d.add("org_project", "enable", org_project_enable);
+}
+
+} // namespace cr::app

@@ -1,0 +1,404 @@
+# Cernere サーバの C++ 移植 — 調査・棚卸しと対応表
+
+`server/` (TypeScript, 343 ファイル・約 33,400 行) を C++23 へ移す作業の正本。
+LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Discutere / Manus / Tirocinium) と同じ
+方針・同じ依存で進める。移植の目的は **外から接続を受けるプロセスから npm の依存と Node 同梱部品を外すこと**
+(脆弱性の受け口と常駐の V8 のメモリを減らす)。速度は目的ではない。
+
+- C++ サーバ: `native/build/bin/cernere-server` (段階的に Node 版の経路を置き換える。§5)
+- migration: `native/build/bin/cernere-migrate` (`migrations/*.sql` をそのまま、Node 版と同じ規則で適用)
+- Node 版 (`server/`) は全経路の移植と切り替えが済むまで消さない。2 つは同じ Postgres / Redis を共有でき、
+  同じ `JWT_SECRET` で発行・検証した JWT と Redis のセッション (`session:*` / `ustate:*`) を相互に読める。
+
+> 規約との関係: AIFormat `RULE_TECH_STACK.md` はサーバを TypeScript としている。一方で 6 サービスが既に
+> C++ (Lapilli native) へ移っており、`RULE_CODE_CPP.md` と Lapilli `spec/feature/native-common.md` がその
+> 正本になっている。Cernere の C++ 化もこの前例に従う。RULE_TECH_STACK の文言の更新は人間の判断 (§7-1)。
+
+---
+
+## 0. 調査で確かめた事実
+
+| 項目 | 確かめた内容 | 影響 |
+|---|---|---|
+| 規模 | `server/src` 343 ファイル / 約 33.4k 行。大きい順に auth 8.3k・http 5.3k・project 4.2k・ws 1.8k・db 1.6k・consent 1.6k・signup-fields 1.2k・federation 1.1k・vob 1.0k・oidc 0.9k。テストは vitest 216 ファイル・約 1,350 件 (DB / Redis は偽物) | 一度に置き換えず、段階 (§5) で受け口ごとに移す |
+| 受け口 | uWebSockets.js 1 プロセス。HTTP 約 80 経路 (アクション分配を含む)、WS 3 本 (`/auth`・`/ws/project`・`/auth/composite-ws`)、workload 用の TLS 待受 (`CERNERE_WORKLOAD_TLS_PORT`)。詳細 §3 | Boost.Beast で HTTP と WS を同じポートに持つ。workload の TLS 待受は Asio SSL |
+| `/auth` の WS モジュール | 24 モジュール・約 120 アクション (`commands.ts`)。破壊的なものは action proof (パスキーの使い捨て証明) を要求 | モジュール単位で `app/dispatch` に登録して移す。未移植のモジュールは `command_error` で明示的に断る |
+| DB | drizzle の query builder だけ (relational API 0 件)。静的 64 表 + 動的 `project_data_{slug}` 表。query の呼び出し約 525 か所、transaction 52、`FOR UPDATE` 20 以上、advisory lock 2、`SKIP LOCKED` 1 | 手書きの SQL + libpq の parameterized query。ORM は入れない |
+| Redis | pub/sub・MULTI・pipeline なし。GET / SET (EX・PX・NX・KEEPTTL) / GETDEL / DEL / EVAL (Lua 6 本) / SCAN、接続時 AUTH・SELECT。鍵の種類は約 35 (§2.3) | RESP2 の同期クライアントを自前で持つ (`io/redis`)。hiredis は入れない |
+| 暗号 | HS256 JWT・RS256 (OIDC id_token / JWKS、Google・Cloudflare の検証、GitHub App)・PASETO v4.public (Ed25519)・bcrypt (cost 12)・TOTP (HMAC-SHA1)・HKDF・AES-256-GCM・ECDH P-256・ECDSA P-256 (P1363 形式)・Ed25519 検証・SHA-256・乱数 | すべて OpenSSL 3 (`EVP_*`)。bcrypt だけは OpenSSL に無いので libxcrypt (`crypt_rn`、glibc の後継) に任せる。自前の暗号は書かない |
+| WebAuthn | `@simplewebauthn/server` v13。登録は常に `attestationType:"none"`、`residentKey`/`userVerification` は required、アルゴリズムは既定 (EdDSA / ES256 / RS256)。MDS・ルート証明書の設定なし | CBOR (attestationObject・COSE_Key) と authData の解析を自前で持つ。受け付ける形式は `none` と `packed` の自己署名に絞る案 (§7-3) |
+| メール | SES `SendEmail` (SDK) か nodemailer の SMTP。SNS (SMS) は設定項目だけで使われていない | SES は Query API + SigV4 を Lapilli の HTTP クライアントで。SMTP は最小のクライアント (STARTTLS / 465 / AUTH PLAIN・LOGIN) を自前で |
+| 外向き HTTP | GitHub / Google / Discord の OAuth、Google・Cloudflare の JWKS、Discord API、GitHub App、Excubitor Vault (loopback) | `Lapilli::net` の `fetch` (SSRF 判定・期限・上限つき) |
+| 監視の注入 | `@ludiars/log-weaver` の `contract()` は observe モードの包み (挙動を変えない) が 19 ファイル 26 か所 | 移さない (C++ ではデバッグ時の assert か golden テストで代える) |
+| ログ | `@ludiars/vestigium` (console の捕捉)、`logAuthEvent` (JSON 行 + 日付ファイル)、`operation_logs` 表 | Vestigium の C++ 版 (`Vestigium/cpp`) を使う。`operation_logs` への記録は dispatch に必ず入れる |
+| 前例との違い | Tirocinium は Cernere の **利用側** (PASETO 検証・project WS のクライアント)。Cernere は **発行側** (JWT / PASETO / OIDC 署名・セッション管理) | Tirocinium の `core/paseto` (検証) に署名を足す。WebAuthn / bcrypt / TOTP / OIDC は前例がない新規部品 |
+| Lorica の固定 | Lapilli native は Lorica `cab4f12` に固定。Lorica の main (2026-12) は `input_budget` の代入を削除しており、Lapilli の現行コードとは組み合わせられない (このセッションで確認) | Cernere も `cab4f12` (Lapilli 経由) に揃える。Lapilli 側の追随は §8 |
+
+## 1. 依存の棚卸し (移行前 → 判断)
+
+`server/package.json` の本番依存。
+
+| 直接依存 | 版 | 使い方 | 判断 | C++ での置き場所 |
+|---|---|---|---|---|
+| `uWebSockets.js` | 20.63.0 | `App` (HTTP + WS 3 本)、`SSLApp` (workload 待受) | 置き換え | `app/ws_server` (Beast HTTP/WS)、workload は Asio SSL (段階 4) |
+| `postgres` | 3.4.x | プール (max 10, idle 20 s)、`sql.unsafe`、migration 用の 1 接続 | 置き換え | `io/pg` (libpq プール)、`io/migrate` |
+| `drizzle-orm` | 0.45 | query builder・transaction・`FOR UPDATE` | 置き換え | 手書きの SQL (各ドメインの `*_repo`) |
+| `ioredis` | 5.x | 上の Redis 操作 | 置き換え | `io/redis` (RESP2) |
+| `jsonwebtoken` | 9.x | HS256 の発行・検証、RS256 の発行 (OIDC) と検証 (Google / CF / edge) | 置き換え | `core/jwt` (HS256 は済み)、RS256 は段階 3 |
+| `paseto` | 3.1.4 | v4.public の署名・検証 (kid footer、旧鍵の集合) | 置き換え | `core/paseto` (段階 2。Tirocinium の検証実装 + 署名) |
+| `bcryptjs` | 3.x | client secret の hash (cost 12)・compare、旧パスワードの compare | 置き換え | `core/bcrypt` (段階 2。libxcrypt の `crypt_rn`、`$2a$`/`$2b$`/`$2y$`。bcryptjs と 1 文字も違わないことを golden で固定) |
+| `@simplewebauthn/server` | 13.3 | 登録・認証の options 生成と検証 | 置き換え | `core/webauthn` + `core/cbor` (段階 3) |
+| `zod` | 4.x | 入力検査 (57 ファイル、`.strict()` 94 か所) | 置き換え | 手書きの検査 (未知キーの拒否を保つ) |
+| `@aws-sdk/client-ses` | 3.x | `SendEmail` 1 か所 | 置き換え | `app/mail` (SigV4 + Query API、段階 3) |
+| `nodemailer` | 9.x | SMTP 送信 | 置き換え | `app/mail` (最小の SMTP、段階 3) |
+| `uuid` | 13.x | 未使用 (`crypto.randomUUID` を使用) | 不要 | `core/uuid` (RAND_bytes の v4) |
+| `@ludiars/vestigium` | file: | console の捕捉 | 置き換え | Vestigium の C++ 版 |
+| `@ludiars/log-weaver` | file: | observe の contract | 不要 | — |
+| (Node 同梱) OpenSSL・llhttp・libuv・V8・ICU・undici など | Node 22 | — | 受け口から外す | — |
+
+### 移行後の C++ 依存 (閉じた許可リスト)
+
+| 依存 | 版 | 取得 |
+|---|---|---|
+| C++23 標準ライブラリ (`LUDIARS_CXX_STANDARD=23`。C++23 の機能は RULE_CODE_CPP §C1.7 の採否表で「採用」になるまで使わない) | GCC 13.3 | — |
+| Boost (Asio / Beast、ヘッダのみ) | 1.87.0 | Lapilli の宣言 (`boost-1.87.0-b2-nodocs.zip` SHA256 `40efbb1f…0d42`) |
+| nlohmann_json | 3.11.3 | Lapilli の宣言 (`json.tar.xz` SHA256 `d6c65aca…757d`) |
+| OpenSSL 3 | システム (Ubuntu 24.04: 3.0.13) | `find_package(OpenSSL 3)` |
+| libpq | システム (16.x) | `find_package(PostgreSQL)` |
+| libxcrypt (`libcrypt`) | システム (Ubuntu 24.04: 4.4.36) | `find_library(crypt)`。bcrypt だけに使う (Linux。Windows には無い → §7-10) |
+| Lorica | `cab4f12086e30484f249d1b4aa479bf7cdec13a9` | Lapilli 経由 |
+| Lapilli native | `f4aa7d5595478b1ff5208d9cd588f51432df95fb` | FetchContent か `-DLAPILLI_SOURCE_DIR` |
+
+hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない (bcrypt は OS の libxcrypt を使う) (前例と同じ「外から取ってくるコードは入れない」)。
+
+### C++ 化の方針 (2026-12-13 に決定)
+
+- **Portus と Lorica は、サービスごとに必要なものを使う。**
+  - Lorica は段階 1 から使っている (`Lorica::boundary` と `lorica_harden_target`)。
+  - Portus は段階 2 以降で、Portus にある部品が要るところに使う。候補は次の 2 つ。
+    - `portus/aws` (SigV4): SES でのメール送信。§7-4 の資格情報の連鎖も Portus の認証情報チェーンに合わせる。
+    - `portus/net` (タイムアウト・リダイレクト禁止・証明書検証つきの HTTPS クライアント): OAuth のトークン交換、
+      Google / GitHub / Cloudflare の JWKS 取得、Discord / GitHub App の呼び出し。
+  - 段階 1 の HTTP / WS 待ち受け・Redis・libpq は Lapilli / Boost.Beast のまま置き換えない。
+    Portus の WS 待ち受けは単一の poll ループなので、Cernere の常時接続 (最大 10000 本) には今の構成を残す。
+- **UI は移植しない。** `frontend/` などのブラウザ側のコードは対象外 (§7-5)。Gn は使っていないので要らない。移植作業はこのまま続ける。
+- Portus を取り込むときの注意 (2026-12-14 更新):
+  - Linux で `cpp/src/log/sink.cpp` が `'::augur' has not been declared` で止まる問題は、LUDIARS/Portus#6
+    (main `0c68522`) で直った。原因は `05db79e` で入った Augur の include が `#ifdef _WIN32` の中にあったこと。
+  - Portus main `0c68522` は、Lorica `cab4f12` でビルドでき、ctest も通る (この環境で確認した)。
+    取り込むときは `0c68522` 以降に固定する。`9a73450` への固定や sink.cpp へのパッチは要らない。
+  - Portus は Lorica を `find_package(Lorica 0.1 CONFIG)` で探す (`FetchContent` を足さない方針)。
+    一方 Cernere は Lapilli 経由の `add_subdirectory` で Lorica を取り込んでいる。そのため取り込む段階で、
+    Lorica をインストール済みのパッケージとして渡す形にそろえる。
+
+## 2. 内部の仕組みの棚卸し
+
+### 2.1 起動順 (index.ts / bootstrap.ts)
+
+| # | Node 版 | C++ 版 |
+|---|---|---|
+| 0 | vestigium の install | (段階 4) Vestigium C++ |
+| 1 | `ensureEnv()` (DATABASE_URL・REDIS_URL・JWT_SECRET・OAuth・FRONTEND_URL が無ければ exit 1) | `app/config` の `load_config` (足りなければ起動拒否) |
+| 2 | `assertRuntimeSecrets()` (JWT_SECRET 必須、端末セッションなら鍵) | 同上。端末セッション (`CERNERE_DEVICE_SESSIONS_ENABLED`) は段階 3 (passkey の端末登録と一緒に移す) まで起動拒否 |
+| 3 | workload 待受の設定検査・LISTEN_HOST (本番では必須) | LISTEN_HOST は同じ規則 (`core/client_ip`)。本番で未設定なら起動拒否 |
+| 4 | `runMigrations()` | `io/migrate` (同じ規則。§2.4) |
+| 5 | 顔の同意・失効の期限切れの削除 (起動時 1 回) | 段階 3 |
+| 6 | `redis.connect()`、OIDC 鍵の読み込み | Redis は起動時に PING。OIDC は段階 3 |
+| 7 | `listen` (各 host) と workload の TLS 待受 | `app/ws_server` |
+| 8 | タイマー: 通知の outbox (5 s)、承認待ちのまとめ (15 min)、会場チャレンジの掃除 (1 h)、VOB token の掃除 (1 h) | 段階 3〜4 (Asio の steady_timer) |
+
+### 2.2 `/auth` WS (移植済みの範囲は §5 段階 1)
+
+- 資格情報は `Sec-WebSocket-Protocol: bearer, <jwt>` / `session, <id>` (値は echo せずスキーム名だけ返す)。
+  `?token=` / `?session_id=` は非推奨の代替として当面受ける。
+- 資格情報なしはゲスト: 接続元ごと 20・全体 2,000 (超えたら 429)、5 分で 1008 切断、1 メッセージ 16 KiB。
+- 認証済み: `connected{session_id,user_state}` → 30 秒ごとに `ping{ts}` (その都度 Redis のセッションと
+  失効状態を確かめ、無効なら 1008 "Session revoked")。`pong` で `ustate.lastPingAt` を更新。
+- `module_request` → (action proof) → `dispatch` (セッション一致・`logged_in`・許可状態) → `module_response`
+  か `error{code:"command_error"}`。全呼び出しを `operation_logs` に記録。
+- `relay`: 自分のセッションと連携アカウント (account federation) のセッションにだけ届ける。
+  他人宛ては `relay_forbidden`。
+- 切断: 他に生きているセッションが無ければ `ustate.state = session_expired`。
+
+### 2.3 Redis の鍵
+
+| 鍵 | 操作 | 段階 |
+|---|---|---|
+| `session:{id}` | SET EX (寿命 = min(7 日, token の exp))、GET、DEL | 1 (済) |
+| `ustate:{user}` | SET EX 7 日、GET (読んで書き戻す) | 1 (済) |
+| `ratelimit:{key}` | EVAL (INCR + 初回 EXPIRE)、GET | 1 (済: `check_rate_limit` / `is_rate_limited` / `record_rate_limit_hit`) |
+| `mfa-limit:*`・`mfa-ticket:*`・`mfa-mail:*`・`mfa-setup:*`・`mfa-onsite*:*` | SET EX (NX)、GET、EVAL (比較して DEL ほか) | 2 |
+| `oidc:req/code/at:*` | SET EX、GET、DEL、GETDEL | 3 |
+| `authcode:*`・`auth_session:*`・`composite-*:*`・`consent-ticket:*` | SET EX (NX / KEEPTTL)、GET、GETDEL、EVAL | 2 |
+| `passkey:*`・`action-auth:challenge:*`・`action-proof:*`・`recovery-ceremony:*`・`device_challenge:*` | SET EX、GETDEL、DEL、SET KEEPTTL | 3 |
+| `oauthlink:*`・`googleoidc:*`・`edge:identity:*`・`enterprise-session:*` | SET EX、GET、GETDEL | 3 |
+| `federation:join:*` | SET PX (NX)、GET、GETDEL、DEL | 3 |
+| `mcp:oauth:*` | SET EX、GET、DEL、GETDEL | 3 |
+| `project_data:{user}:{project}` | GET、SET EX 300、DEL、SCAN MATCH + 複数 DEL | 2 |
+
+GETDEL は Redis 6.2 以上が必要 (Node 版と同じ前提)。
+
+### 2.4 migration
+
+Node 版 (`db/migrate.ts` + `db/migration-files.ts`) と同じ規則:
+`_migrations(version TEXT PRIMARY KEY, applied_at)`、旧 `_sqlx_migrations` の取り込み、ファイル名順、
+文ごとに実行 (取引なし)、`42P07 / 42701 / 42710 / 42P06 / 42P04 / 23505 / 42P16` はスキップ、全文が通ったら記録。
+文の分割は `'..'`・`".."`・`$tag$..$tag$`・`--`・入れ子の `/* */` を尊重する (`core/sql_split`)。
+CLAUDE.md の表には `42P01` / `42704` もあるが、実装は意図して外している (テーブルの未作成を隠さない、
+`migration-files.ts` のコメント)。C++ 版は実装に合わせた。表との食い違いは §7-6。
+
+利用先サービスの登録状態を前提にする migration (GLab 統合の 075〜079) は、`CERNERE_MIGRATIONS_SKIP` で飛ばせる (§7-9 の決定)。
+まとまりは `migrations/consumer-migrations.json` に書く (今は `glab` = 075〜079)。値はまとまりの名前か version のカンマ区切り。
+飛ばしたものは適用せず `_migrations` にも記録しない。知らない名前・存在しない version は失敗にする。
+Node 版 (`skippedMigrationsFromEnv`、`migrate` と `migrate:dry-run`) と C++ 版 (`io::skipped_migrations_from`、`cernere-migrate`) は同じ規則。
+手順は `spec/setup/server-bootstrap.md`「新しい環境の migration」。
+
+番号の重複を解くために改名した migration は `migrations/renamed-migrations.json` に旧 → 新で書く
+(今は `061_workload_authority` → `087_workload_authority`。`061_di_impression_request_scope` と番号が重なっていた)。
+ランナーは適用の前に `_migrations` の旧 version の記録を新 version へ移す (適用日時は引き継ぐ。新の記録が既にあれば旧を消すだけ)。
+`migrate:dry-run` は DB を書き換えず、旧 version の記録を新 version の適用済みとみなす。Node 版と C++ 版で同じ規則。
+087 は後ろの migration から参照されておらず、空の DB に新しい順で当てたスキーマは旧い順で当てたものと一致する (pg_dump で確認)。
+
+## 3. 外から届く受け口の一覧 (移植の単位)
+
+認証の記号: JWT = HS256 の利用者トークン、ProjTok = project の HS256 トークン、ToolTok、PASETO、
+ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action proof。★ = 破壊的。
+
+### 3.1 HTTP
+
+| 経路 | 認証 | 段階 |
+|---|---|---|
+| `GET /health` | なし | 1 (済) |
+| 404 JSON・CORS (`FRONTEND_URL`、資格情報つき)・OPTIONS | — | 1 (済: 404 / OPTIONS) |
+| `GET /.well-known/cernere-public-key` | なし | 2 (済) |
+| `POST /api/auth/:action` (login [client/project credentials]・refresh★・logout★・verify・exchange★・me・link★/unlink★・composite-session-code・project-token・project-launch-credential★・service-token。register は 410) | 各種 | 2 (済: register・login・refresh・logout・verify・me・service-token・project-token・project-launch-credential。exchange は consent が要るので 3、残りは 501) |
+| `GET /api/auth/me` | JWT | 2 (済) |
+| `POST /api/auth/service/:action` (bind・check・revoke★・authorize・consume★・upload 系・delegate 系・identity 系) | ProjTok + PASETO | 3 (exchange が作る composite grant・action proof の permit・consent の権限の上に立つので、それらと一緒に移す。今は 404) |
+| `POST /api/auth/exchange/self`・`/api/auth/code/exchange` | Origin + PKCE / ExportAuth | 2 (済) |
+| `POST /api/auth/composite/:action` (mfa-verify・mfa-send-code。login/register は 410) | MFA ticket | 3 (mfa-verify が返すのは `/auth/composite-ws` の ticket なので composite-ws と一緒に移す。今は 404) |
+| `/api/auth/mfa/*` (status・send-code・verify・onsite・manage・totp・email) | JWT / MFA ticket | 2 (済: status・send-code・verify・manage/begin (パスワード)・manage/verify・manage/send-code・totp/*・email/*。onsite/start と action proof での manage/begin は 3 で、今は 501) |
+| `POST /api/auth/passkey/:action` (signup・login・composite・device-register・recovery・device-proof・register・pairing・list・delete★・recovery-code) | 各種 + Proof | 3 |
+| `POST /api/auth/action/:phase` | JWT (パスキー) | 3 |
+| `POST /api/auth/device/:action` | 端末 Cookie / JWT | 3 |
+| `/api/identity/face-consent*`・`face-revocations`・`roster` | JWT / ToolScope / ExportAuth | 3 |
+| `/api/admin/onsite-kiosks*`・`/api/mfa/onsite/attestations`・`/api/auth/composite-onsite/*` | Admin / ProjScope / JWT | 3 |
+| `/api/auth/venue-registration/*` | なし / ProjScope | 3 |
+| `POST /api/federation/:action` | なし / JWT + Proof | 3 |
+| `/api/consent/ticket`・`/api/consent/decide` | JWT | 3 |
+| `/auth/{github,google,discord}/callback` (login は廃止済みで常にエラー) | OAuth state | 3 |
+| OIDC: `/.well-known/openid-configuration`・`oauth-authorization-server`・`jwks.json`、`/oidc/{authorize,token,register,introspect,revoke,userinfo}`、`/oidc/mcp/refresh/challenge`、`/api/auth/oidc/{request,approve,deny}` | client 認証 / Bearer / JWT | 3 |
+| `/api/admin/projects/schema-export`・`/api/auth/passkey/export` | ExportAuth | 3 |
+| `POST /api/discord/vob/interactions`・`GET /api/vob/shared-members` | Ed25519 署名 / ExportAuth | 4 |
+| `POST /api/glab/github/webhook` | GitHub HMAC | 4 |
+| `POST /api/workload/{token,introspect}` (TLS 待受だけ) | workload authority | 4 |
+
+### 3.2 WS
+
+| 経路 | 内容 | 段階 |
+|---|---|---|
+| `/auth` 接続・ping/pong・relay・ゲスト枠 | §2.2 | 1 (済) |
+| `/auth` ゲストの `auth.mfa-verify` / `mfa-send-code` (昇格) | MFA | 2 (済) |
+| `/auth` モジュール: `profile`・`user` (get/search/get_profile)・`organization`・`member`・`project_definition`・`org_project`・`managed_project` (読み出し)・`security_event`・`device_session`・`user_access` (本人) | 一般 | 2 (済: profile・user・security_event・user_access (decide は proof が要るので 3)・device_session.list (revoke は 3)・project_definition (delete は 3)・org_project (disable は 3)・managed_project の list / get (接続状態は `/ws/project` の登録簿から)。破壊的な操作は 3、それ以外は 501) |
+| `/auth` モジュール: `login_alert`・`account_recovery`・`enterprise`・`discord_bot`・`oidc_client`・`oidc_keys`・`mcp_connector`・`mcp_grant`・`mcp_device`・`edge_idp`・`consent`・`signup_fields`・`workload_authority`・`glab_membership`・破壊的な `managed_project` / `user.delete_account` | 管理・Proof | 3〜4 |
+| `/ws/project` (ProjTok、`request_id` つき要求、期限で 4001) | project 間の連携 (`managed_project.*`・`profile.*`・`auth.*`・`enterprise.*`・`voluptas_survey.*`・`managed_relay.*`) | 2 (済: 接続・認証・期限と credential 入れ替えでの 4001・ping・`managed_project.verify_token`。残りのコマンドは 3 で、今は 501: user data・identity claim・list_user_data・profile・get_user_permissions・managed_relay.request_peer は consent の拒否 / 連携の subject を、update_schema は schema migrator と consent の宣言を、`auth.*` は composite-ws と passkey を、edge_assertion は enterprise (4) を土台にするので、それらと一緒に移す) |
+| `/auth/composite-ws` (ticket、device / verify_code / resend) | 合成ログイン | 3 |
+
+## 4. 安全の対応表 (既存の防御 → C++)
+
+| 既存の防御 (TS) | 内容 | C++ |
+|---|---|---|
+| `auth/jwt.ts` verifyTypedClaims / verifyToken | HS256 のみ、tokenType・sub・整数の iat/exp (exp > iat)、role、authEpoch/mfaRevision の形、authentication の厳格な形 | `core/jwt` (`verify_hs256`・`check_user_access_claims`)。トークンは 16 KiB で先に切る |
+| `auth/user-session-state.ts` assertUserSessionCurrent | 利用者が存在・locked でない・有効な role (連携の主)・authEpoch・mfaRevision・認証の revision が一致 | `app/user_session` (`assert_current`)。端末セッション (`deviceId`) は段階 3 まで **常に拒否** (fail closed) |
+| 失効と基盤障害の区別 | 失効は 401 (セッション削除)、DB 断は 503 のまま (恒久ログアウトに化けさせない) | `app/user_session` は `Revoked` と `DbError` を分けて投げ、`session_store::get_session` は前者だけを「無効」にする |
+| `redis.ts` putSession / getSession | 寿命は token の exp で打ち切り、`authenticationVersion: 3` と authorization の一致、期限 | `app/session_store` (同じ JSON の形で読み書きするので Node 版と相互に読める) |
+| WS の upgrade | 資格情報はサブプロトコル (値は echo しない)、ゲスト枠、1 MiB、idle 120 s | `app/ws_server` |
+| ping ごとの再検証 | 30 秒ごとにセッションを確かめ、無効なら 1008 で切る | 同上 |
+| relay の範囲 | 同じ利用者 (と連携アカウント) だけ | `app/session_registry` (`relay`) |
+| `http/client-ip.ts` | CF-Connecting-IP は信頼するプロキシからだけ | `core/client_ip` |
+| レート制限の原子性 | INCR + EXPIRE を 1 本の Lua で | `io/redis` の `check_rate_limit` (同じ Lua) |
+| 送信の直列化 | ソケットごとに送信を直列化し、届ける直前に再検証 | Beast の strand + 書き込み待ち行列 |
+| 入力の上限 (Lorica) | — (Node 版は uWS の maxPayload だけ) | WS フレームは `lapilli::json::parse` の上限 (大きさ・要素数・深さ)、HTTP はヘッダ / 本文の上限 |
+
+### Node 版との違い (意図したもの)
+
+- `module_request` / `relay` / `pong` の形が違う (例: `module` が文字列でない) フレームは `invalid_message`
+  を返す。Node 版は型を見ずに進み、後段の例外で `command_error` になっていた。
+- `?token=` での接続は Node 版と同じく受けるが、トークンは 16 KiB を超えたら読まずに拒否する。
+- 未知のパスへの WS upgrade は 404 で断る。
+- 段階 1 では未移植のモジュールを `command_error` (`module '<m>' is not available in this server build`) で断る。
+  Node 版と並べて動かす間は、リバースプロキシで経路ごとに振り分ける (§6)。
+- `/auth` の upgrade でトークンを確かめる途中に DB が落ちていたら 503 で断る。Node 版は `resolveWsAuth` が
+  `null` を返し、その接続をゲストとして受けていた (認証済みのつもりの利用者が黙ってゲストになる)。
+- PASETO (`core/paseto`・`core/paseto_keys`): トークンは 16 KiB まで、base64url は正準形だけ、日時は `toISOString` の形だけを受ける。
+  鍵の base64 も正準形だけを読み (`Buffer.from` は読めない文字を黙って飛ばす)、seed から作った公開鍵が
+  `CERNERE_PASETO_PUBLIC_KEY` と違えば起動で失敗する (Node 版は確かめず、公開鍵では検証できないトークンを発行していた)。
+  鍵を入れ替える間に全部の鍵で失敗したときは、Node 版と同じく最後に試した鍵の誤りを返す。
+- bcrypt (`core/bcrypt`): 版なしの `$2$` は扱わない (bcryptjs の genSalt は `$2b$` しか作らない)。NUL を含むパスワードは
+  hash が投げ compare は false (C の文字列で NUL の後ろが落ちて衝突するため)。形の違うハッシュの compare は例外でなく false。
+- `POST /api/auth/:action` (`app/auth_http`):
+  - まだ移していない action は 501 (`auth action '<a>' is not available in this server build`) で断る。
+    知らない action は Node 版と同じ 404 (`Unknown auth action: <a>`)。
+  - 応答に `Cache-Control: no-store` を付ける (Node 版はこの経路に付けていなかった。トークンを返す応答なので付ける)。
+  - 本文の値の型を確かめる。文字列であるはずの値 (`client_secret` など) が文字列でなければ、無いものとして 400 を返す。
+    Node 版は型を見ずに進め、bcrypt や hash の例外で 500 になっていた。
+  - 業務エラーの文言・status は Node 版 (`classifyError`) と同じ。DB / Redis の例外は文言を出さずに 500。
+  - `verify`: DB / Redis の障害は 500 にする。Node 版はすべての例外を `{valid: false}` に潰していたので、
+    一過性の障害が呼び出し側 (id-cache) には「トークン失効」に見えていた (`verifyToken` の注記と同じ理由)。
+  - `GET /api/auth/me`: Node 版と同じく失敗を 401 + 文言で返す。DB / Redis の障害だけは文言を出さずに 500
+    (Node 版は障害の文言をそのまま 401 で返していた)。
+  - `project-token`: 現地確認 MFA (`onsite_mfa.required`) を宣言した project には、onsite MFA を移すまで 501
+    (`code: onsite_not_supported`) を返す。確認を飛ばして発行することはしない。宣言の無い project は Node 版と同じ。
+  - `project-launch-credential`: Node 版と同じ順 (発行元の認証 → 入力の検証 → target ごとの advisory lock の中で許可・
+    target・同じ launch_id の行) で、文言・status も同じ。発行した結果の記録は `project.launch_credential.issued` の
+    監査ログに出す (Node 版は開発時だけの devLog)。暗号化した secret だけを持つ移行前の行は secret-box で復号して照合し、
+    一致すれば hash に置き換える (Node 版と同じ)。照合は定数時間。
+  - PASETO の鍵の誤りは起動時の `ConfigError` (Node 版もモジュール読み込み時に例外で止まる)。
+- `/auth` の本人向けモジュール (`app/commands_self`):
+  - 移したモジュールで Node 版に無いアクションは Node 版と同じ 400 (`Unknown profile action: <a>` など)。
+    Node 版にあって未移植のアクション (action proof の要る `user.delete_account`・`user_access.decide`・
+    `device_session.revoke` / `revoke_all`) は 501。
+  - `profile.update`: `roleTitle` / `bio` が文字列でない、`expertise` / `hobbies` が文字列の配列でなければ 400。
+    `profile.update_privacy`: 真偽値だけのオブジェクトでなければ 400。Node 版は型を見ずにそのまま列へ書いていた。
+  - `user.get` / `user.get_profile`: `userId` が UUID の形でなければ 404 (`User not found`)。Node 版は Postgres の
+    22P02 の文言をそのまま返していた。
+  - `project_definition` / `org_project` (`app/commands_project`): Node 版が Postgres の文言をそのまま返していた場面を
+    業務エラーにした。`code` の重複は 409、有効化済みの再有効化は 409、参照先 (組織・定義) が無ければ 404、
+    UUID の形でない id は 404 (`update` は 0 行の更新と同じく `{ok: true}`)。
+- `/ws/project` (`app/project_dispatch`・`app/project_registry`):
+  - upgrade でトークンを確かめる途中に DB が落ちていたら 503 で断る (Node 版は 401 の `Invalid project token`)。
+  - コマンドの DB / Redis の例外は `Project command failed` に置き換えて返す。Node 版は例外の文言をそのまま返していた。
+    業務エラー (status 付き) の文言は Node 版と同じ。
+  - Node 版にあって未移植のコマンドは 501 (`... is not available in this server build`)。知らないコマンドは Node 版と同じ
+    `Unknown command: <m>.<a> (project: <key>)`。
+  - 接続の登録簿はプロセスの中だけ (Node 版と同じ)。複数台で動かすときの見え方も Node 版と同じく台ごと。
+- authCode の交換 (`app/auth_code`):
+  - `exchange/self`・`code/exchange` の文言・status・順番は Node 版と同じ。`code/exchange` は Node 版と同じく
+    `Cache-Control: no-store` と `Pragma: no-cache` を付ける。本文の上限は全体の HTTP 上限 (Node 版は 4 KiB)。
+  - authCode の記録・PKCE・Composite の origin の規則は Node 版と同じ形 (Node と C++ が同じ Redis を見ても互いの code を交換できる)。
+- secret-box (`core/secret_box`): 形は Node 版と同じ `v1:<iv>:<tag>:<ct>` (AES-256-GCM)。`CERNERE_SECRET_KEY` の誤りは
+  起動時の `ConfigError` (Node 版は最初に使うときに例外)。鍵の base64 は正準形だけを読む。復号では iv 12 バイト・
+  tag 16 バイトでなければ誤り (Node 版は短い tag も受けていた)。
+- MFA (`app/mfa`):
+  - 券 (`mfa-ticket:<sha256>`)・メールの code・TOTP の設定中の秘密鍵・回数の枠は Node 版と同じ鍵と形 (Node と C++ が同じ
+    Redis を見ても互いの券を使える)。snapshot・メールの code の HMAC・TOTP は Node 版と同じ値になることをテストで固定した。
+  - メールの送信 (SES / SMTP) は段階 3。それまでは `ServerDeps::mail` (`MailSender`) で外から渡し、渡されていなければ
+    送り元を設定していても `email` の要素は 501 (`MFA email delivery is not available in this server build`)。
+    送り元を設定していなければ Node 版と同じ文言で断る。
+  - `onsite/start` と、action proof (パスキー) での `manage/begin` は 501 (パスワードでの `manage/begin` は移した)。
+  - 本文の型は Node 版 (zod) と同じく厳格 (知らない鍵・型違い・長すぎる値は 400 `Invalid MFA request`)。
+    501 はそのまま返し、業務エラーは `classifyError` と同じ status・文言、それ以外は 503 (`MFA is temporarily unavailable`)。
+  - ゲストの昇格 (`/auth` の `auth.mfa-verify`): 成功すれば新しいセッションを作り、同じ接続で `authenticated` を返す
+    (Node 版と同じ形)。失敗の文言は業務エラーだけそのまま返し、DB / Redis の例外は文言を伏せる (`classifyError` と同じ。
+    Node 版は例外の文言をそのまま返していた)。
+- サーバを止めるとき (`WsServer::stop`) は生きている接続をすべて切り、後始末 (`ustate` を `session_expired` に
+  するところまで) が済むのを最大 5 秒待ってから止める。止めた後に待ち行列に残った handler (閉じた acceptor の
+  accept の完了など) も流し切る (残すと handler → Impl → io_context の循環で解放されない)。
+
+## 5. 段階 (移植の順番)
+
+| 段階 | 範囲 | 状態 |
+|---|---|---|
+| 0 | 調査・棚卸し (この文書)・ビルド基盤 (CMake・Lapilli・Lorica)・テスト枠 | ✅ |
+| 1 | 設定・JWT HS256・Redis (RESP2)・libpq プール・migration ランナー (`cernere-migrate`)・`/auth` WS の接続 / ping・pong / ゲスト枠 / relay / dispatch の骨組み・`operation_logs`・`/health`・404 | ✅ (このコミット) |
+| 2 | ✅ PASETO v4.public (署名 + 検証 + 鍵の読み込み・入れ替え)・✅ bcrypt・`/api/auth/*` (✅ register・✅ login・✅ refresh・✅ logout・✅ verify・✅ me・✅ `/.well-known/cernere-public-key`・✅ service-token・✅ project-token (onsite MFA の project を除く)・✅ project-launch-credential・✅ exchange/self・✅ code/exchange)・✅ secret-box・MFA (✅ TOTP・✅ メールの照合 (送信は 3)・✅ REST・✅ ゲストの昇格。composite は composite-ws と一緒に 3)・`/ws/project` (✅ 接続・認証・4001・verify_token)・一般の `/auth` モジュール (✅ profile・✅ user (delete_account を除く)・✅ security_event・✅ user_access (decide を除く)・✅ device_session.list・✅ project_definition・✅ org_project・✅ managed_project の読み出し) | ✅ (consent・federation・passkey を土台にする部分は 3 へ移した: `/ws/project` の残りのコマンド・composite の MFA・端末セッション) |
+| 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・端末セッション (`/api/auth/device/*` と `deviceId` つきのトークン)・`/ws/project` の残りのコマンド・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent (と、その上に立つ `/api/auth/exchange`・`/api/auth/service/*`)・identity / face・onsite / venue・composite-ws・メール (SES / SMTP)・OAuth 連携・管理モジュール | 未着手 |
+| 4 | VOB (Discord)・GLab (GitHub App / webhook)・workload の TLS 待受・enterprise (Cloudflare Access)・通知の outbox と定期処理・Vestigium C++・切り替えと Node 版の撤去 | 未着手 |
+
+各段階で、対応する vitest のテストを ctest に移す (段階 1 で移したものは §5.1)。
+
+### 5.1 テストの対応 (段階 1)
+
+| TS のテスト | C++ のテスト | 備考 |
+|---|---|---|
+| `tests/db/glab-consolidation-migration.test.ts`・`migration-dry-run.test.ts` など (`splitStatements` / `isIgnorableMigrationError` を使うもの) | `core_sql_split_tests` | 引用符・dollar quote・入れ子コメント・先頭コメントの除去・P0001 を無視しない |
+| `tests/auth/jwt.test.ts` | `core_jwt_tests` | 署名・期限・alg・形の境界。Node `jsonwebtoken` 9 で作った JWT とバイト単位で一致 |
+| `tests/ws/guest-limits.test.ts` | `core_guest_slots_tests` | |
+| `tests/http/client-ip.test.ts`・`tests/http/listen-host.test.ts` | `core_client_ip_tests` | |
+| `tests/redis-db.test.ts`・`tests/redis-session-expiry.test.ts`・`tests/lib/env-bootstrap.test.ts` (一部) | `core_env_tests`・`live_redis_tests` | 実際の Redis (`CR_TEST_REDIS_URL`) |
+| `tests/federation/relay-group.test.ts` (relay の範囲) | `app_session_registry_tests`・`live_ws_tests` | 連携から外れた founder も元の連携へ届く (Node 版と同じ、§7-8) |
+| `tests/lib/redact.test.ts` | `live_ws_tests` (operation_logs の伏せ字) | |
+| `tests/db/migration-skip.test.ts` (追加) | `core_sql_split_tests` | `CERNERE_MIGRATIONS_SKIP` の解釈 (まとまり・version・誤りは例外) |
+| (TS 側に相当なし: migration は実 DB で試していない) | `live_pg_tests` | 実際の Postgres (`CR_TEST_DATABASE_URL`) に全 migration を `CERNERE_MIGRATIONS_SKIP=glab` で 2 回適用 (冪等・飛ばしたものは記録しない)・飛ばさなければ 075 で止まることの固定 (§7-9) |
+| (TS 側に相当なし: WS はソケット越しに試していない) | `live_ws_tests` | JWT で接続 → connected → ping/pong → module_request → operation_logs → relay → セッション ID で再接続 → 失効で 1008 → 切断で `session_expired` → ゲスト枠 → 1009 |
+
+段階 1 の結果 (GCC 13, `-Wall -Wextra -Wpedantic` + Lorica の hardening で警告 0):
+外部に繋がない 7 本 + 実際の Redis 7 / Postgres 16 を使う 3 本、計 10 本がすべて通る。
+`-DCR_SANITIZE=address,undefined` でも 10 本すべて通る (LeakSanitizer は OpenSSL がスレッドごとに持つ状態だけを
+`tests/lsan.supp` で抑止。Cernere / Lapilli のコードの漏れは抑止しない)。
+
+### 5.2 テストの対応 (段階 2)
+
+| TS のテスト | C++ のテスト | 備考 |
+|---|---|---|
+| `tests/auth/paseto.test.ts` | `core_paseto_tests` | npm `paseto` 3.1 で作ったトークンとバイト単位で一致 (kid・footer・implicit assertion)、PAE、主張の検査 (exp・iat・nbf・aud・maxTokenAge と誤りの文言)、改ざん・形の誤り、鍵の読み込み (32/64 バイト・旧鍵・kid の重複)、入れ替え中の検証 |
+| `tests/http/rate-limit-subject.test.ts` | `core_client_ip_tests` | 同じ期待値 (IPv6 の /64・/48、埋め込み IPv4、anon) |
+| `tests/http/classify-error.test.ts` | `app_auth_http_tests` | AppError・DB の例外 (文言を出さない)・文言での分類 |
+| `tests/auth/credential-rate-limit.test.ts` (TS 側に refresh・login の単体テストは無い) | `live_http_tests` | 実際の Postgres / Redis とソケット越し: 410・404・501、tool / project login、失敗 10 回で 429、refresh のローテーションと再提示で全失効、期限切れ・auth_epoch・認証事実の revision・locked、logout、me (POST / GET)、verify (project・連携番号・無効・60 回の枠)、公開鍵、service-token (scope の正規化・401/404/403)、project-token (連携番号・主の名前・hub_url 必須・許可待ち 403・onsite は 501)、project-launch-credential (入力の 400・発行元の 401・許可の 403・target の 404・admin 不在の 400・発行と再送の冪等・違う secret / superseded の 409・世代の繰り上げで旧世代の接続を閉じる・発行した secret で login・移行前の暗号化行の照合と hash への置き換え) |
+| `tests/auth/hq-test-account-deletion.test.ts`・`commands.ts` の ILIKE の escape | `app_commands_tests` | 有効になる条件 (フラグ・127.0.0.1・本番でない・DB 名 `cernere_test`) と、`\ % _` の escape |
+| `tests/auth/access-review-origin.test.ts` (TS 側に profile・user・user-access・security-event・device-command の単体テストは無い) | `live_ws_tests` | 実際の Postgres / Redis とソケット越し: profile の作成・部分更新・型の 400・privacy・公開プロフィール (隠した項目のキーが無い)・オプトアウト (core/personality で中身を消す)、user.get のメール・role は本人と admin だけ、search の escape と admin だけのメール検索、user_access の申請・重複 409・取り下げ・admin の一覧 (未決の申請・状態別)・許可待ちの制限、security_event の新しい順、device_session.list (期限切れを出さない)、project_definition の admin 限定の作成・更新 (pluginRepository は未指定なら残る)、org_project の可視性 (非メンバーは 404)・leader による有効化・重複 409、managed_project の list (接続数) / get (列の module ごとの束ね)、未知のアクションの 400 と未移植の 501。`/ws/project`: bearer subprotocol と `?token=` の接続・無効なトークンの 401・`connected` の形・`request_id` の往復・verify_token・未知 400 と未移植 501、期限切れ・credential の世代違い (DB で進んだ場合と、登録簿から旧世代を閉じた場合) での 4001、閉じた接続が登録簿から消えること |
+| `tests/auth/auth-code-store.test.ts`・`tests/project/composite-origin-policy.test.ts` | `app_auth_code_tests`・`live_http_tests` | PKCE S256 (形・正準な challenge・一致)、isCompositeOrigin (本番と cernere-test の開発例外)・isOriginAllowed・declaredCompositeOrigins を Node と同じ入力で。live: exchange/self (他の origin・使い切り・違う verifier でも code が消える・失効後は 401・refresh session ができる)、code/exchange (bearer なし・scope なし・admin でない・世代違い・壊れた JSON・使い切り・他の project の code・許可待ちは 403) |
+| `tests/lib/crypto/secret-box.test.ts` | `core_secret_box_tests` | Node の encryptSecret で作った暗号文を復号 (空・UTF-8・100 バイト)、往復と iv の使い捨て、`v1:` の無い値は平文、改ざん・別の鍵・形の誤り、鍵の読み方 (hex・base64・base64url・生の 32 バイト)、未設定と不正な鍵 |
+| `tests/auth/mfa-totp.test.ts` (TS 側に MFA の経路の単体テストは無い) | `app_mfa_tests`・`live_http_tests`・`live_ws_tests` | RFC 6238 の値・±1 の窓・使った step の再利用の拒否・秘密鍵の往復・provisioning URI・snapshot が Node と同じ値、`enabled_mfa_methods`、入力の厳格さ。live: status、パスワードでの管理の開始 (誤りは 403・binding 違い)、メールの追加 (送信の失敗は 503 を伏せて 500)・refresh session の削除、MFA で守った管理、TOTP の設定と有効化、REST の verify (amr・revision・再利用の拒否)、回数の枠 (429)・壊れた入力・snapshot 違いの 409・501 の部分。ゲスト: 入力の誤り・410・未知の action・別の用途の券の拒否・昇格 (新しいセッション・トークン対・同じ接続で操作・そのセッションで再接続) |
+| (TS 側に相当なし: bcryptjs をそのまま使う) | `core_bcrypt_tests` | bcryptjs 3.0.3 の hashSync と 48 本の golden (空・UTF-8・71/72/73/200 バイト・`$2a$`/`$2b$`/`$2y$`・非正準な salt) が一致、並行に呼べる |
+
+段階 2 の結果: 外部に繋がない 14 本 + 実際の Redis / Postgres を使う 4 本、計 18 本が通常のビルドと
+`-DCR_SANITIZE=address,undefined` の両方ですべて通る (警告 0)。
+
+## 6. 切り替え方 (並行稼働)
+
+1. C++ 版を別ポートで起動し、同じ Postgres / Redis / `JWT_SECRET` を渡す。
+2. リバースプロキシ (cloudflared → frontend 配信サーバ) で、移植済みの経路だけを C++ 版へ振る。
+   `/auth` WS は段階 2 の一般モジュールが揃うまで Node 版のまま (未移植モジュールを断るため)。
+3. 段階ごとに vitest の同等テストと ctest が両方通ることを確かめてから、振り分けを広げる。
+4. 全経路が移ったら Node 版を止め、`server/` を撤去する (別 PR、人間の判断)。
+
+## 7. 人間の判断が要ること
+
+1. ~~**規約**~~ → **決定 (2026-12-13)**: 規約そのものを変える。AIFormat の `RULE_TECH_STACK.md` に
+   サーバの C++ を足す (LUDIARS/AIFormat#3)。Cernere の C++ 版はその規約に従う。
+2. **ServiceMap**: 役割は変わらないので追記は不要と判断した。技術スタックの欄を足すなら LUDIARS の PR。
+3. ~~**WebAuthn の attestation**~~ → **決定 (2026-12-14)**: `none` と `packed` (自己署名) だけを受け付ける。
+   Node 版も登録は `attestationType: "none"` で、MDS もルート証明書も設定していないので、
+   `fido-u2f` / `tpm` / `android-key` / `apple` を移しても信頼の根拠は増えない。移植するときは、それ以外の形式を登録時に 400 で断る。
+4. ~~**SES の資格情報**~~ → **決定 (2026-12-14)**: Portus の連鎖に揃える。env (`AWS_ACCESS_KEY_ID` ほか) →
+   共有の資格情報ファイル (`AWS_PROFILE`) → EC2 IMDS (v2) の順。ECS のタスクロールなどそれ以外の経路は持たない。
+5. ~~**frontend / packages**~~ → **決定 (2026-12-13)**: UI は移植しない。`frontend/` (React)・`packages/*` (SDK)・`site/` は対象外。
+6. ~~**CLAUDE.md の migration の表**~~ → **決定 (2026-12-14)**: 規約を実装に合わせる。表は `42P01` / `42704` を
+   スキップ対象に挙げるが、実装 (`migration-files.ts`) は意図して外している (先行ステートメントの失敗を隠すため)。
+   AIFormat の `RULE.md` §2 の表を実装の 7 つ (`42P07` / `42701` / `42710` / `42P06` / `42P04` / `23505` / `42P16`) に直す PR を出した (LUDIARS/AIFormat#4)。
+7. ~~**Lorica の版**~~ → **決定 (2026-12-14)**: Lapilli の追随を待つ。それまで Lorica は Lapilli が固定する `cab4f12` のまま。
+   Lorica の main (`input_budget` の代入の削除) で壊れるのは Lapilli `src/core/lines.cpp:34` の 1 か所だけ。
+   Lorica の main は C++23 (`lorica_use_iso_cxx23()`) を前提にするので、Cernere も先に C++23 (`LUDIARS_CXX_STANDARD=23`) にした。
+8. ~~**relay の連携範囲**~~ → **決定 (2026-12-13)**: 元の実装 (Node 版) を踏襲する。連携から外れた founder も、
+   自分の id が連携の番号に残っている間は元の連携のメンバーへ relay できる (`relay_group`、`live_ws_tests` で固定)。
+9. ~~**migration 075〜079 は空の DB に通らない**~~ → **決定 (2026-12-13)**: 利用先の migration に依存しないよう、飛ばせるようにする。
+   075 は「`EducationLab` が active なら `glab` も登録済み」を前提にしており (001〜074 は `glab` を登録しない)、
+   空の DB では Node のランナーでも `GLab consolidation rolled back (SQLSTATE P0001)` で止まる。
+   既存の migration は書き換えず、`CERNERE_MIGRATIONS_SKIP=glab` で 075〜079 を飛ばす仕組みを Node 版と C++ 版の両方に足した (§2.4)。
+   飛ばさなければ 075 で止まることは `live_pg_tests` で固定している。
+10. ~~**bcrypt の実装元**~~ → **決定 (2026-12-14)**: Cernere の C++ 版は Linux だけを対象にし、OS の libxcrypt を使い続ける。
+    自前の暗号を書かない方針 (Portus と同じ) に合う。Windows (MSVC) には libxcrypt が無いので Windows ではビルドできない
+    (vcpkg の libxcrypt も `linux | osx` だけ)。
+
+## 8. 本社での手順
+
+```sh
+# 依存: CMake 3.24+、Ninja、GCC 13 以降 (Linux だけ。§7-10)、OpenSSL 3・libpq・libxcrypt の開発パッケージ
+# (Ubuntu: libssl-dev libpq-dev libcrypt-dev)
+cmake -S native -B native/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  [-DLAPILLI_SOURCE_DIR=<Lapilli>] [-DLORICA_SOURCE_DIR=<Lorica@cab4f12>] \
+  [-DFETCHCONTENT_SOURCE_DIR_BOOST=<boost-1.87.0>] [-DFETCHCONTENT_SOURCE_DIR_JSON=<json>]
+cmake --build native/build
+# 外部に繋がないテスト + (あれば) 実際の Redis / Postgres を使うテスト
+CR_TEST_REDIS_URL=redis://127.0.0.1:6379/15 \
+CR_TEST_DATABASE_URL=postgres://cernere@127.0.0.1:55432/cernere_test \
+  ctest --test-dir native/build --output-on-failure
+# サニタイザ
+cmake -S native -B native/build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCR_SANITIZE=address,undefined && cmake --build native/build-asan && ctest --test-dir native/build-asan
+# migration だけ
+DATABASE_URL=postgres://... native/build/bin/cernere-migrate [migrations ディレクトリ]
+```
+
+起動 (`cernere-server`) の環境変数は Node 版と同じ名前 (`DATABASE_URL`・`REDIS_URL`・`REDIS_DB`・`JWT_SECRET`・
+`LISTEN_PORT`・`LISTEN_HOST`・`FRONTEND_URL`・`CERNERE_TRUSTED_PROXIES`・`CERNERE_ENV`)。段階 1 では migration を
+起動時に適用しない (`cernere-migrate` を先に流す。Node 版と並行稼働する間に二重適用を避けるため)。
