@@ -82,10 +82,11 @@ hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない 
   - 段階 1 の HTTP / WS 待ち受け・Redis・libpq は Lapilli / Boost.Beast のまま置き換えない。
     Portus の WS 待ち受けは単一の poll ループなので、Cernere の常時接続 (最大 10000 本) には今の構成を残す。
 - **UI は移植しない。** `frontend/` などのブラウザ側のコードは対象外 (§7-5)。Gn は使っていないので要らない。移植作業はこのまま続ける。
-- Portus を取り込むときの注意 (2026-12-13 時点):
-  - Portus の main (`a3cf046`) は、`1f2a862` 以降に入った Augur の契約差し込み (`augur-inject`) のせいで
-    `cpp/src/log/sink.cpp` がビルドできない (`'::augur' has not been declared`)。
-  - その前の `9a73450` なら、Lorica `cab4f12` でビルドでき、テストも通る (この環境で確認した)。
+- Portus を取り込むときの注意 (2026-12-14 更新):
+  - Linux で `cpp/src/log/sink.cpp` が `'::augur' has not been declared` で止まる問題は、LUDIARS/Portus#6
+    (main `0c68522`) で直った。原因は `05db79e` で入った Augur の include が `#ifdef _WIN32` の中にあったこと。
+  - Portus main `0c68522` は、Lorica `cab4f12` でビルドでき、ctest も通る (この環境で確認した)。
+    取り込むときは `0c68522` 以降に固定する。`9a73450` への固定や sink.cpp へのパッチは要らない。
   - Portus は Lorica を `find_package(Lorica 0.1 CONFIG)` で探す (`FetchContent` を足さない方針)。
     一方 Cernere は Lapilli 経由の `add_subdirectory` で Lorica を取り込んでいる。そのため取り込む段階で、
     Lorica をインストール済みのパッケージとして渡す形にそろえる。
