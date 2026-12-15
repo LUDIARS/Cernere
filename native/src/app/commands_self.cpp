@@ -1,3 +1,4 @@
+#include "app/signup_fields.hpp"
 #include "app/consent_flow.hpp"
 #include "app/federation.hpp"
 #include "app/input_uuid.hpp"
@@ -581,6 +582,7 @@ void register_commands(Dispatcher& d) {
 	d.add("device_session", "list", device_session_list);
 
 	register_consent(d);
+	signup::register_commands(d);
 	register_project_commands(d);
 }
 

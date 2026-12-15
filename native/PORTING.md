@@ -184,7 +184,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `/api/admin/onsite-kiosks*`・`/api/mfa/onsite/attestations`・`/api/auth/composite-onsite/*` | Admin / ProjScope / JWT | 3 |
 | `/api/auth/venue-registration/*` | なし / ProjScope | 3 |
 | `POST /api/federation/:action` | なし / JWT + Proof | 3 |
-| GET `/api/consent/ticket`・POST `/api/consent/decide` | 本人 JWT または browser ticket + 自社 Origin | 3 (project のうち signup_fields が無いもの。OIDC と入力項目付きは 501) |
+| GET `/api/consent/ticket`・POST `/api/consent/decide` | 本人 JWT または browser ticket + 自社 Origin | 3 (project の入力項目付きも対応。OIDC は 501) |
 | `/auth/{github,google,discord}/callback` (login は廃止済みで常にエラー) | OAuth state | 3 |
 | OIDC: `/.well-known/openid-configuration`・`oauth-authorization-server`・`jwks.json`、`/oidc/{authorize,token,register,introspect,revoke,userinfo}`、`/oidc/mcp/refresh/challenge`、`/api/auth/oidc/{request,approve,deny}` | client 認証 / Bearer / JWT | 3 |
 | `/api/admin/projects/schema-export`・`/api/auth/passkey/export` | ExportAuth | 3 |
@@ -199,7 +199,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `/auth` 接続・ping/pong・relay・ゲスト枠 | §2.2 | 1 (済) |
 | `/auth` ゲストの `auth.mfa-verify` / `mfa-send-code` (昇格) | MFA | 2 (済) |
 | `/auth` モジュール: `profile`・`user` (get/search/get_profile)・`organization`・`member`・`project_definition`・`org_project`・`managed_project` (読み出し)・`security_event`・`device_session`・`user_access` (本人) | 一般 | 2 (済: profile・user・security_event・user_access (decide は段階 3 で移植)・device_session.list (revoke は 3)・project_definition・org_project・managed_project の list / get。段階 3 で project_definition.delete・org_project.disable・managed_project.open_url も移植。残りは 501) |
-| `/auth` モジュール: `login_alert`・`account_recovery`・`enterprise`・`discord_bot`・`oidc_client`・`oidc_keys`・`mcp_connector`・`mcp_grant`・`mcp_device`・`edge_idp`・`consent`・`signup_fields`・`workload_authority`・`glab_membership`・破壊的な `managed_project` / `user.delete_account` | 管理・Proof | 3〜4 (consent.list / get / decide / revoke は project のうち signup_fields が無いものに対応) |
+| `/auth` モジュール: `login_alert`・`account_recovery`・`enterprise`・`discord_bot`・`oidc_client`・`oidc_keys`・`mcp_connector`・`mcp_grant`・`mcp_device`・`edge_idp`・`consent`・`signup_fields`・`workload_authority`・`glab_membership`・破壊的な `managed_project` / `user.delete_account` | 管理・Proof | 3〜4 (project の consent.list / get / decide / revoke と signup_fields.for_return / save を移植) |
 | `/ws/project` (ProjTok、`request_id` つき要求、期限で 4001) | project 間の連携 (`managed_project.*`・`profile.*`・`auth.*`・`enterprise.*`・`voluptas_survey.*`・`managed_relay.*`) | 2 (済: 接続・認証・期限と credential 入れ替えでの 4001・ping・`managed_project.verify_token`。段階 3 で list_registrations・get_user_permissions・identity claim 正引き / 逆引き・profile.get / update・OAuth token の保存 / 取得 / 一覧 / 削除・user data の取得 / 保存 / 削除 / 一覧・managed_relay・voluptas_survey まで移した。update_schema・auth.*・enterprise.* は引き続き 501) |
 | `/auth/composite-ws` (ticket、device / verify_code / resend) | 合成ログイン | 3 |
 
@@ -321,7 +321,17 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   - service 向けの新規 code は off / warn でも同意必須。発行前の関門は C++ 関数まで。ログイン側の
     composite-ws / project auth は未移植。ダッシュボードの open_url は登録済みの URL だけを返す。
     宣言更新時の権限上限・重複・版の検査は関数まで。形の誤りは固定文言にし、update_schema は引き続き 501。
-    signup_fields のある project・OIDC client の同意処理は 501 (list に含まれるときも一覧全体を断る)。
+    OIDC client の同意処理は 501 (list に含まれるときも一覧全体を断る)。
+- サービスの入力項目 (`app/signup_fields`):
+  - 保存済みの宣言を読み、本人の連携番号で自 project と共有元を解決する。許可待ちでも for_return / save は本人用に限って使える。
+    共有元は現在の readwrite 許可と列・module 範囲を確認し、外れた列は表示も保存もしない。
+    共有元の定義は FOR SHARE、本人の既存行は FOR UPDATE で確保する。入力値と returnTo は操作ログに残さない。
+  - 同意時は今回の許可 / 拒否を反映した項目を検査する。未入力の必須や値の誤りは GETDEL 前に HTTP 422 または
+    WS の fieldErrors で返す。同意・既読の版と列・各 project の値を同じトランザクションで書く。
+    単独の signup_fields.save は既読の版を進めない。値の保存時は関係する project_data のキャッシュを消す。
+  - 不正な宣言、型の不一致や条件の不整合は 501。Node が未宣言とみなす形の誤りも通さない。
+    列名は user data と同じ ASCII 63 バイトまで。Node が未入力に置き換える DB 読み出し失敗は処理を止める。
+    新規の宣言を受け付ける update_schema と版の単調性の検査は schema migrator と一緒に移す。
 - `/ws/project` の user data は対象 project の定義と共有許可を同じトランザクションで読み、定義を FOR SHARE で固定する。
   列名は ASCII 63 バイトまでで管理列を除き、一覧は予約語の一部も拒否する。保存は object、activeAt.at は ISO 8601 に限定する。
   get の SQL 失敗は null に丸めずコマンド失敗とする。個別取得・保存の module 拒否は従来の module: に加え
@@ -387,18 +397,25 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `tests/consent/ticket-flow.test.ts`・`continuation.test.ts` (一部) | `live_http_tests` | 本人 / Origin、TTL、拒否、再使用、未移植時と版変更時の未消費、PKCE 付き code |
 | `tests/auth/action-proof.test.ts` (WS 分) と `commands.ts` の操作 | `live_ws_tests` | proof の一回性・対象・権限、連携番号での同意変更と取り消し、module の退避、open_url の宛先検査 |
 | `auth/user-access.ts` の decideAccess (専用 vitest は無し) | `live_ws_tests` | 管理権限、自己審査拒否、版競合、許可時の V.O.B 加入、ロック・解除、1008、端末追加の失効、監査と通知 |
+| `tests/signup-fields/declaration.test.ts`・`requirement.test.ts`・`values.test.ts`・`glab-alumni.test.ts` (一部) | `app_consent_tests`・`live_http_tests` | GLab の 7 項目と条件付き入力、UTF-16、数値範囲、既読の版、表示と値の Node 比較 |
+| `tests/signup-fields/return-target.test.ts`・`shared-requirement.test.ts`・`shared-source.test.ts`・`targets.test.ts` (一部) | `app_consent_tests`・`live_ws_tests` | 戻り先、許可待ち、共有元ごとの保存、read への変更、連携番号とキャッシュ |
+| `tests/consent/ticket-flow-fields.test.ts` (一部) | `live_http_tests`・`live_ws_tests` | 既に同意済みでも必須は確認、422 後の再送、許可変更の反映、fields_seen |
 
 段階 2 の結果: 外部に繋がない 14 本 + 実際の Redis / Postgres を使う 4 本、計 18 本が通常のビルドと
 `-DCR_SANITIZE=address,undefined` の両方ですべて通る (警告 0)。
 
-段階 3 の途中結果: 外部に繋がない 16 本 + live 4 本、計 20 本 (内部 151 件)。通常と `-DCR_SANITIZE=address,undefined` の両方で全件通過、スキップ 0、警告 0。
+段階 3 の途中結果: 外部に繋がない 16 本 + live 4 本、計 20 本 (内部 157 件)。通常と `-DCR_SANITIZE=address,undefined` の両方で全件通過、スキップ 0、警告 0。
 `tests/webauthn_samples.mjs` は Node 側の依存を置いた作業ディレクトリにコピーして実行し、
 公開情報だけの `webauthn_samples.hpp` を生成する。通常の CTest に Node は不要。
+`node native/tests/signup_samples.mjs` (Node 24、server の zod が必要) は GLab の宣言を使い、表示と入力 8 例の
+`signup_samples.hpp` を再生成する。観測用の augur-inject 行だけメモリ上で除き、Node の純粋関数を実行する。
 別途、隔離 Redis DB 15 で Node の `PasskeyLoginChallengeStore` と `ActionProofStore` から C++ HTTP へ、
 その逆も相互に消費した。登録・action の challenge は Node の options と Redis への直接読み書きで照合した。
 同じ DB で Node `createConsentTicket` → C++ HTTP で表示・拒否、C++ `service_consent_gate` →
 Node `getConsentTicket` / `consumeConsentTicket` も確認した。
 Node の WS 用 proof で C++ の `user_access.decide` に拒否を送り、DB の申請状態・epoch・出来事を確認した。
+入力項目付きでも Node 発行 ticket の 422 時の保持・再送成功後の消費とキャッシュ削除を確認した。
+同意済みの必須値を空にした場合に C++ で発行した ticket は Node で消費できた。
 相互確認は Node の該当モジュール単位で、CTest の本数には含めない。
 
 ## 6. 切り替え方 (並行稼働)

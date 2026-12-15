@@ -1,3 +1,5 @@
+#include "app/signup_fields.hpp"
+#include "signup_samples.hpp"
 #include "app/consent.hpp"
 #include "lapilli/test/check.hpp"
 
@@ -79,4 +81,67 @@ LAPILLI_TEST("declaration caps, version, reconsent and service audiences") {
 	ps[0]["key"] = "identity.basic";
 	ps[0]["level"] = "recommended";
 	LAPILLI_CHECK(consent_declaration_errors(d, previous).size() == 1);
+}
+
+LAPILLI_TEST("GLab sign-up fields match Node views and conditional validation") {
+	auto fixture = lapilli::json::parse(signup_samples);
+	signup::Form form;
+	form.version = 3;
+	form.all = fixture.at("fields");
+	form.seen = fixture.at("seen").at("columns");
+	signup::evaluate(form, Json::object(), 2);
+	LAPILLI_CHECK(form.missing == fixture.at("missing") && form.optional == fixture.at("optional") &&
+	              form.asked == form.all);
+	for (auto &r : fixture.at("records"))
+		LAPILLI_CHECK(signup::validate(form.asked, r.at("input")) == r.at("output"));
+	signup::evaluate(form, Json{{"name", "Ada"}, {"role_title", "Lead"}, {"member_type", "alumni"}}, 3);
+	LAPILLI_CHECK(form.missing.empty() && form.asked.empty());
+	signup::evaluate(form, Json{{"name", "Ada"}, {"role_title", "Lead"}, {"member_type", "student"}, {"grade", 0}}, 3);
+	LAPILLI_CHECK(form.missing == Json::array({"department_name", "grade"}));
+}
+LAPILLI_TEST("signup declaration constraints and target origins") {
+	auto d = lapilli::json::parse(signup_samples).at("definition").at("signup_fields");
+	LAPILLI_CHECK(signup::declaration(d).size() == 7);
+	auto rejects = [](Json def) {
+		try {
+			signup::declaration(def);
+			return false;
+		} catch (const AppError &e) {
+			return e.status() == 501;
+		}
+	};
+	auto bad = d;
+	bad["fields"].push_back(d["fields"][0]);
+	LAPILLI_CHECK(rejects(bad));
+	bad = d;
+	bad["fields"][0]["options"] = Json::array();
+	LAPILLI_CHECK(rejects(bad));
+	bad = d;
+	bad["fields"][0]["column"] = "user_id";
+	LAPILLI_CHECK(rejects(bad));
+	bad = d;
+	bad["fields"][1]["minimum"] = 1;
+	LAPILLI_CHECK(rejects(bad));
+	bad = d;
+	bad["fields"][1]["label"] = " ";
+	LAPILLI_CHECK(rejects(bad));
+	LAPILLI_CHECK(signup::return_origin(
+	                  "/composite/login?origin=https%3A%2F%2Fapp.example%3A443&redirect_uri=https://peer.example") ==
+	              "https://app.example");
+	LAPILLI_CHECK(signup::return_origin("/login?redirect_uri=https://peer.example/path") == "https://peer.example");
+	for (auto s : {"//other.example/?redirect_uri=https://app.example", "https://example.test/",
+	               "/login?origin=https://app.example", "/login?redirect_uri=ftp://app.example"})
+		LAPILLI_CHECK(!signup::return_origin(s));
+}
+LAPILLI_TEST("input boundaries: UTF-16, boolean false, zero, null and bigint") {
+	auto fields =
+	    lapilli::json::parse(R"([{"column":"a","input":"textarea","maxLength":2,"value":null,"required":false},
+ {"column":"b","input":"boolean","required":true,"value":null},
+ {"column":"n","input":"number","columnType":"bigint","required":true,"value":null}])");
+	auto ok = signup::validate(fields, Json{{"a", " 😀 "}, {"b", false}, {"n", " 0 "}, {"ignored", "other"}});
+	LAPILLI_CHECK(ok.at("values") == Json({{"a", "😀"}, {"b", false}, {"n", 0}}));
+	auto bad = signup::validate(fields, Json{{"a", "😀x"}, {"b", "yes"}, {"n", "9007199254740992"}});
+	LAPILLI_CHECK(bad.at("errors").size() == 3);
+	auto blank = signup::validate(fields, Json{{"a", "  "}, {"b", false}, {"n", "-9007199254740991"}});
+	LAPILLI_CHECK(blank.at("values").at("a").is_null());
 }

@@ -129,7 +129,8 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
                           const std::string& action, const Json& payload, const std::string& proof) {
 	const std::string method = method_name(module, action);
 	Json params = payload.is_null() ? Json::object() : payload;
-	if (module == "consent" && params.contains("fields")) params["fields"] = "[REDACTED]";
+	if ((module == "consent" || module == "signup_fields") && params.contains("fields")) params["fields"] = "[REDACTED]";
+	if (module == "signup_fields" && params.contains("returnTo")) params["returnTo"] = "[REDACTED]";
 	try {
 		if (!user_id.empty()) {
 			const auto session = sessions_.get_session(session_id);

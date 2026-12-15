@@ -1,3 +1,4 @@
+#include "signup_samples.hpp"
 #include "webauthn_samples.hpp"
 #include "app/passkey.hpp"
 // POST /api/auth/:action を端から端まで (実際の Postgres / Redis、127.0.0.1 の C++ サーバ、Beast のクライアント):
@@ -1103,4 +1104,61 @@ LAPILLI_TEST("consent: service viewer, browser origin, one-shot decisions and PK
 	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM user_data_optouts WHERE service_id='http-consent' AND "
 	                          "category_key='consent:profile.bio'")
 	                   .empty());
+}
+
+LAPILLI_TEST("consent ticket asks missing fields despite prior grant; invalid input keeps the ticket") {
+	auto &w = world();
+	auto fixture = lapilli::json::parse(signup_samples);
+	auto def = fixture.at("definition");
+	std::string origin = "https://form.example.test", key = "http-form";
+	def["composite_origins"] = Json::array({origin});
+	def["consent_mode"] = "off";
+	w.db.query("INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) "
+	           "VALUES($1,'http_form','Form','http-form-client','unused',$2)",
+	           {key, def.dump()});
+	w.db.query("CREATE TABLE project_data_http_form(user_id uuid PRIMARY KEY,member_type text,name text,nickname "
+	           "text,role_title text,department_name text,grade integer,company text,_deleted_columns jsonb,updated_at "
+	           "timestamptz)");
+	w.db.query(
+	    R"(INSERT INTO user_service_consents(user_id,subject_kind,subject_key,declaration_version,granted,denied,fields_version,fields_seen)
+ VALUES($1,'project',$2,0,'["identity.basic","user_data.module:profile"]','[]',2,$3))",
+	    {user_b, key, fixture.at("seen").at("columns").dump()});
+	app::AuthDeps deps{w.db, *w.sessions, w.config};
+	Json actor{{"userId", user_b}, {"displayName", "Bob"}, {"role", "general"}, {"email", nullptr}};
+	Json binding{{"audience", "service"},
+	             {"projectKey", key},
+	             {"origin", origin},
+	             {"codeChallenge", pkce_challenge(pkce_verifier)}};
+	auto blocked = app::service_consent_gate(deps, actor, binding, "service", nullptr);
+	LAPILLI_CHECK(blocked.has_value());
+	auto url = blocked->at("consentUrl").get<std::string>();
+	auto id = url.substr(url.find("ticket=") + 7), token = current_token(user_b),
+	     path = "/api/consent/ticket?ticket=" + id;
+	auto show = get(path, token);
+	LAPILLI_CHECK(show.status == 200 && show.body.at("satisfied") == true);
+	LAPILLI_CHECK(show.body.at("signupFields").at("fields") == fixture.at("fields"));
+	Json grant{{"decision", "grant"}, {"ticket", id}, {"recommended", Json::array({"user_data.module:profile"})}};
+	auto send = [&](int i) {
+		grant["fields"] = fixture.at("records").at(i).at("input");
+		return post("/api/consent/decide", grant.dump(), token);
+	};
+	auto invalid = send(1);
+	LAPILLI_CHECK(invalid.status == 422 && invalid.body.at("code") == "signup_fields_invalid");
+	LAPILLI_CHECK(invalid.body.at("fieldErrors") == fixture.at("records").at(1).at("output").at("errors"));
+	LAPILLI_CHECK(get(path, token).status == 200);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM consent_decisions WHERE subject_key=$1", {key}).empty());
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM project_data_http_form").empty());
+	auto answer = send(2);
+	LAPILLI_CHECK(answer.status == 200 && answer.body.at("message").contains("authCode"));
+	LAPILLI_CHECK(get(path, token).status == 404);
+	LAPILLI_CHECK(
+	    !w.db.query(
+	             "SELECT 1 FROM project_data_http_form WHERE user_id=$1 AND name='N' AND grade=2 AND company IS NULL",
+	             {user_b})
+	         .empty());
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM user_service_consents WHERE subject_key=$1 AND fields_version=3 AND "
+	                          "jsonb_array_length(fields_seen)=7",
+	                          {key})
+	                   .empty());
+	LAPILLI_CHECK(!app::service_consent_gate(deps, actor, binding, "service", nullptr));
 }

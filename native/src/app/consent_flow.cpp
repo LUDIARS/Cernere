@@ -4,6 +4,7 @@
 #include "app/consent.hpp"
 #include "app/federation.hpp"
 #include "app/project_dispatch.hpp"
+#include "app/signup_fields.hpp"
 #include "core/jwt.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
@@ -27,6 +28,7 @@ std::string str(const Json &p, const char *k) {
 struct Project {
 	std::string key, slug, client, mode;
 	Json definition, requirement, description, previous;
+	signup::Form form;
 };
 [[noreturn]] void unsupported() { throw AppError(501, "This consent flow is not available in this server build"); }
 Project resolve(io::Database &db, const std::string &user, const std::string &key, bool ticket = false) {
@@ -44,8 +46,7 @@ Project resolve(io::Database &db, const std::string &user, const std::string &ke
 	p.slug = row[1].value_or("");
 	p.client = row[2].value_or("");
 	p.definition = cmd::parse_jsonb(row[3]);
-	if (!get(p.definition, "signup_fields").is_null())
-		unsupported();
+
 	p.mode = str(p.definition, "consent_mode");
 	if (p.mode != "warn" && p.mode != "enforce")
 		p.mode = "off";
@@ -74,11 +75,12 @@ Project resolve(io::Database &db, const std::string &user, const std::string &ke
 		}
 	}
 	p.requirement = consent_requirement(p.definition, yes, no, sharing);
+	p.form = signup::load(db, user, key, p.slug, p.definition);
 	p.description = Json{{"serviceName", *row[0]},
 	                     {"subjectKind", "project"},
 	                     {"view", p.requirement.at("view")},
 	                     {"satisfied", p.requirement.at("satisfied")},
-	                     {"signupFields", nullptr}};
+	                     {"signupFields", p.form.describe(!ticket)}};
 	if (!ticket) {
 		p.description["mode"] = p.mode;
 		p.description["subjectKey"] = key;
@@ -107,22 +109,44 @@ void remove_module_data(io::Database &db, const Project &p, const std::string &u
 		         {user});
 	db.query("DELETE FROM project_oauth_tokens WHERE user_id=$1 AND project_key=$2", {user, p.key});
 }
+struct Decision {
+	Json yes = Json::array(), no = Json::array(), values, errors;
+	signup::Form form;
+};
+Decision prepare(io::Database &db, const Project &p, const std::string &user, const std::string &action,
+                 const Json &input) {
+	Decision decision;
+	if (action == "deny") {
+		decision.no = p.requirement.at("missingRequired");
+		return decision;
+	}
+	const auto &recommended = get(input, "recommended");
+	for (auto level : {"required", "recommended"})
+		for (auto &v : p.requirement.at("view").at(level)) {
+			auto &k = v.at("key");
+			bool allow = action != "revoke" &&
+			             (v.at("level") == "required" || std::ranges::find(recommended, k) != recommended.end());
+			(allow ? decision.yes : decision.no).push_back(k);
+		}
+	// The submitted decision can both hide and re-enable a module. Validate against that
+	// effective set before consuming a ticket or writing any part of the decision.
+	if (!p.form.version.is_null() && (action == "grant" || (action == "decide" && input.contains("fields")))) {
+		auto &form = decision.form;
+		form = signup::load(db, user, p.key, p.slug, p.definition, decision.yes, decision.no);
+		auto checked = signup::validate(action == "grant" ? form.asked : form.all, get(input, "fields"));
+		if (checked.at("ok") == false)
+			decision.errors = checked.at("errors");
+		else
+			decision.values = checked.at("values");
+	}
+	return decision;
+}
 void save(io::Database &db, io::Redis &redis, const Project &p, const std::string &user, const std::string &action,
-          const Json &recommended) {
-	auto &view = p.requirement.at("view");
-	auto version = view.at("version").dump();
-	Json yes = Json::array(), no = Json::array();
+          const Decision &decision) {
+	auto version = p.requirement.at("view").at("version").dump();
+	auto &yes = decision.yes, &no = decision.no;
 	bool revoke = action == "revoke", deny = action == "deny";
-	if (deny)
-		no = p.requirement.at("missingRequired");
-	else {
-		for (auto level : {"required", "recommended"})
-			for (auto &v : view.at(level)) {
-				auto &k = v.at("key");
-				bool allow =
-				    !revoke && (v.at("level") == "required" || std::ranges::find(recommended, k) != recommended.end());
-				(allow ? yes : no).push_back(k);
-			}
+	if (!deny) {
 		if (revoke) {
 			if (p.previous.is_null())
 				throw AppError(404, "No consent to revoke for this service");
@@ -158,7 +182,10 @@ void save(io::Database &db, io::Redis &redis, const Project &p, const std::strin
 					db.query("DELETE FROM user_data_optouts WHERE user_id=$1 AND service_id=$2 AND category_key=$3",
 					         {user, p.key, category});
 			}
-		redis.del({"project_data:" + user + ":" + p.key});
+		if (!decision.values.is_null())
+			signup::write(db, redis, user, decision.form, decision.values, true);
+		else
+			redis.del({"project_data:" + user + ":" + p.key});
 	}
 	db.query(
 	    "INSERT INTO consent_decisions(id,user_id,subject_kind,subject_key,declaration_version,action,granted,denied) "
@@ -190,6 +217,7 @@ bool choices(const Json &p, bool ticket) {
 }
 Json command(CommandContext &ctx, const Json &input, const std::string &action) {
 	Json result;
+	bool saved_fields = false;
 	std::string user;
 	ctx.db.transaction([&](io::Database &db) {
 		user = resolve_service_subject(db, ctx.user_id).subject;
@@ -214,11 +242,21 @@ Json command(CommandContext &ctx, const Json &input, const std::string &action) 
 			unsupported();
 		auto p = resolve(db, user, key);
 		if (action != "get") {
-			save(db, ctx.sessions.redis(), p, user, action, get(input, "recommended"));
+			auto d = prepare(db, p, user, action, input);
+			if (!d.errors.is_null()) {
+				result = Json{{"fieldErrors", d.errors}};
+				return;
+			}
+			save(db, ctx.sessions.redis(), p, user, action, d);
+			saved_fields = !d.values.is_null();
 			p = resolve(db, user, key);
 		}
 		result = p.description;
 	});
+	if (result.contains("fieldErrors"))
+		return result;
+	if (saved_fields)
+		log_auth_event("signup_fields.saved", Json{{"userId", user}, {"projectKey", str(input, "subjectKey")}});
 	if (action == "decide" || action == "revoke")
 		log_auth_event("consent.decided", Json{{"userId", user},
 		                                       {"projectKey", str(input, "subjectKey")},
@@ -305,10 +343,12 @@ std::optional<Json> service_consent_gate(AuthDeps &deps, const Json &actor, cons
 		unsupported();
 	auto key = str(binding, "projectKey"), user = str(actor, "userId");
 	Json record;
+	bool missing = false;
 	deps.db.transaction([&](io::Database &db) {
 		auto p = resolve(db, resolve_service_subject(db, user).subject, key);
 		auto subject = code_subject(db, deps.config, actor, binding, p);
-		if (consent_gate_action(p.mode, p.requirement.at("satisfied").get<bool>(), true, false) == "pass")
+		missing = !p.form.missing.empty();
+		if (consent_gate_action(p.mode, p.requirement.at("satisfied").get<bool>(), true, missing) == "pass")
 			return;
 		Json auth = Json::object();
 		for (auto field : {"userId", "displayName", "email", "role", "authentication", "deviceId"})
@@ -334,7 +374,8 @@ std::optional<Json> service_consent_gate(AuthDeps &deps, const Json &actor, cons
 	auto base = deps.config.frontend_url;
 	while (!base.empty() && base.back() == '/')
 		base.pop_back();
-	log_auth_event("consent.required", Json{{"userId", user}, {"projectKey", key}});
+	log_auth_event(missing ? "signup_fields.required" : "consent.required",
+	               Json{{"userId", user}, {"projectKey", key}});
 	return Json{{"error", "consent_required"},
 	            {"code", "consent_required"},
 	            {"consentRequired", true},
@@ -385,6 +426,7 @@ HttpReply consent_route(AuthDeps &deps, const std::string &action, const std::st
 	auto key = str(get(t, "subject"), "key");
 	bool deny = str(input, "decision") == "deny";
 	Json result, cont, subject;
+	bool saved_fields = false;
 	auto &binding = get(t, "authCodeBinding");
 	std::string owner;
 	deps.db.transaction([&](io::Database &db) {
@@ -397,15 +439,22 @@ HttpReply consent_route(AuthDeps &deps, const std::string &action, const std::st
 		if (!deny && get(t, "declarationVersion") != p.requirement.at("view").at("version"))
 			throw AppError(409, "Consent declaration changed. Sign in to the service again.",
 			               "consent_declaration_changed");
+		auto d = prepare(db, p, owner, deny ? "deny" : "grant", input);
+		if (!d.errors.is_null()) {
+			result = Json{
+			    {"error", "Some fields are invalid"}, {"code", "signup_fields_invalid"}, {"fieldErrors", d.errors}};
+			return;
+		}
 		cont = destination(get(t, "continuation"), binding);
 		if (!deny && t.at("deliverAuthCode") == true && !cont.is_null())
 			subject = code_subject(db, deps.config, actor, binding, p);
 		if (redis.getdel(ticket_key(id)) != raw)
 			throw AppError(409, "This consent request was already answered", "consent_ticket_used");
-		save(db, redis, p, owner, deny ? "deny" : "grant", get(input, "recommended"));
+		save(db, redis, p, owner, deny ? "deny" : "grant", d);
+		saved_fields = !d.values.is_null();
 		if (!subject.is_null()) {
 			auto updated = resolve(db, owner, key, true);
-			if (updated.requirement.at("satisfied") != true)
+			if (updated.requirement.at("satisfied") != true || !updated.form.missing.empty())
 				throw AppError(403, "Consent to this service's permissions is required", "consent_required");
 			for (auto &v : get(get(p.definition, "user_data"), "columns"))
 				if (!cmd::js_truthy(get(v, "_deleted"))) {
@@ -417,6 +466,10 @@ HttpReply consent_route(AuthDeps &deps, const std::string &action, const std::st
 		}
 	});
 	if (decide) {
+		if (result.contains("fieldErrors"))
+			return {422, result, {}, {}};
+		if (saved_fields)
+			log_auth_event("signup_fields.saved", Json{{"userId", owner}, {"projectKey", key}});
 		log_auth_event("consent.decided",
 		               Json{{"userId", owner}, {"projectKey", key}, {"decision", deny ? "deny" : "grant"}});
 		result = complete(cont, deny, subject.is_null() ? "" : issue_auth_code(redis, binding, subject));

@@ -1,3 +1,4 @@
+#include "app/sharing.hpp"
 #include "app/command_util.hpp"
 #include "app/consent.hpp"
 #include "app/project_dispatch.hpp"
@@ -57,13 +58,15 @@ const Json &grant(const Storage &s, const std::string &caller, bool write) {
 	throw AppError(403, "Project \"" + caller + "\" has no " + (write ? "readwrite " : "") +
 	                        "data_sharing grant on project \"" + s.key + "\"");
 }
-bool permits(const Json &share, const Json &def, const std::string &k) {
+} // namespace
+bool share_permits(const Json &share, const Json &def, const std::string &k) {
 	auto &modules = get(share, "modules");
 	if (share.contains("modules") &&
 	    (!modules.is_array() || (!modules.empty() && !contains(modules, str(def, "module")))))
 		return false;
 	return !share.contains("columns") || contains(get(share, "columns"), k);
 }
+namespace {
 using Names = std::vector<std::string>;
 Names names(const Json &p, const char *field) {
 	Names out;
@@ -125,7 +128,7 @@ Json read(io::Database &db, const Storage &s, const std::string &caller, const s
 	Names projection, keys;
 	Json out = Json::object();
 	for (auto &k : cols) {
-		if (!active(s, k) || (share && !permits(*share, s.columns.at(k), k)) || out.contains(k))
+		if (!active(s, k) || (share && !share_permits(*share, s.columns.at(k), k)) || out.contains(k))
 			continue;
 		out[k] = nullptr;
 		if (blocked(s, k, denied))
@@ -148,7 +151,7 @@ Json write(io::Database &db, const Storage &s, const std::string &caller, const 
 	Names keys, denied_keys, cols, updates, values;
 	io::PgParams args{user};
 	for (auto &[k, v] : data.items()) {
-		if (!active(s, k) || (share && !permits(*share, s.columns.at(k), k))) {
+		if (!active(s, k) || (share && !share_permits(*share, s.columns.at(k), k))) {
 			if (share)
 				denied_keys.push_back(k);
 			continue;

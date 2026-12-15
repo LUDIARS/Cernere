@@ -1222,3 +1222,106 @@ LAPILLI_TEST("/ws/project: rotation and revocation close with 4001; token expiry
 	LAPILLI_CHECK_EQ(w.projects.status("livews-proj").connection_count, std::size_t(0));
 	LAPILLI_CHECK(w.projects.status("livews-proj").last_disconnected_at_ms.has_value());
 }
+
+LAPILLI_TEST("signup_fields: pending onboarding, shared readwrite scope, revocation and audit redaction") {
+	auto &w = world();
+	w.db.query(
+	    R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) VALUES
+ ('ws-form','ws_form','Form','ws-form-client','unused',
+ '{"endpoint":{"frontend_url":"https://onboard.example.test/home"},"user_data":{"columns":{"agreed":{"type":"boolean"}}},
+ "signup_fields":{"version":1,"fields":[{"column":"agreed","input":"boolean","required":true,"label":"確認"},
+ {"project":"ws-source","column":"nickname","input":"text","label":"名前","required":true},
+ {"project":"ws-source","column":"note","input":"textarea","label":"メモ"}]}}'),
+ ('ws-source','ws_source','Source','ws-source-client','unused',
+ '{"user_data":{"columns":{"nickname":{"type":"text","module":"public"},"note":{"type":"text","module":"private"}}},
+ "data_sharing":[{"project_key":"ws-form","access":"readwrite","modules":["public"]},
+ {"project_key":"livews-proj","access":"read","columns":["nickname"]}]}'))");
+	w.db.query("CREATE TABLE project_data_ws_form(user_id uuid PRIMARY KEY,agreed boolean,updated_at timestamptz)");
+	w.db.query(
+	    "CREATE TABLE project_data_ws_source(user_id uuid PRIMARY KEY,nickname text,note text,updated_at timestamptz)");
+	Client client;
+	client.connect(w.port, "/auth?token=" + w.live_token(user_pending));
+	auto sid = client.read().at("session_id").get<std::string>();
+	auto show = [&](std::string path) {
+		return request(client, "signup_fields", "for_return", Json{{"returnTo", path}}).at("payload");
+	};
+	LAPILLI_CHECK(show("https://onboard.example.test/").is_null());
+	LAPILLI_CHECK(show("/login?redirect_uri=https://unknown.example.test/").is_null());
+	auto form = show("/composite/login?origin=https%3A%2F%2Fonboard.example.test");
+	LAPILLI_CHECK(form.at("fields").size() == 2);
+	LAPILLI_CHECK(form.at("fields").at(1).at("sharedWith") == Json::array({"WS Project"}));
+	LAPILLI_CHECK(form.at("missingRequired") == Json::array({"agreed", "nickname"}));
+	Json input{{"projectKey", "ws-form"}, {"fields", Json{{"agreed", false}, {"note", "excluded"}}}};
+	auto send = [&]() { return request(client, "signup_fields", "save", input).at("payload"); };
+	auto bad = send();
+	LAPILLI_CHECK(bad.at("ok") == false && bad.at("fieldErrors").at("nickname") == "入力してください");
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM project_data_ws_form").empty());
+	for (auto key : {"ws-form", "ws-source"})
+		w.redis.set_ex("project_data:" + user_pending + ":" + key, "cached", 60);
+	input["fields"]["nickname"] = "  Ada  ";
+	auto saved = send();
+	LAPILLI_CHECK(saved.at("ok") == true && saved.at("fields").empty());
+	for (auto key : {"ws-form", "ws-source"})
+		LAPILLI_CHECK(!w.redis.get("project_data:" + user_pending + ":" + key));
+	LAPILLI_CHECK(
+	    !w.db.query("SELECT 1 FROM project_data_ws_form WHERE user_id=$1 AND agreed=false", {user_pending}).empty());
+	LAPILLI_CHECK(
+	    !w.db.query("SELECT 1 FROM project_data_ws_source WHERE user_id=$1 AND nickname='Ada' AND note IS NULL",
+	                {user_pending})
+	         .empty());
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM operation_logs WHERE session_id=$1 AND method='Signup_fields.Save' AND "
+	                          "params->>'fields'='[REDACTED]'",
+	                          {sid})
+	                   .empty());
+	w.db.query(
+	    R"(UPDATE managed_projects SET schema_definition=jsonb_set(schema_definition,'{data_sharing,0,access}','"read"') WHERE key='ws-source')");
+	Client linked;
+	linked.connect(w.port, "/auth?token=" + w.live_token(user_d));
+	linked.read();
+	auto reduced = request(linked, "signup_fields", "for_return",
+	                       Json{{"returnTo", "/login?redirect_uri=https://onboard.example.test/next"}});
+	LAPILLI_CHECK(reduced.at("payload").at("fields").size() == 1);
+	LAPILLI_CHECK(request(linked, "signup_fields", "save", input).at("payload").at("ok") == true);
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM project_data_ws_form WHERE user_id=$1", {user_c}).empty());
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM project_data_ws_source WHERE user_id=$1", {user_c}).empty());
+}
+
+LAPILLI_TEST("consent.decide: pending module decision controls editable fields and history") {
+	auto &w = world();
+	w.db.query(
+	    R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) VALUES
+ ('field-review','field_review','Review','field-review-client','unused',
+ '{"user_data":{"columns":{"bio":{"type":"text","module":"social"},"kind":{"type":"text","module":"core"}}},
+ "consent":{"version":1,"permissions":[{"key":"user_data.module:social","level":"recommended","purpose":"intro","visible_to":["public"]},
+ {"key":"user_data.module:core","level":"required","purpose":"access","visible_to":["self"]}]},
+ "signup_fields":{"version":1,"fields":[{"column":"kind","input":"select","required":true,"label":"種別","options":[{"label":"A","value":"a"}]},
+ {"column":"bio","input":"textarea","label":"説明","max_length":5}]}}'))");
+	w.db.query("CREATE TABLE project_data_field_review(user_id uuid PRIMARY KEY,kind text,bio text,_deleted_columns "
+	           "jsonb,updated_at timestamptz)");
+	Client c;
+	c.connect(w.port, "/auth?token=" + w.live_token(user_b));
+	auto sid = c.read().at("session_id").get<std::string>();
+	Json p{{"subjectKind", "project"},
+	       {"subjectKey", "field-review"},
+	       {"recommended", Json::array()},
+	       {"fields", Json{{"kind", "other"}, {"bio", "ignored"}}}};
+	auto submit = [&]() {
+		auto proof = app::issue_action_proof(w.redis, {user_b, "ws:" + sid, "consent.decide", "project:field-review"});
+		return request(c, "consent", "decide", p, proof.at("proof").get<std::string>()).at("payload");
+	};
+	LAPILLI_CHECK(submit().at("fieldErrors").at("kind") == "選択肢から選んでください");
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM user_service_consents WHERE subject_key='field-review'").empty());
+	p["fields"]["kind"] = "a";
+	auto first = submit();
+	LAPILLI_CHECK(first.at("signupFields").at("fields").size() == 1);
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM project_data_field_review WHERE kind='a' AND bio IS NULL").empty());
+	p["recommended"] = Json::array({"user_data.module:social"});
+	p["fields"]["bio"] = "Hi";
+	auto second = submit();
+	auto social = second.at("signupFields").at("fields").at(1);
+	LAPILLI_CHECK(social.at("value") == "Hi" && social.at("visibleTo") == Json::array({"public"}));
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM user_service_consents WHERE subject_key='field-review' AND "
+	                          "fields_version=1 AND jsonb_array_length(fields_seen)=2")
+	                   .empty());
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM user_data_optouts WHERE service_id='field-review'").empty());
+}
