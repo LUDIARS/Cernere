@@ -145,6 +145,8 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
 		}
 		// Only consume proofs for commands implemented by this build. Never put the proof into audit params.
 		std::string resource;
+		if (module == "account_recovery" && (action == "issue" || action == "freeze" || action == "revoke"))
+			resource = cmd::require_str(payload, action == "revoke" ? "grantId" : "userId");
 		if (module == "organization" && action == "delete") resource = cmd::require_str(payload, "organizationId");
 		if (module == "member" && (action == "remove" || action == "update_role")) {
 			resource = cmd::require_str(payload, "organizationId");

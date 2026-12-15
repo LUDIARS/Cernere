@@ -735,4 +735,5 @@ MfaHttpReply run_mfa_route(MfaDeps& d, const std::string& action, bool post, con
 	}
 }
 
+std::string verification_code() { return random_six_digits(); }
 } // namespace cr::app

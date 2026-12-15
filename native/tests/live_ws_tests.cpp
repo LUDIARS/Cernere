@@ -1,3 +1,7 @@
+#include "app/composite.hpp"
+#include "app/auth_code.hpp"
+#include "composite_samples.hpp"
+#include "lapilli/crypto.hpp"
 #include "schema_samples.hpp"
 #include "core/bcrypt.hpp"
 #include "app/passkey.hpp"
@@ -57,6 +61,8 @@ const std::string user_g = "eeeeeeee-0000-4000-8000-000000000008"; // TOTP を�
 const std::string totp_secret = app::new_totp_secret();
 
 struct World {
+	std::mutex inbox_lock;
+	std::string delivered;
 	app::Config config;
 	io::PgPool db{test::env_or_empty("CR_TEST_DATABASE_URL")};
 	io::Redis redis{io::parse_redis_url(test::env_or_empty("CR_TEST_REDIS_URL"), std::nullopt)};
@@ -115,7 +121,11 @@ struct World {
 		limits.guest.per_source = 2;
 		limits.io_threads = 2;
 		limits.worker_threads = 4;
-		server = std::make_unique<app::WsServer>(app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher}, limits);
+		app::MailSender capture = [this](const app::MailMessage& msg) {
+			std::lock_guard lock(inbox_lock);
+			delivered = msg.subject.substr(msg.subject.size() - 6);
+		};
+		server = std::make_unique<app::WsServer>(app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, capture}, limits);
 		port = server->listen("127.0.0.1", 0);
 		server->start();
 	}
@@ -495,19 +505,14 @@ LAPILLI_TEST("guests: restricted modules, no relay, per-source limit, unknown pa
 	LAPILLI_CHECK_EQ(g.read()["message"].get<std::string>(), std::string("Guest sessions can only use 'auth' module. Got 'profile'"));
 	g.send(Json{{"type", "module_request"}, {"module", "auth"}, {"action", "mfa-verify"}});
 	LAPILLI_CHECK_EQ(g.read()["code"].get<std::string>(), std::string("auth_error"));
-	// 上限 2 (テストの設定)。g と stale 接続 (前のテスト) で埋まっている可能性があるので、もう 2 本張って必ず超える。
-	std::vector<std::unique_ptr<Client>> extra;
-	int refused = 0;
-	for (int i = 0; i < 3; ++i) {
-		const int status = upgrade_status(w.port, "/auth");
-		if (status == -1) ++refused;
-		else {
-			extra.push_back(std::make_unique<Client>());
-			extra.back()->connect(w.port, "/auth");
-		}
-	}
-	LAPILLI_CHECK(refused >= 1);
+	// 2 本を保持したまま 3 本目を検査。事前確認用の接続が枠を占有する競合を避ける。
+	Client second;
+	second.connect(w.port, "/auth");
+	LAPILLI_CHECK(second.read().at("type") == "guest_connected");
+	LAPILLI_CHECK_EQ(upgrade_status(w.port, "/auth"), -1);
 	LAPILLI_CHECK_EQ(upgrade_status(w.port, "/ws/unknown"), -1);
+	second.ws.close(websocket::close_code::normal);
+	g.ws.close(websocket::close_code::normal);
 }
 
 LAPILLI_TEST("guest message over 16 KiB is closed with 1009") {
@@ -1502,4 +1507,148 @@ LAPILLI_TEST("organization proofs: actor rank, role change, member and facility 
 	LAPILLI_CHECK(
 	    w.db.query("SELECT user_id FROM face_revocations WHERE facility_id=$1 AND reason='left_facility'", {org})
 	        .size() == 2);
+}
+
+LAPILLI_TEST("composite: MFA ticket, device email, resumption, one-shot code and epoch") {
+	auto &w = world();
+	const auto sample = lapilli::json::parse(composite_sample);
+	auto norm = app::composite::normalize(sample.at("fp"));
+	LAPILLI_CHECK(norm == sample.at("norm"));
+	LAPILLI_CHECK(sample.at("label") == app::composite::label(sample.at("fp")));
+	LAPILLI_CHECK(sample.at("hash") == app::composite::device_hash(norm));
+	auto uid = app::random_uuid();
+	auto secret = app::new_totp_secret();
+	w.db.query(
+	    "INSERT INTO "
+	    "users(id,login,display_name,role,access_status,email,mfa_enabled,mfa_methods,totp_enabled,totp_secret) "
+	    "VALUES($1,'composite-user','Composite','general','active','composite@example.test',true,'[\"totp\"]',true,$2)",
+	    {uid, core::secret_box::encrypt(*w.config.secret_key, secret)});
+	auto mu = app::load_mfa_user(w.db, uid);
+	std::string verifier(48, 'v');
+	auto challenge = lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw(verifier));
+	std::string key = "composite-live", origin = "https://composite.example.test";
+	w.db.query("INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) "
+	           "VALUES($1,'composite_live','Composite','composite-client','unused',$2)",
+	           {key, Json{{"hub_url", origin}, {"composite_origins", Json::array({origin})}}.dump()});
+	w.db.query("INSERT INTO user_service_consents(user_id,subject_kind,subject_key,declaration_version,granted,denied) "
+	           "VALUES($1,'project',$2,1,'[\"identity.basic\"]','[]')",
+	           {uid, key});
+	auto token = app::issue_mfa_ticket(w.redis, Json{{"userId", uid},
+	                                                 {"snapshot", app::mfa_snapshot(mu)},
+	                                                 {"purpose", "composite"},
+	                                                 {"binding", nullptr},
+	                                                 {"projectKey", key},
+	                                                 {"mfaRevision", mu.mfa_revision},
+	                                                 {"onsite", nullptr}});
+	Json input = {{"mfaToken", token}, {"method", "totp"}, {"code", app::totp_code_at(secret, core::now_ms() / 30000)}};
+	Json binding = {{"audience", "service"}, {"projectKey", key}, {"origin", origin}, {"codeChallenge", challenge}};
+	app::MfaDeps mfa{w.db, w.redis, w.config, {}};
+	auto issued = app::composite::verify(mfa, input, binding, key, {});
+	auto ticket = issued.at("ticket").get<std::string>();
+	auto path = issued.at("wsPath").get<std::string>();
+	LAPILLI_CHECK(issued.at("deviceVerificationRequired") == true && path == "/auth/composite-ws?ticket=" + ticket);
+	LAPILLI_CHECK(issued.at("wsUrl") == "ws://localhost:5173" + path);
+	auto redis_key = "auth_session:" + ticket;
+	auto saved = w.redis.get(redis_key).value();
+	LAPILLI_CHECK(w.redis.command({"TTL", redis_key}).integer > 590);
+	LAPILLI_CHECK(handshake_status(w.port, "/auth/composite-ws") == 401);
+	Client first;
+	first.connect(w.port, "/auth/composite-ws", "ticket, " + ticket);
+	LAPILLI_CHECK(first.accepted_protocol == "ticket" && first.read().at("state") == "pending_device");
+	first.send(Json{{"type", "resend"}});
+	LAPILLI_CHECK(first.read_skip_ping().at("reason") == "no active challenge");
+	first.send(Json{{"type", "device"}});
+	LAPILLI_CHECK(first.read_skip_ping().at("reason") == "fingerprint is empty — please retry");
+	Json device = {{"type", "device"}, {"payload", sample.at("fp")}};
+	first.send(device);
+	auto request = first.read_skip_ping();
+	LAPILLI_CHECK(request.at("state") == "challenge_pending" &&
+	              request.at("data").at("emailMasked") == "c***e@example.test");
+	auto dt = request.at("data").at("deviceToken").get<std::string>();
+	auto device_key = "device_challenge:" + dt;
+	auto record = lapilli::json::parse(w.redis.get(device_key).value());
+	LAPILLI_CHECK(record.at("userId") == uid && record.at("hash") == sample.at("hash"));
+	first.ws.close(websocket::close_code::normal);
+	Client resumed;
+	resumed.connect(w.port, path);
+	LAPILLI_CHECK(resumed.read().at("data").at("deviceToken") == dt);
+	resumed.send(Json{{"type", "verify_code"}, {"code", "invalid"}});
+	LAPILLI_CHECK(resumed.read_skip_ping().at("data").at("remainingAttempts") == 4);
+	resumed.send(Json{{"type", "resend"}});
+	LAPILLI_CHECK(resumed.read_skip_ping().at("data").at("resent") == true);
+	std::string code;
+	{
+		std::lock_guard lock(w.inbox_lock);
+		code = w.delivered;
+	}
+	resumed.send(Json{{"type", "verify_code"}, {"code", code}});
+	LAPILLI_CHECK(resumed.read_skip_ping().at("state") == "authenticated");
+	auto auth = resumed.read_skip_ping();
+	LAPILLI_CHECK(auth.at("type") == "authenticated" && read_until_closed(resumed) == 1000);
+	auto consumed =
+	    app::consume_auth_code(w.redis, auth.at("authCode").get<std::string>(), {"service", key, "", verifier});
+	LAPILLI_CHECK(consumed && consumed->at("subject").at("sub") == uid);
+	LAPILLI_CHECK(!w.redis.get(redis_key) && !w.redis.get(device_key) && handshake_status(w.port, path) == 401);
+	auto reopen = [&](Client &c) {
+		auto copy = lapilli::json::parse(saved);
+		auto fresh = app::random_uuid();
+		copy["ticket"] = fresh;
+		w.redis.set_ex("auth_session:" + fresh, copy.dump(), 600);
+		c.connect(w.port, "/auth/composite-ws?ticket=" + fresh);
+		LAPILLI_CHECK(c.read().at("state") == "pending_device");
+	};
+	w.db.query("UPDATE user_service_consents SET revoked_at=now() WHERE user_id=$1", {uid});
+	Client known;
+	reopen(known);
+	known.send(device);
+	auto blocked = known.read_skip_ping();
+	LAPILLI_CHECK(blocked.at("type") == "consent_required" && !blocked.contains("authCode") &&
+	              read_until_closed(known) == 1000);
+	// The Node hash omits nested OS fields. A hash match alone cannot authorize a changed fingerprint.
+	Client changed;
+	reopen(changed);
+	auto other = device;
+	other["payload"]["machine"]["os"] = "Other";
+	changed.send(other);
+	auto challenge_state = changed.read_skip_ping();
+	LAPILLI_CHECK(challenge_state.at("state") == "challenge_pending");
+	auto pending_key = "device_challenge:" + challenge_state.at("data").at("deviceToken").get<std::string>();
+	for (int left = 4; left >= 0; --left) {
+		changed.send(Json{{"type", "verify_code"}, {"code", "invalid"}});
+		auto response = changed.read_skip_ping();
+		if (left) {
+			LAPILLI_CHECK(response.at("data").at("remainingAttempts") == left);
+		} else {
+			LAPILLI_CHECK(response.at("retryable") == false && read_until_closed(changed) == 4403);
+			LAPILLI_CHECK(!w.redis.get(pending_key));
+		}
+	}
+	Client revoked;
+	reopen(revoked);
+	w.db.query("UPDATE users SET auth_epoch=auth_epoch+1 WHERE id=$1", {uid});
+	revoked.send(device);
+	LAPILLI_CHECK(revoked.read_skip_ping().at("reason") == "session expired" && read_until_closed(revoked) == 4401);
+}
+
+LAPILLI_TEST("account_recovery: scoped administrator grants, freeze and revoke") {
+	auto &w = world();
+	Client admin;
+	admin.connect(w.port, "/auth?token=" + w.live_token(user_admin, "admin"));
+	auto sid = admin.read().at("session_id").get<std::string>();
+	auto rpc = [&](const std::string &op, const Json &body, const std::string &resource) {
+		auto proof = app::issue_action_proof(w.redis, {user_admin, "ws:" + sid, "account_recovery." + op, resource});
+		return request(admin, "account_recovery", op, body, proof.at("proof").get<std::string>());
+	};
+	Json p = {{"userId", user_b}, {"revokeAllExistingPasskeys", true}};
+	LAPILLI_CHECK(error_of(request(admin, "account_recovery", "issue", p)) == "Action authentication required");
+	auto issued = rpc("issue", p, user_b).at("payload");
+	auto id = issued.at("grantId").get<std::string>();
+	auto hash = lapilli::crypto::sha256_hex(issued.at("token").get<std::string>());
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM registration_grants WHERE id=$1 AND token_hash=$2 AND used_at IS NULL AND "
+	                          "subject_user_id=$3",
+	                          {id, hash, user_b})
+	                   .empty());
+	LAPILLI_CHECK(rpc("freeze", Json{{"userId", user_b}}, user_b).at("payload").at("frozen") == false);
+	LAPILLI_CHECK(rpc("revoke", Json{{"grantId", id}}, id).at("payload").at("revoked") == true);
+	LAPILLI_CHECK(rpc("revoke", Json{{"grantId", id}}, id).at("payload").at("revoked") == false);
 }

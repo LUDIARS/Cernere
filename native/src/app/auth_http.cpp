@@ -1,3 +1,4 @@
+#include "app/device.hpp"
 #include "app/consent_flow.hpp"
 #include "app/auth_http.hpp"
 #include "app/passkey.hpp"
@@ -817,6 +818,13 @@ ClassifiedError classify_error(const std::exception& err, bool is_development) {
 HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std::string& body,
                             const std::string& auth_header, const AuthRequestCtx& ctx) {
 	if (action == "consent/ticket" || action == "consent/decide") return consent_route(deps, action, body, auth_header, ctx);
+	if (action.starts_with("device/")) return browser_device::route(deps, action.substr(7), auth_header, ctx);
+	if (action.starts_with("composite/")) {
+		if (action == "composite/login" || action == "composite/register") return retired_login_result("password");
+		if (action == "composite/mfa-verify" || action == "composite/mfa-send-code")
+			throw AppError(501, "auth action '" + action + "' is not available in this server build");
+		throw AppError(404, "Unknown composite action: " + action.substr(10));
+	}
 	if (action.starts_with("action/") || action.starts_with("passkey/")) return passkey_route(deps, action, body, auth_header, ctx);
 	if (action == "register") return retired_login_result("password");
 	if (action == "login") return client_credential_login(deps, parse_body(body), ctx);

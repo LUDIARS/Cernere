@@ -2,6 +2,7 @@
 
 #include "core/client_ip.hpp"
 #include "lapilli/text.hpp"
+#include "lapilli/crypto.hpp"
 #include "lapilli/url.hpp"
 
 namespace cr::app {
@@ -61,10 +62,15 @@ Config load_config(const core::EnvSource& env) {
 		throw core::ConfigError(err.what());
 	}
 	if (c.is_production && c.listen_hosts.empty()) throw core::ConfigError("LISTEN_HOST must be set in production");
-	// 端末セッション (Device Credential) は段階 3 で移す。それまでは有効化された構成で起動しない
-	// (検証できない端末セッションを黙って通さない・黙って落とさない)。
 	if (c.device_sessions_enabled) {
-		throw core::ConfigError("CERNERE_DEVICE_SESSIONS_ENABLED is not supported by this server build yet (PORTING.md §5)");
+		const auto id = env("CERNERE_AUTH_SESSION_KEY_ID").value_or("");
+		const auto master = lapilli::crypto::base64url_decode(env("CERNERE_AUTH_SESSION_KEY").value_or(""));
+		if (!master || master->size() != 32 || id.empty())
+			throw core::ConfigError("Device sessions require a 32-byte CERNERE_AUTH_SESSION_KEY and CERNERE_AUTH_SESSION_KEY_ID");
+		// HKDF-SHA256, L=32 (session-keys.ts)
+		using lapilli::crypto::hmac_sha256;
+		const auto prk = hmac_sha256("cernere/session/v1", *master);
+		c.device_keys = Config::DeviceKeys{id, hmac_sha256(prk, "device/verify\x01"), hmac_sha256(prk, "device/rotate\x01")};
 	}
 	if (auto v = env("CERNERE_VERSION")) c.version = *v;
 	try {

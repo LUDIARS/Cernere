@@ -1,3 +1,6 @@
+#include "app/device.hpp"
+#include "app/recovery.hpp"
+#include "app/pairing.hpp"
 #include "app/project_dispatch.hpp"
 #include "app/consent_flow.hpp"
 #include "app/federation.hpp"
@@ -174,6 +177,24 @@ std::string device(const std::string &ua) {
 	return os.empty() ? browser : browser + " / " + os;
 }
 
+Json registration_options(AuthDeps &d, const std::string &id, const Json &existing, const std::string &name,
+                          const Json &display) {
+	auto challenge = nonce();
+	Json algorithms = Json::array();
+	for (int alg : {-8, -7, -257})
+		algorithms.push_back(Json{{"alg", alg}, {"type", "public-key"}});
+	return Json{{"challenge", challenge},
+	            {"rp", {{"name", d.config.rp_name}, {"id", d.config.rp_id}}},
+	            {"user", {{"id", base64url_encode(id)}, {"name", name}, {"displayName", display}}},
+	            {"pubKeyCredParams", algorithms},
+	            {"timeout", 60000},
+	            {"attestation", "none"},
+	            {"excludeCredentials", existing},
+	            {"authenticatorSelection",
+	             {{"residentKey", "required"}, {"userVerification", "required"}, {"requireResidentKey", true}}},
+	            {"extensions", {{"credProps", true}}},
+	            {"hints", Json::array()}};
+}
 Json register_begin(AuthDeps &d, const Actor &a, const std::string &proof) {
 	auto user = d.db.query("SELECT coalesce(email,login),display_name FROM users WHERE id=$1", {a.id});
 	if (user.empty())
@@ -182,24 +203,9 @@ Json register_begin(AuthDeps &d, const Actor &a, const std::string &proof) {
 	auto &redis = d.sessions.redis();
 	if (!existing.empty())
 		consume_action_proof(redis, proof, {a.id, http_action_binding(a.token), "passkey.register", a.id});
-	auto challenge = nonce();
-	Json algorithms = Json::array();
-	for (int alg : {-8, -7, -257})
-		algorithms.push_back(Json{{"alg", alg}, {"type", "public-key"}});
-	redis.set_ex("passkey:challenge:reg:" + a.id, challenge, ttl);
-	return Json{
-	    {"challenge", challenge},
-	    {"rp", {{"name", d.config.rp_name}, {"id", d.config.rp_id}}},
-	    {"user",
-	     {{"id", base64url_encode(a.id)}, {"name", *user.rows[0][0]}, {"displayName", cmd::nullable(user.rows[0][1])}}},
-	    {"pubKeyCredParams", algorithms},
-	    {"timeout", 60000},
-	    {"attestation", "none"},
-	    {"excludeCredentials", existing},
-	    {"authenticatorSelection",
-	     {{"residentKey", "required"}, {"userVerification", "required"}, {"requireResidentKey", true}}},
-	    {"extensions", {{"credProps", true}}},
-	    {"hints", Json::array()}};
+	auto result = registration_options(d, a.id, existing, *user.rows[0][0], cmd::nullable(user.rows[0][1]));
+	redis.set_ex("passkey:challenge:reg:" + a.id, result.at("challenge").get<std::string>(), ttl);
+	return result;
 }
 Json register_finish(AuthDeps &d, const Actor &a, const Json &p) {
 	if (!p.contains("response") || !p.at("response").is_object())
@@ -327,7 +333,8 @@ void advance(io::Database &db, const Verified &v) {
 	        .empty())
 		throw AppError(401, "Passkey authorization changed; authenticate again");
 }
-Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const Json &intent = nullptr) {
+Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const Json &intent = nullptr,
+                  std::vector<std::string> *cookies = nullptr) {
 	if (!p.contains("response") || !p.at("response").is_object())
 		throw AppError(400, "response is required");
 	auto owner = cmd::require_str(p, "challengeOwner");
@@ -365,11 +372,18 @@ Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const J
 			           {"authEpoch", std::stoll(*u[6])}};
 			return;
 		}
-		auto pair = generate_token_pair(tx, d.config, v.user, *u[4], auth, std::stoll(*u[6]), std::nullopt);
-		tx.query("INSERT INTO refresh_sessions(auth_epoch,id,user_id,refresh_token,expires_at,authentication) "
-		         "VALUES($1,$2,$3,$4,$5,$6::jsonb)",
-		         {std::to_string(pair.auth_epoch), random_uuid(), v.user, hash_refresh_token(pair.refresh_token),
-		          core::to_iso8601(core::now_ms() + 30LL * 86400000), auth.dump()});
+		TokenPair pair;
+		const bool persistent =
+		    cookies && d.config.device_sessions_enabled && p.contains("deviceSession") && p.at("deviceSession") == true;
+		if (persistent) {
+			pair = browser_device::issue(tx, d.config, ctx, v.user, v.id, auth, std::stoll(*u[6]), *cookies);
+		} else {
+			pair = generate_token_pair(tx, d.config, v.user, *u[4], auth, std::stoll(*u[6]), std::nullopt);
+			tx.query("INSERT INTO refresh_sessions(auth_epoch,id,user_id,refresh_token,expires_at,authentication) "
+			         "VALUES($1,$2,$3,$4,$5,$6::jsonb)",
+			         {std::to_string(pair.auth_epoch), random_uuid(), v.user, hash_refresh_token(pair.refresh_token),
+			          core::to_iso8601(core::now_ms() + 30LL * 86400000), auth.dump()});
+		}
 		Json result{{"id", v.user},
 		            {"login", cmd::nullable(u[0])},
 		            {"displayName", cmd::nullable(u[1])},
@@ -377,6 +391,8 @@ Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const J
 		            {"role", pair.role},
 		            {"avatarUrl", cmd::nullable(u[3])}};
 		out = Json{{"user", result}, {"accessToken", pair.access_token}, {"refreshToken", pair.refresh_token}};
+		if (persistent)
+			out["deviceSession"] = true;
 	});
 	log_auth_event("user.login", Json{{"userId", v.user}, {"provider", "passkey"}}, &ctx);
 	return out;
@@ -575,6 +591,10 @@ void register_project_passkeys(ProjectDispatcher &dispatcher) {
 			               "login_method_retired");
 		});
 }
+Json pairing::options(AuthDeps &d, const std::string &user, const std::string &label) {
+	return registration_options(d, user, descriptors(d, user), label, label);
+}
+std::string pairing::device_label(const std::string &ua) { return device(ua); }
 HttpReply passkey_route(AuthDeps &d, const std::string &path, const std::string &body, const std::string &header,
                         const AuthRequestCtx &ctx) {
 	auto reply = [](Json j, int status = 200) { return HttpReply{status, std::move(j), {}, {}}; };
@@ -587,6 +607,8 @@ HttpReply passkey_route(AuthDeps &d, const std::string &path, const std::string 
 		return reply(path == "action/begin" ? begin_action(d, *parsed, header) : finish_action(d, *parsed, header));
 	}
 	auto p = parsed.value_or(Json::object());
+	if (path == "passkey/recovery-begin" || path == "passkey/recovery-finish")
+		return reply(recovery::handle(d, path == "passkey/recovery-begin", p, ctx));
 	if (path == "passkey/register-begin")
 		return reply(register_begin(d, actor(d, header), ctx.action_proof));
 	if (path == "passkey/register-finish")
@@ -597,11 +619,23 @@ HttpReply passkey_route(AuthDeps &d, const std::string &path, const std::string 
 		return reply(list_keys(d, actor(d, header)));
 	if (path == "passkey/login-begin")
 		return reply(login_begin(d, p, ctx));
-	if (path == "passkey/login-finish")
-		return reply(login_finish(d, p, ctx));
+	if (path == "passkey/login-finish") {
+		HttpReply result;
+		result.body = login_finish(d, p, ctx, nullptr, &result.cookies);
+		return result;
+	}
+	if (path == "passkey/device-link")
+		return reply(pairing::create(d, actor(d, header).id));
+	if (path == "passkey/device-register-begin")
+		return reply(pairing::begin(d, p, ctx));
+	if (path == "passkey/device-register-finish")
+		return reply(pairing::finish(d, p, ctx), 202);
+	for (std::string op : {"status", "approve", "reject"})
+		if (path == "passkey/device-pairing-" + op) {
+			auto a = actor(d, header);
+			return reply(pairing::manage(d, op, a.id, a.token, p, ctx.action_proof));
+		}
 	static const std::set<std::string> pending{
-	    "recovery-begin",
-	    "recovery-finish",
 	    "signup-begin",
 	    "signup-finish",
 	    "composite-login-begin",
@@ -609,12 +643,6 @@ HttpReply passkey_route(AuthDeps &d, const std::string &path, const std::string 
 	    "device-proof-finish",
 	    "composite-login-finish",
 	    "composite-signup-finish",
-	    "device-link",
-	    "device-register-begin",
-	    "device-register-finish",
-	    "device-pairing-status",
-	    "device-pairing-approve",
-	    "device-pairing-reject",
 	    "export",
 	    "recovery-code-issue",
 	    "recovery-code-status",

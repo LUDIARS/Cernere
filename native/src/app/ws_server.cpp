@@ -1,3 +1,4 @@
+#include "app/composite.hpp"
 #include "lapilli/text.hpp"
 #include "app/ws_server.hpp"
 
@@ -166,7 +167,7 @@ public:
 		beast::get_lowest_layer(ws_).expires_never();
 		websocket::stream_base::timeout timeouts{};
 		timeouts.handshake_timeout = std::chrono::seconds(30);
-		timeouts.idle_timeout = server_->limits.ws_idle_timeout;
+		timeouts.idle_timeout = idle_timeout();
 		timeouts.keep_alive_pings = false;
 		ws_.set_option(timeouts);
 		ws_.set_option(websocket::stream_base::decorator([echo = std::move(echo_protocol)](websocket::response_type& res) {
@@ -200,6 +201,7 @@ protected:
 	virtual void on_not_opened() {}
 	/** タイマーを止める。strand。 */
 	virtual void cancel_timers() {}
+	virtual std::chrono::seconds idle_timeout() const { return server_->limits.ws_idle_timeout; }
 
 	template <class T>
 	std::shared_ptr<T> self_as() {
@@ -698,6 +700,59 @@ private:
 	std::atomic<bool> promoted_{false};
 };
 
+// Ticket credentials are never echoed or logged. Each message rechecks the Redis
+// session and the user's current auth epoch and MFA revision on a worker.
+class CompositeWsSession final : public WsChannel {
+  public:
+	CompositeWsSession(std::shared_ptr<WsServer::Impl> server, std::unique_ptr<ConnectionSlot> slot,
+	                   beast::tcp_stream &&stream, std::string ticket)
+	    : WsChannel(server, std::move(slot), std::move(stream), server->limits.ws_max_message_bytes),
+	      timer_(ws_.get_executor()), ticket_(std::move(ticket)) {}
+
+  private:
+	std::chrono::seconds idle_timeout() const override { return std::chrono::seconds(60); }
+	void cancel_timers() override { timer_.cancel(); }
+	void on_close_task() override {}
+	void arm() {
+		if (closed_.load() || closing_)
+			return;
+		timer_.expires_after(server_->limits.ping_interval);
+		timer_.async_wait([self = self_as<CompositeWsSession>()](beast::error_code ec) {
+			if (ec || self->closed_.load() || self->closing_)
+				return;
+			self->send(Json{{"type", "ping"}, {"ts", core::now_ms() / 1000}});
+			self->arm();
+		});
+	}
+	void on_open_task() override {
+		run(std::nullopt);
+		on_strand([self = self_as<CompositeWsSession>()] { self->arm(); });
+	}
+	void handle_text(const std::string &text) override { run(text); }
+	void run(const std::optional<std::string> &msg) {
+		if (closed_.load() || done_)
+			return;
+		auto &deps = server_->deps;
+		AuthDeps d{deps.db, deps.sessions, deps.config, &deps.projects};
+		try {
+			auto response = composite::process(d, deps.mail, ticket_, msg);
+			for (auto &item : response.messages)
+				send(item);
+			if (response.close) {
+				done_ = true;
+				close_with(response.close, response.reason);
+			}
+		} catch (const std::exception &) {
+			done_ = true;
+			send(Json{{"type", "error"}, {"retryable", false}, {"reason", "Device verification failed"}});
+			close_with(4403, "Device verification failed");
+		}
+	}
+	asio::steady_timer timer_;
+	std::string ticket_;
+	bool done_ = false;
+};
+
 // ── /ws/project の 1 接続 (ws/project-handler.ts) ──────────────
 
 class ProjectWsSession final : public WsChannel {
@@ -911,7 +966,7 @@ private:
 		if (path.rfind(prefix, 0) != 0) return std::nullopt;
 		std::string action = path.substr(prefix.size());
 		if (action.empty()) return std::nullopt;
-		if ((action.starts_with("action/") || action.starts_with("passkey/")) && action.back() != '/' &&
+		if ((action.starts_with("device/") || action.starts_with("composite/") || action.starts_with("action/") || action.starts_with("passkey/")) && action.back() != '/' &&
 		    action.find('/', action.find('/') + 1) == std::string::npos) return action;
 		if (action.find('/') != std::string::npos && action != "exchange/self" && action != "code/exchange") return std::nullopt;
 		return action;
@@ -966,6 +1021,9 @@ private:
 		ctx.user_agent = std::string(req[http::field::user_agent]);
 		ctx.action_proof = std::string(req["x-cernere-action-proof"]);
 		ctx.origin = std::string(req[http::field::origin]);
+		if (const auto host = lapilli::url::parse("https://" + std::string(req[http::field::host]))) ctx.hostname = host->hostname;
+		ctx.cookie_header = std::string(req[http::field::cookie]);
+		ctx.rotation_id = std::string(req["x-cernere-rotation-id"]);
 		if (action == "consent/ticket") {
 			const std::string target(req.target());
 			if (const auto pos = target.find('?'); pos != std::string::npos)
@@ -975,7 +1033,7 @@ private:
 		auto self = shared_from_this();
 		auto request = std::make_shared<Request>(std::move(req));
 		asio::post(server_->pool(), [self, request, action = std::move(action), ctx = std::move(ctx)] {
-			AuthDeps deps{self->server_->deps.db, self->server_->deps.sessions, self->server_->deps.config, &self->server_->deps.projects};
+			AuthDeps deps{self->server_->deps.db, self->server_->deps.sessions, self->server_->deps.config, &self->server_->deps.projects, &self->server_->deps.registry};
 			const std::string auth_header(request->base()[http::field::authorization]);
 			auto reply = std::make_shared<HttpReply>(action.empty() ? run_me_get(deps, auth_header)
 			                                                        : run_auth_route(deps, action, request->body(), auth_header, ctx));
@@ -1010,6 +1068,7 @@ private:
 		const std::string target(req.target());
 		const auto qpos = target.find('?');
 		const std::string path = target.substr(0, qpos);
+		if (path == "/auth/composite-ws") return handle_composite_upgrade(std::move(req));
 		if (path == "/ws/project") return handle_project_upgrade(std::move(req));
 		if (path != "/auth") {
 			// 未知のパスへの upgrade は 404 で断る (PORTING.md §4)。
@@ -1045,7 +1104,41 @@ private:
 		});
 	}
 
-	// /ws/project: project トークン (bearer subprotocol か ?token=) を worker で検証し、合わなければ 401。
+	void handle_composite_upgrade(Request req) {
+		const std::string target(req.target());
+		auto pos = target.find('?');
+		auto protocol = core::ws::parse_auth_protocol(std::string(req[http::field::sec_websocket_protocol]));
+		std::string ticket;
+		if (auto it = protocol.creds.find("ticket"); it != protocol.creds.end())
+			ticket = it->second;
+		else if (pos != std::string::npos)
+			ticket = lapilli::url::query_get(lapilli::url::parse_query(target.substr(pos + 1)), "ticket").value_or("");
+		auto self = shared_from_this();
+		auto request = std::make_shared<Request>(std::move(req));
+		asio::post(server_->pool(), [self, request, ticket, echo = protocol.echo] {
+			auto &deps = self->server_->deps;
+			AuthDeps d{deps.db, deps.sessions, deps.config, &deps.projects};
+			bool ok = false, failed = false;
+			try {
+				ok = composite::valid_ticket(d, ticket);
+			} catch (const std::exception &) {
+				failed = true;
+			}
+			asio::post(self->stream_.get_executor(), [self, request, ticket, echo, ok, failed] {
+				if (failed)
+					return self->write(
+					    text_response(http::status::service_unavailable, "Service unavailable", request->version()));
+				if (!ok)
+					return self->write(
+					    text_response(http::status::unauthorized, "Invalid or expired ticket", request->version()));
+				auto ws = std::make_shared<CompositeWsSession>(self->server_, std::move(self->slot_),
+				                                               std::move(self->stream_), ticket);
+				ws->accept(std::move(*request), echo);
+			});
+		});
+	}
+
+	// /ws/project: project トークン (bearer subprotocol か ?token=) を worker で検証する。
 	void handle_project_upgrade(Request req) {
 		const Config& config = server_->deps.config;
 		const std::string target(req.target());

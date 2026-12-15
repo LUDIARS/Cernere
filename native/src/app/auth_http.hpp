@@ -20,6 +20,7 @@
 namespace cr::app {
 
 class ProjectRegistry;
+class SessionRegistry;
 
 struct HttpReply {
 	int status = 200;
@@ -33,6 +34,7 @@ struct AuthRequestCtx {
 	std::string user_agent;
 	std::string action_proof;
 	std::string origin;
+	std::string hostname{}, cookie_header{}, rotation_id{};
 };
 
 struct AuthDeps {
@@ -41,6 +43,7 @@ struct AuthDeps {
 	const Config& config;
 	/** project-launch-credential が旧世代の /ws/project 接続を閉じるのに使う (無ければ閉じない)。 */
 	ProjectRegistry* projects = nullptr;
+	SessionRegistry* registry = nullptr;
 };
 
 struct ClassifiedError {

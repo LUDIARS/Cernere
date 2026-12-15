@@ -13,6 +13,7 @@ struct Context {
 	std::string challenge, rp;
 	std::vector<std::string> origins, frames;
 	bool legacy = false;
+	bool allow_ed25519 = true;
 };
 struct Credential {
 	std::string id, cose, aaguid;

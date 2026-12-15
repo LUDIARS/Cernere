@@ -20,6 +20,7 @@ namespace cr::app {
 
 using Json = lapilli::json::Json;
 
+std::string verification_code();
 struct MailMessage {
 	std::string to;
 	std::string subject;

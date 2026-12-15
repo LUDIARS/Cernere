@@ -1,3 +1,5 @@
+#include "app/device.hpp"
+#include "app/recovery.hpp"
 #include "app/signup_fields.hpp"
 #include "app/consent_flow.hpp"
 #include "app/federation.hpp"
@@ -575,20 +577,7 @@ Json device_session_list(CommandContext &ctx, const Json &) {
 				out["currentDeviceId"] = *it;
 		}
 	}
-	const auto rows = ctx.db.query("SELECT id::text AS id, client_kind, " + iso("created_at") + " AS created_at, " +
-	                                   iso("last_used_at") + " AS last_used_at, " + iso("expires_at") +
-	                                   " AS expires_at FROM device_credentials "
-	                                   "WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()",
-	                               {ctx.user_id});
-	Json devices = Json::array();
-	for (std::size_t i = 0; i < rows.size(); ++i) {
-		devices.push_back(Json{{"deviceId", rows.at(i, "id").value_or("")},
-		                       {"clientKind", rows.at(i, "client_kind").value_or("")},
-		                       {"createdAt", rows.at(i, "created_at").value_or("")},
-		                       {"lastUsedAt", rows.at(i, "last_used_at").value_or("")},
-		                       {"expiresAt", rows.at(i, "expires_at").value_or("")}});
-	}
-	out["devices"] = std::move(devices);
+	out["devices"] = browser_device::list(ctx.db, ctx.user_id);
 	return out;
 }
 
@@ -665,6 +654,7 @@ void register_commands(Dispatcher& d) {
 
 	register_consent(d);
 	signup::register_commands(d);
+	recovery::register_commands(d);
 	register_project_commands(d);
 }
 

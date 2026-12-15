@@ -102,9 +102,13 @@ add_library(cr_app STATIC
   src/app/commands_project.cpp
   src/app/project_schema.cpp
   src/app/auth_code.cpp
+  src/app/composite.cpp
   src/app/auth_http.cpp
   src/app/mfa.cpp
   src/app/passkey.cpp
+  src/app/pairing.cpp
+  src/app/device.cpp
+  src/app/recovery.cpp
   src/app/federation.cpp
   src/app/consent.cpp
   src/app/consent_flow.cpp

@@ -1,3 +1,4 @@
+#include "recovery_sample.hpp"
 #include "signup_samples.hpp"
 #include "webauthn_samples.hpp"
 #include "app/passkey.hpp"
@@ -79,6 +80,8 @@ struct World {
 		config.jwt_secret = "live-http-secret";
 		config.frontend_url = "http://localhost:5173";
 		config.is_development = false;
+		config.device_sessions_enabled = true;
+		config.device_keys = app::Config::DeviceKeys{"fixture", lapilli::crypto::random_bytes(32), lapilli::crypto::random_bytes(32)};
 		config.paseto = core::paseto::Keyset{"v1", seed_bytes(), core::paseto::ed25519_public_from_seed(seed_bytes()), {}};
 		config.paseto->verify_keys.push_back({"v1", config.paseto->public_key, true});
 		redis.command({"FLUSHDB"});
@@ -202,7 +205,8 @@ struct Reply {
 };
 
 Reply request(http::verb verb, const std::string& target, const std::string& body, const std::string& authorization,
-              const std::string& origin = {}, const std::string& action_proof = {}) {
+              const std::string& origin = {}, const std::string& action_proof = {},
+              const std::string& cookie = {}, const std::string& rotation = {}) {
 	asio::io_context ioc;
 	tcp::socket s(ioc);
 	s.connect(tcp::endpoint(asio::ip::make_address("127.0.0.1"), world().port));
@@ -213,6 +217,8 @@ Reply request(http::verb verb, const std::string& target, const std::string& bod
 	if (!authorization.empty()) req.set(http::field::authorization, authorization);
 	if (!origin.empty()) req.set(http::field::origin, origin);
 	if (!action_proof.empty()) req.set("x-cernere-action-proof", action_proof);
+	if (!cookie.empty()) req.set(http::field::cookie, cookie);
+	if (!rotation.empty()) req.set("x-cernere-rotation-id", rotation);
 	req.body() = body;
 	req.prepare_payload();
 	http::write(s, req);
@@ -1161,4 +1167,156 @@ LAPILLI_TEST("consent ticket asks missing fields despite prior grant; invalid in
 	                          {key})
 	                   .empty());
 	LAPILLI_CHECK(!app::service_consent_gate(deps, actor, binding, "service", nullptr));
+}
+
+LAPILLI_TEST("pairing: claim, candidate, approval with proof and one-time promotion") {
+	auto &w = world();
+	auto uid = app::random_uuid();
+	w.db.query(
+	    "INSERT INTO users(id,login,display_name,role,access_status) VALUES($1,'pairing','Pairing','general','active')",
+	    {uid});
+	auto token = current_token(uid);
+	auto sample = lapilli::json::parse(webauthn_samples).at(2);
+	auto rejected = post("/api/auth/passkey/device-link", "{}", token).body;
+	auto rejected_id = Json{{"pairingId", rejected.at("pairingId")}}.dump();
+	LAPILLI_CHECK(post("/api/auth/passkey/device-pairing-reject", rejected_id, token).body.at("rejected") == true);
+	LAPILLI_CHECK(post("/api/auth/passkey/device-pairing-status", rejected_id, token).body.at("state") == "rejected");
+	auto create = post("/api/auth/passkey/device-link", "{}", token);
+	LAPILLI_CHECK(create.status == 200 && create.body.at("expiresIn") == 180);
+	auto url = create.body.at("url").get<std::string>();
+	auto id = create.body.at("pairingId").get<std::string>();
+	auto start = Json{{"token", url.substr(url.find("#t=") + 3)}}.dump();
+	auto begin = post("/api/auth/passkey/device-register-begin", start);
+	LAPILLI_CHECK(begin.status == 200 && begin.body.at("account").at("label") == "Pairing");
+	LAPILLI_CHECK(post("/api/auth/passkey/device-register-begin", start).status == 401);
+	auto cid = begin.body.at("ceremonyId").get<std::string>(), key = "passkey:pairing-ceremony:" + cid;
+	auto ceremony = lapilli::json::parse(w.redis.get(key).value());
+	LAPILLI_CHECK(ceremony.at("userId") == uid && ceremony.at("pairingId") == id &&
+	              ceremony.at("challenge") == begin.body.at("options").at("challenge"));
+	ceremony["challenge"] = sample.at("challenge");
+	w.redis.set_ex(key, ceremony.dump(), 300);
+	auto result = post("/api/auth/passkey/device-register-finish",
+	                   Json{{"ceremonyId", cid}, {"response", sample.at("packed")}}.dump());
+	LAPILLI_CHECK(result.status == 202 && result.body.at("pending") == true && !w.redis.get(key));
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM passkeys WHERE user_id=$1", {uid}).empty());
+	auto status = [&]() {
+		return post("/api/auth/passkey/device-pairing-status", Json{{"pairingId", id}}.dump(), token).body;
+	};
+	auto pending = status();
+	LAPILLI_CHECK(pending.at("state") == "candidate" && !pending.contains("matchCode"));
+	auto code = result.body.at("matchCode").get<std::string>();
+	auto approval = [&](const std::string &number, bool proof) {
+		std::string credential;
+		if (proof)
+			credential = app::issue_action_proof(w.redis, {uid, app::http_action_binding(token.substr(7)),
+			                                               "passkey.pairing_approve",
+			                                               pending.at("approvalResource").get<std::string>()})
+			                 .at("proof")
+			                 .get<std::string>();
+		return request(http::verb::post, "/api/auth/passkey/device-pairing-approve",
+		               Json{{"pairingId", id}, {"matchCode", number}}.dump(), token, "", credential);
+	};
+	LAPILLI_CHECK(approval(code, false).status == 403);
+	LAPILLI_CHECK(approval(code == "0000" ? "0001" : "0000", true).body.at("code") == "pairing_match_mismatch");
+	LAPILLI_CHECK(approval(code, true).status == 200 && status().at("state") == "approved");
+	LAPILLI_CHECK(approval(code, true).status == 409);
+	LAPILLI_CHECK(
+	    w.db.query("SELECT 1 FROM passkeys WHERE user_id=$1 AND discoverable AND revoked_at IS NULL", {uid}).size() ==
+	    1);
+	const std::string origin = "http://localhost:5173";
+	auto login = post("/api/auth/passkey/login-begin", "{}");
+	auto owner = login.body.at("challengeOwner").get<std::string>();
+	auto login_key = "passkey:challenge:login:" + owner;
+	auto record = lapilli::json::parse(w.redis.get(login_key).value());
+	record["challenge"] = sample.at("challenge");
+	w.redis.set_ex(login_key, record.dump(), 300);
+	auto issued =
+	    request(http::verb::post, "/api/auth/passkey/login-finish",
+	            Json{{"challengeOwner", owner}, {"response", sample.at("assertion")}, {"deviceSession", true}}.dump(),
+	            "", origin);
+	LAPILLI_CHECK(issued.status == 200 && issued.body.at("deviceSession") == true &&
+	              issued.body.at("refreshToken") == "");
+	auto initial = std::string(issued.raw[http::field::set_cookie]);
+	LAPILLI_CHECK(initial.starts_with("__Host-cernere-device=cdt1.") &&
+	              initial.contains("; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="));
+	auto old = initial.substr(0, initial.find(';'));
+	auto rotate = [&](std::string cookie, std::string rotation) {
+		return request(http::verb::post, "/api/auth/device/session", "{}", "", origin, "", cookie, rotation);
+	};
+	auto rotation = app::random_uuid();
+	auto fresh = rotate(old, rotation);
+	LAPILLI_CHECK(fresh.status == 200);
+	auto updated = std::string(fresh.raw[http::field::set_cookie]);
+	auto current = updated.substr(0, updated.find(';'));
+	LAPILLI_CHECK(old != current &&
+	              std::string(rotate(old, rotation).raw[http::field::set_cookie]).starts_with(current + ";"));
+	LAPILLI_CHECK(rotate(current, app::random_uuid()).status == 200);
+	auto conflict = rotate(old, app::random_uuid());
+	LAPILLI_CHECK(conflict.status == 409 && conflict.body.at("code") == "DEVICE_ROTATION_CONFLICT" &&
+	              conflict.raw[http::field::set_cookie].empty());
+	auto bearer = "Bearer " + fresh.body.at("accessToken").get<std::string>();
+	auto list = post("/api/auth/device/list", "{}", bearer);
+	LAPILLI_CHECK(list.status == 200 && list.body.at("devices").at(0).at("deviceId") == fresh.body.at("deviceId"));
+	auto logout = request(http::verb::post, "/api/auth/device/logout", "{}", "", origin, "", old);
+	LAPILLI_CHECK(logout.status == 200 && std::string(logout.raw[http::field::set_cookie]).ends_with("Max-Age=0"));
+	LAPILLI_CHECK(post("/api/auth/device/list", "{}", bearer).status == 401);
+	LAPILLI_CHECK(rotate(current, rotation).body.at("code") == "DEVICE_CREDENTIAL_REVOKED");
+}
+
+LAPILLI_TEST("device: Origin, rotation header and missing credential; incomplete composite routes stay closed") {
+	const std::string path = "/api/auth/device/session", origin = "http://localhost:5173";
+	LAPILLI_CHECK(post(path, "{}").status == 403);
+	LAPILLI_CHECK(request(http::verb::post, path, "{}", "", "https://example.org").status == 403);
+	LAPILLI_CHECK(request(http::verb::post, path, "{}", "", origin).status == 400);
+	LAPILLI_CHECK(request(http::verb::post, path, "{}", "", origin, "", "", "bad").status == 400);
+	auto missing = request(http::verb::post, path, "{}", "", origin, "", "", app::random_uuid());
+	LAPILLI_CHECK(missing.status == 401 && missing.body.at("code") == "DEVICE_CREDENTIAL_MISSING" &&
+	              missing.raw[http::field::set_cookie].empty());
+	LAPILLI_CHECK(post("/api/auth/device/revoke", "{}").status == 403);
+	LAPILLI_CHECK(post("/api/auth/composite/login", "{}").status == 410);
+	LAPILLI_CHECK(post("/api/auth/composite/mfa-verify", "{}").status == 501);
+	LAPILLI_CHECK(post("/api/auth/composite/mfa-send-code", "{}").status == 501);
+}
+
+LAPILLI_TEST("recovery: operator grant, single-use ceremony, session and old key invalidation") {
+	auto &w = world();
+	auto uid = app::random_uuid(), admin = app::random_uuid(), id = app::random_uuid(), old = app::random_uuid();
+	w.db.query(
+	    "INSERT INTO users(id,login,display_name,role,access_status) "
+	    "VALUES($1,'recovered','Recover','general','active'),($2,'recovery-admin','Recovery admin','admin','active')",
+	    {uid, admin});
+	w.db.query("INSERT INTO passkeys(id,user_id,credential_id,public_key) VALUES($1,$2,'recovery-old','unused')",
+	           {old, uid});
+	auto token = lapilli::crypto::base64url_encode(lapilli::crypto::random_bytes(32));
+	w.db.query("INSERT INTO "
+	           "registration_grants(id,purpose,subject_user_id,created_by_user_id,revoke_all_existing_passkeys,token_"
+	           "hash,expires_at,target_auth_epoch,issuer_auth_epoch,issuer_mfa_revision) "
+	           "VALUES($1,'recover_user',$2,$3,true,$4,now()+interval '15 minutes',0,0,0)",
+	           {id, uid, admin, lapilli::crypto::sha256_hex(token)});
+	auto bearer = current_token(uid);
+	Json p = {{"token", token}};
+	auto begin = post("/api/auth/passkey/recovery-begin", p.dump());
+	LAPILLI_CHECK(begin.status == 200 && begin.body.at("options").at("pubKeyCredParams").size() == 2);
+	auto cid = begin.body.at("ceremonyId").get<std::string>(), key = "recovery-ceremony:" + cid;
+	auto pending = lapilli::json::parse(w.redis.get(key).value());
+	LAPILLI_CHECK(pending.at("grantHash") == lapilli::crypto::sha256_hex(token) && pending.at("userId") == uid);
+	auto sample = lapilli::json::parse(recovery_sample);
+	pending["challenge"] = sample.at("challenge");
+	w.redis.set_ex(key, pending.dump(), 300);
+	p["ceremonyId"] = cid;
+	p["response"] = sample.at("response");
+	auto finish = post("/api/auth/passkey/recovery-finish", p.dump());
+	LAPILLI_CHECK(finish.status == 200 && finish.body.at("recovered") == true && !w.redis.get(key));
+	LAPILLI_CHECK(post("/api/auth/passkey/recovery-finish", p.dump()).status == 401);
+	LAPILLI_CHECK(get("/api/auth/me", bearer).status == 401);
+	LAPILLI_CHECK(
+	    !w.db.query("SELECT 1 FROM users WHERE id=$1 AND auth_epoch=1 AND mfa_revision=1 AND recovery_generation=1",
+	                {uid})
+	         .empty());
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM passkeys WHERE id=$1 AND revoked_at IS NOT NULL", {old}).empty());
+	LAPILLI_CHECK(
+	    !w.db.query(
+	             "SELECT 1 FROM security_events WHERE user_id=$1 AND kind='recovery.operator' AND severity='critical'",
+	             {uid})
+	         .empty());
 }

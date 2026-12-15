@@ -217,6 +217,7 @@ Credential registration(const Json &r, const Context &c) {
 	auto out = auth_data(data, c, true);
 	require(out.id == field(r, "id"));
 	PublicKey key(out.cose);
+	require(c.allow_ed25519 || key.alg != -8);
 	if (fmt == "none")
 		require(stmt.empty());
 	else {
