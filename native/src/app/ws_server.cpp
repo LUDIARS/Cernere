@@ -776,7 +776,7 @@ private:
 				close_with(4001, "project session expired or revoked");
 				return;
 			}
-			ProjectCommandContext ctx{claims_.project_key, server_->deps.db, server_->deps.config, server_->deps.projects};
+			ProjectCommandContext ctx{claims_.project_key, server_->deps.db, server_->deps.config, server_->deps.projects, server_->deps.redis};
 			Json result = server_->deps.project_dispatcher.dispatch(ctx, module, action, payload);
 			Json reply = Json::object();
 			reply["type"] = "module_response";

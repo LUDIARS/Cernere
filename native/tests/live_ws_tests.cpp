@@ -816,7 +816,7 @@ LAPILLI_TEST("/ws/project: token checks, connected, request_id, verify_token, er
 	LAPILLI_CHECK_EQ(p.read_skip_ping()["message"].get<std::string>(), std::string("Unknown command: nope.x (project: livews-proj)"));
 	p.send(Json{{"type", "module_request"}, {"module", "voluptas_survey"}, {"action", "get_response"}});
 	LAPILLI_CHECK_EQ(p.read_skip_ping()["message"].get<std::string>(), std::string("Voluptas survey command failed"));
-	p.send(Json{{"type", "module_request"}, {"module", "managed_project"}, {"action", "get_user_data"}});
+	p.send(Json{{"type", "module_request"}, {"module", "managed_project"}, {"action", "update_schema"}});
 	LAPILLI_CHECK(p.read_skip_ping()["message"].get<std::string>().find("not available in this server build") != std::string::npos);
 	p.ws.write(asio::buffer(std::string("{oops")));
 	LAPILLI_CHECK_EQ(p.read_skip_ping()["code"].get<std::string>(), std::string("invalid_message"));
@@ -860,7 +860,7 @@ LAPILLI_TEST("/ws/project: profile and identity claims use primary data, subject
 		client.send(Json{{"type", "module_request"}, {"module", module}, {"action", action}, {"payload", payload}});
 		return client.read_skip_ping();
 	};
-	w.db.query("CREATE TABLE project_data_livews_proj (user_id uuid PRIMARY KEY, created_at timestamptz DEFAULT now())");
+	w.db.query("CREATE TABLE project_data_livews_proj (user_id uuid PRIMARY KEY, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now(), nick text,score integer,tags jsonb,end_at timestamptz)");
 	w.db.query("INSERT INTO project_data_livews_proj(user_id) SELECT gen_random_uuid() FROM generate_series(1,101)");
 	auto registrations = [&](const Json& cursor) { return rpc("managed_project", "list_registrations", cursor); };
 	LAPILLI_CHECK(registrations(Json{{"targetProjectKey","other"}}).at("message") == "Invalid registration cursor");
@@ -921,6 +921,155 @@ LAPILLI_TEST("/ws/project: profile and identity claims use primary data, subject
 	LAPILLI_CHECK(rpc("managed_project","get_identity_claims",who).at("payload").at("discord_username").is_null());
 	LAPILLI_CHECK(rpc("managed_project","resolve_user_by_claim",reverse).at("payload").is_null());
 	client.ws.close(websocket::close_code::normal);
+}
+
+LAPILLI_TEST("/ws/project: user data, cache invalidation, shared modules, listing and claim denials") {
+	auto &w = world();
+	Client client;
+	client.connect(w.port, "/ws/project", "bearer, " + w.project_token("proj-ws", "livews-proj", 2));
+	(void)client.read();
+	(void)client.read();
+	auto rpc = [&](const std::string &action, const Json &payload) {
+		client.send(Json{{"type", "module_request"},
+		                 {"module", "managed_project"},
+		                 {"action", action + "_user_data"},
+		                 {"payload", payload}});
+		return client.read_skip_ping();
+	};
+	const auto def = lapilli::json::parse(R"({
+		"identity_claims":["discord_username"],"user_data":{"columns":{
+			"nick":{"type":"text","module":"core"},"score":{"type":"integer","module":"team"},
+			"tags":{"type":"json","module":"team"},"end_at":{"type":"timestamp","module":"team"},
+			"hidden":{"type":"text","module":"team","_deleted":true}}}
+	})");
+	w.db.query("UPDATE managed_projects SET schema_definition=$1 WHERE key='livews-proj'", {def.dump()});
+	w.db.query("CREATE TABLE IF NOT EXISTS project_data_livews_proj(user_id uuid PRIMARY KEY,created_at timestamptz "
+	           "DEFAULT now(),"
+	           "updated_at timestamptz DEFAULT now(),nick text,score integer,tags jsonb,end_at timestamptz)");
+	const std::string cache = "project_data:" + user_c + ":livews-proj";
+	w.redis.set_ex(cache, "{}", 300);
+	Json who{{"userId", user_c}};
+	Json tags = Json::array({"red", "緑"});
+	auto write = who;
+	write["data"] = Json{{"score", 5}, {"tags", tags}, {"nick", "Nick"}, {"hidden", "unused"}};
+	auto saved = rpc("set", write);
+	LAPILLI_CHECK(saved.at("payload").at("updated").size() == 3 && !w.redis.get(cache));
+	auto data = rpc("get", who).at("payload");
+	LAPILLI_CHECK(data.at("score") == 5 && data.at("tags") == tags && !data.contains("hidden"));
+	Json query{{"where", {{"score", 5}}},
+	           {"activeAt", {{"column", "end_at"}}},
+	           {"claims", Json::array({"discord_username"})},
+	           {"limit", 1}};
+	w.db.query("INSERT INTO user_data_optouts(user_id,service_id,category_key) "
+	           "VALUES($1,'livews-proj','consent:identity_claim.discord_username') ON CONFLICT DO NOTHING",
+	           {user_c});
+	auto result = rpc("list", query).at("payload");
+	LAPILLI_CHECK(result.size() == 1 && result.at(0).at("discord_username").is_null() &&
+	              result.at(0).at("tags") == tags);
+	LAPILLI_CHECK(result.at(0).at("userId").get<std::string>() == user_c);
+	LAPILLI_CHECK(rpc("list", Json{{"columns", Json::array({"missing"})}}).at("type") == "error");
+	w.db.query("INSERT INTO user_data_optouts(user_id,service_id,category_key) VALUES($1,'livews-proj','module:core')",
+	           {user_c});
+	LAPILLI_CHECK(rpc("get", who).at("payload").at("nick").is_null());
+	LAPILLI_CHECK(rpc("set", write).at("type") == "error");
+	w.redis.set_ex(cache, "{}", 300);
+	auto clear = who;
+	clear["columns"] = Json::array({"score"});
+	LAPILLI_CHECK(rpc("delete", clear).at("payload").at("deleted") == clear.at("columns") && !w.redis.get(cache));
+	LAPILLI_CHECK(rpc("get", who).at("payload").at("score").is_null());
+
+	auto target = def;
+	target["data_sharing"] = Json::array({Json{{"project_key", "livews-proj"},
+	                                           {"modules", Json::array({"team"})},
+	                                           {"columns", Json::array({"nick", "score"})},
+	                                           {"access", "readwrite"}}});
+	w.db.query("INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition)"
+	           " VALUES('peer-proj','peer_ws','Peer','peer-ws','x',$1)",
+	           {target.dump()});
+	w.db.query("CREATE TABLE project_data_peer_ws(user_id uuid PRIMARY KEY,created_at timestamptz,updated_at "
+	           "timestamptz,score integer)");
+	write["targetProjectKey"] = "peer-proj";
+	LAPILLI_CHECK(rpc("set", write).at("type") == "error");
+	write["data"] = Json{{"score", 7}};
+	LAPILLI_CHECK(rpc("set", write).at("payload").at("ok") == true);
+	who["targetProjectKey"] = "peer-proj";
+	LAPILLI_CHECK((rpc("get", who).at("payload") == Json{{"score", 7}}));
+	target["data_sharing"][0]["access"] = "read";
+	w.db.query("UPDATE managed_projects SET schema_definition=$1 WHERE key='peer-proj'", {target.dump()});
+	LAPILLI_CHECK(rpc("set", write).at("type") == "error");
+	client.ws.close(websocket::close_code::normal);
+}
+
+LAPILLI_TEST("/ws/project: declared relay pair, consent and module opt-outs, one-use challenge") {
+	auto &w = world();
+	w.db.query("INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,credential_generation) "
+	           "VALUES ('live-relay','live_relay','Relay','relay-ws','x',1)");
+	w.db.query("INSERT INTO relay_pairs(from_project_key,to_project_key,bidirectional) VALUES "
+	           "('live-relay','livews-proj',true)");
+	Client a, b;
+	a.connect(w.port, "/ws/project", "bearer, " + w.project_token("proj-ws", "livews-proj", 2));
+	b.connect(w.port, "/ws/project", "bearer, " + w.project_token("relay-ws", "live-relay", 1));
+	for (auto *c : {&a, &b}) {
+		(void)c->read();
+		(void)c->read();
+	}
+	auto rpc = [](Client &c, const std::string &action, const Json &payload) {
+		c.send(Json{{"type", "module_request"}, {"module", "managed_relay"}, {"action", action}, {"payload", payload}});
+		return c.read_skip_ping();
+	};
+	Json req{{"target", "live-relay"}, {"userId", user_b}};
+	LAPILLI_CHECK(rpc(a, "request_peer", req).at("type") == "error");
+	LAPILLI_CHECK(rpc(b, "register_endpoint", Json{{"saWsUrl", "ws://127.0.0.1:34218"}}).at("payload").at("ok") ==
+	              true);
+	w.db.query(
+	    "INSERT INTO user_data_optouts(user_id,service_id,category_key) VALUES($1,'live-relay','consent:profile.bio')",
+	    {user_b});
+	auto result = rpc(a, "request_peer", req).at("payload");
+	LAPILLI_CHECK(result.at("saWsUrl") == "ws://127.0.0.1:34218");
+	Json verify{{"challenge", result.at("challenge")}, {"claimedIssuer", "livews-proj"}};
+	LAPILLI_CHECK(rpc(b, "verify_challenge", verify).at("payload").at("valid") == true);
+	LAPILLI_CHECK(rpc(b, "verify_challenge", verify).at("message") == "challenge not found");
+	w.db.query("INSERT INTO user_data_optouts(user_id,service_id,category_key) VALUES($1,'live-relay','module:core')",
+	           {user_b});
+	LAPILLI_CHECK(rpc(a, "request_peer", req).at("type") == "error");
+	LAPILLI_CHECK(rpc(b, "unregister_endpoint", Json::object()).at("payload").at("ok") == true);
+	a.ws.close(websocket::close_code::normal);
+	b.ws.close(websocket::close_code::normal);
+}
+
+LAPILLI_TEST("/ws/project: Voluptas survey status, replace, validation and empty answers") {
+	auto &w = world();
+	w.db.query("UPDATE managed_projects SET client_id='local-survey',credential_generation=1,is_active=true WHERE "
+	           "key='voluptas'");
+	Client c;
+	c.connect(w.port, "/ws/project", "bearer, " + w.project_token("local-survey", "voluptas", 1));
+	(void)c.read();
+	(void)c.read();
+	auto rpc = [&](const std::string &action, const Json &payload) {
+		c.send(
+		    Json{{"type", "module_request"}, {"module", "voluptas_survey"}, {"action", action}, {"payload", payload}});
+		return c.read_skip_ping();
+	};
+	auto survey = app::random_uuid();
+	Json get{{"userId", user_b}, {"surveyId", survey}};
+	auto save = get;
+	LAPILLI_CHECK(rpc("get_response", get).at("payload").is_null());
+	save["answers"] =
+	    Json::array({Json{{"questionId", "b"}, {"intValue", -1}}, Json{{"questionId", "a"}, {"textValue", "日本語"}}});
+	auto saved = rpc("save_response", save).at("payload");
+	LAPILLI_CHECK(saved.at("answers") == save.at("answers"));
+	auto read = rpc("get_response", get).at("payload");
+	LAPILLI_CHECK(read.at("answers").at(0).at("textValue") == "日本語" &&
+	              read.at("submittedAt") == saved.at("submittedAt"));
+	auto status = rpc("list_response_statuses",
+	                  Json{{"userId", user_b}, {"surveyIds", Json::array({survey, app::random_uuid()})}});
+	LAPILLI_CHECK(status.at("payload").at("answeredSurveyIds") == Json::array({survey}));
+	save["answers"].push_back(Json{{"questionId", "b"}, {"intValue", 0}});
+	LAPILLI_CHECK(rpc("save_response", save).at("message") == "Voluptas survey command failed");
+	save["answers"] = Json::array();
+	LAPILLI_CHECK(rpc("save_response", save).at("payload").at("answers").empty());
+	LAPILLI_CHECK(rpc("get_response", get).at("payload").at("answers").empty());
+	c.ws.close(websocket::close_code::normal);
 }
 
 LAPILLI_TEST("/ws/project: rotation and revocation close with 4001; token expiry closes with 4001") {

@@ -13,6 +13,7 @@
 #include "app/config.hpp"
 #include "app/project_registry.hpp"
 #include "io/pg.hpp"
+#include "io/redis.hpp"
 #include "lapilli/json.hpp"
 
 namespace cr::app {
@@ -24,6 +25,7 @@ struct ProjectCommandContext {
 	io::Database& db;
 	const Config& config;
 	ProjectRegistry& projects;
+	io::Redis& redis;
 };
 
 using ProjectHandler = std::function<Json(ProjectCommandContext& ctx, const Json& payload)>;
@@ -67,6 +69,8 @@ std::optional<ProjectClaims> resolve_project_auth(io::Database& db, const Config
 std::string public_project_command_error(const std::string& module, const std::exception& error);
 
 /** 移植済みの project コマンドを登録する。 */
+std::string project_table(const std::string& slug);
+void register_project_data(ProjectDispatcher& d);
 void register_project_profile(ProjectDispatcher& d);
 void register_project_ws_commands(ProjectDispatcher& dispatcher);
 

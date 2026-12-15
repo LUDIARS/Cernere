@@ -107,6 +107,9 @@ add_library(cr_app STATIC
   src/app/federation.cpp
   src/app/consent.cpp
   src/app/project_profile.cpp
+  src/app/project_data.cpp
+  src/app/managed_relay.cpp
+  src/app/project_survey.cpp
   src/app/project_registry.cpp
   src/app/project_dispatch.cpp
   src/app/ws_server.cpp)

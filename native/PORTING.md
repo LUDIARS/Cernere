@@ -200,7 +200,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `/auth` ゲストの `auth.mfa-verify` / `mfa-send-code` (昇格) | MFA | 2 (済) |
 | `/auth` モジュール: `profile`・`user` (get/search/get_profile)・`organization`・`member`・`project_definition`・`org_project`・`managed_project` (読み出し)・`security_event`・`device_session`・`user_access` (本人) | 一般 | 2 (済: profile・user・security_event・user_access (decide は proof が要るので 3)・device_session.list (revoke は 3)・project_definition (delete は 3)・org_project (disable は 3)・managed_project の list / get (接続状態は `/ws/project` の登録簿から)。破壊的な操作は 3、それ以外は 501) |
 | `/auth` モジュール: `login_alert`・`account_recovery`・`enterprise`・`discord_bot`・`oidc_client`・`oidc_keys`・`mcp_connector`・`mcp_grant`・`mcp_device`・`edge_idp`・`consent`・`signup_fields`・`workload_authority`・`glab_membership`・破壊的な `managed_project` / `user.delete_account` | 管理・Proof | 3〜4 |
-| `/ws/project` (ProjTok、`request_id` つき要求、期限で 4001) | project 間の連携 (`managed_project.*`・`profile.*`・`auth.*`・`enterprise.*`・`voluptas_survey.*`・`managed_relay.*`) | 2 (済: 接続・認証・期限と credential 入れ替えでの 4001・ping・`managed_project.verify_token`。段階 3 で list_registrations・get_user_permissions・identity claim 正引き / 逆引き・profile.get / update・OAuth token の保存 / 取得 / 一覧 / 削除まで移した。user data・list_user_data・update_schema・managed_relay・voluptas_survey・auth.* は引き続き 501) |
+| `/ws/project` (ProjTok、`request_id` つき要求、期限で 4001) | project 間の連携 (`managed_project.*`・`profile.*`・`auth.*`・`enterprise.*`・`voluptas_survey.*`・`managed_relay.*`) | 2 (済: 接続・認証・期限と credential 入れ替えでの 4001・ping・`managed_project.verify_token`。段階 3 で list_registrations・get_user_permissions・identity claim 正引き / 逆引き・profile.get / update・OAuth token の保存 / 取得 / 一覧 / 削除・user data の取得 / 保存 / 削除 / 一覧・managed_relay・voluptas_survey まで移した。update_schema・auth.*・enterprise.* は引き続き 501) |
 | `/auth/composite-ws` (ticket、device / verify_code / resend) | 合成ログイン | 3 |
 
 ## 4. 安全の対応表 (既存の防御 → C++)
@@ -306,6 +306,11 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   - action の応答も no-store。ログイン開始のメール小文字化は ASCII 範囲だけ (Node は Unicode)。
     login の署名不一致は 401、action の検証失敗は 403。ライブラリ固有の検証例外の一部は開発時も固定文言にする。
   - HTTP と WS の binding で発行できる。消費側は MFA 管理・追加登録・passkey 削除まで。他の未移植操作は開放しない。
+- `/ws/project` の user data は対象 project の定義と共有許可を同じトランザクションで読み、定義を FOR SHARE で固定する。
+  列名は ASCII 63 バイトまでで管理列を除き、一覧は予約語の一部も拒否する。保存は object、activeAt.at は ISO 8601 に限定する。
+  get の SQL 失敗は null に丸めずコマンド失敗とする。個別取得・保存の module 拒否は従来の module: に加え
+  consent:user_data.module: も見る。一覧は Node と同じく identity claim の拒否を反映するが、module 単位のマスクはしない。
+  relay の endpoint と一回限りの challenge (60 秒) はプロセス内の dispatcher が保持し、相手先に接続しない。
 - サーバを止めるとき (`WsServer::stop`) は生きている接続をすべて切り、後始末 (`ustate` を `session_expired` に
   するところまで) が済むのを最大 5 秒待ってから止める。止めた後に待ち行列に残った handler (閉じた acceptor の
   accept の完了など) も流し切る (残すと handler → Impl → io_context の循環で解放されない)。
@@ -360,11 +365,13 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `tests/auth/action-proof.test.ts`・`passkey-login-challenge.test.ts`・`passkey-login-decoy.test.ts`・`passkey-rate-limit.test.ts` (REST 分) | `live_http_tests` | TTL・一回性・操作との一致、用途の照合、登録 201 / 未対応 400、一覧、論理失効・最後の 1 本の保護、ログイン、action → MFA 管理、メールと IP の枠 |
 | `tests/project/user-permissions.test.ts`・`tests/consent/requirement.test.ts`・`service-operation-caps.test.ts` (権限照会分) | `app_consent_tests`・`live_ws_tests` | 必須・推奨の判断、上限、後からの拒否、未判断、失効、別 project の拒否 |
 | `tests/project/registrations.test.ts`・`identity-claims.test.ts`・`oauth-token-crypto.test.ts`・`tests/ws/profile-display-name-source.test.ts` (一部) | `live_ws_tests` | 101 件の登録を 100 件ずつ取得、連携の主と番号、許可した項目だけの読み書き、公開範囲、claim の両方向の拒否、暗号文の保持・復号・削除 |
+| `tests/project/data-sharing.test.ts`・`data-sharing-integration.test.ts`・`user-data-parameter.test.ts`・`user-data-query.test.ts`・`storage-slug.test.ts` (一部) | `live_ws_tests` | 共有の範囲、拒否、キャッシュ削除、一覧の条件と claim |
+| `tests/project/relay-optout.test.ts`・`volputas-survey-response.test.ts`・`volputas-survey-response-repository.test.ts` (一部) | `live_ws_tests` | relay の許可と一回性、アンケートの回答状況・置換・検証・空回答 |
 
 段階 2 の結果: 外部に繋がない 14 本 + 実際の Redis / Postgres を使う 4 本、計 18 本が通常のビルドと
 `-DCR_SANITIZE=address,undefined` の両方ですべて通る (警告 0)。
 
-段階 3 の途中結果: 外部に繋がない 16 本 + live 4 本、計 20 本。通常と `-DCR_SANITIZE=address,undefined` の両方で全件通過、スキップ 0、警告 0。
+段階 3 の途中結果: 外部に繋がない 16 本 + live 4 本、計 20 本 (内部 146 件)。通常と `-DCR_SANITIZE=address,undefined` の両方で全件通過、スキップ 0、警告 0。
 `tests/webauthn_samples.mjs` は Node 側の依存を置いた作業ディレクトリにコピーして実行し、
 公開情報だけの `webauthn_samples.hpp` を生成する。通常の CTest に Node は不要。
 別途、隔離 Redis DB 15 で Node の `PasskeyLoginChallengeStore` と `ActionProofStore` から C++ HTTP へ、

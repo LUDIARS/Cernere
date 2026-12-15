@@ -3,7 +3,6 @@
 #include "app/user_session.hpp"
 #include "app/consent.hpp"
 #include "app/input_uuid.hpp"
-#include <regex>
 #include "app/command_util.hpp"
 #include "core/jwt.hpp"
 #include "core/time.hpp"
@@ -115,9 +114,7 @@ Json list_registrations(ProjectCommandContext& ctx, const Json& p) {
 	const auto project = ctx.db.query("SELECT storage_slug FROM managed_projects WHERE key=$1 AND is_active", {ctx.project_key});
 	if (project.empty()) throw AppError(404, "Project not found");
 	const auto slug = project.at(0, "storage_slug").value_or("");
-	static const std::regex valid("[a-z][a-z0-9_]{1,49}");
-	if (slug.size() > 50 || !std::regex_match(slug, valid)) throw AppError(500, "Project storage configuration is invalid");
-	const auto rows = ctx.db.query("SELECT user_id," + cmd::iso("created_at") + " FROM \"project_data_" + slug + "\" " +
+	const auto rows = ctx.db.query("SELECT user_id," + cmd::iso("created_at") + " FROM " + project_table(slug) + " " +
 	                               (params.empty() ? "" : "WHERE user_id > $1::uuid ") + "ORDER BY user_id LIMIT 101", params);
 	Json entries = Json::array();
 	for (const auto& row : rows.rows) {
@@ -209,8 +206,14 @@ Json delete_oauth(ProjectCommandContext &ctx, const Json &p) {
 }
 } // namespace
 
+void register_managed_relay(ProjectDispatcher& d);
+void register_survey(ProjectDispatcher& d);
+
 void register_project_ws_commands(ProjectDispatcher& d) {
+	register_managed_relay(d);
+	register_survey(d);
 	register_project_profile(d);
+	register_project_data(d);
 	d.add("managed_project", "list_registrations", list_registrations);
 	d.add("managed_project", "store_oauth_token", store_oauth);
 	d.add("managed_project", "get_oauth_token", [](ProjectCommandContext& ctx, const Json& p) { return read_oauth(ctx, p, false); });
@@ -225,18 +228,10 @@ void register_project_ws_commands(ProjectDispatcher& d) {
 
 	// 未移植 (Node 版にあるもの)。
 	d.add_unported("enterprise");
-	for (const char* a : {"get_user_data", "set_user_data", "delete_user_data",
-	                      "update_schema",
-	                      "list_user_data"}) {
-		d.add_unported("managed_project", a);
-	}
+	d.add_unported("managed_project", "update_schema");
 	for (const char* a : {"edge_assertion", "login", "register", "mfa-verify", "mfa-send-code", "passkey-login-begin",
 	                      "passkey-login-finish", "passkey-signup-begin", "passkey-signup-finish"}) {
 		d.add_unported("auth", a);
-	}
-	for (const char* a : {"list_response_statuses", "get_response", "save_response"}) d.add_unported("voluptas_survey", a);
-	for (const char* a : {"register_endpoint", "unregister_endpoint", "request_peer", "verify_challenge"}) {
-		d.add_unported("managed_relay", a);
 	}
 }
 
