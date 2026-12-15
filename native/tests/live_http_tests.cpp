@@ -1,3 +1,4 @@
+#include "venue_signup_samples.hpp"
 #include "app/onsite.hpp"
 #include <openssl/evp.h>
 #include "kiosk_sample.hpp"
@@ -968,7 +969,7 @@ LAPILLI_TEST("WebAuthn HTTP: register, action, MFA, self login and destination b
 	LAPILLI_CHECK(post("/api/auth/action/begin", action, token).status == 403);
 	LAPILLI_CHECK(post("/api/auth/action/begin", R"({"action":"service.operation","resource":"x"})", token).status ==
 	              400);
-	LAPILLI_CHECK(post("/api/auth/passkey/signup-begin", "{}").status == 501);
+	LAPILLI_CHECK(post("/api/auth/passkey/signup-begin", R"({"name":"unused"})").status == 400);
 	auto begin = post("/api/auth/passkey/register-begin", "{}", token);
 	LAPILLI_CHECK(begin.status == 200);
 	auto reg = "passkey:challenge:reg:" + user_b;
@@ -1859,7 +1860,48 @@ LAPILLI_TEST("venue: scoped Ed25519 LAN statement, purpose, binding, one-use cha
 	p["placeId"] = place;
 	LAPILLI_CHECK(submit().body.at("accepted") == true && submit().status == 409);
 	LAPILLI_CHECK(status().size() == 1 && status().at("state") == "verified");
-	w.db.query("UPDATE venue_registration_challenges SET consumed_at=now() WHERE id=$1", {id});
+	// Bind the public Node fixtures to real signup records by replacing only the random challenge.
+	auto samples = lapilli::json::parse(venue_signup_samples);
+	std::string signup = "/api/auth/passkey/signup-";
+	auto enroll = [&](int index) {
+		auto b = post(signup + "begin", "{}");
+		LAPILLI_CHECK(b.status == 200);
+		auto sid = b.body.at("signupId").get<std::string>();
+		auto key = "passkey:signup:" + sid;
+		auto record = lapilli::json::parse(w.redis.get(key).value());
+		auto uid = record.at("userId").get<std::string>();
+		LAPILLI_CHECK(record.size() == 2 && record.at("challenge") == b.body.at("options").at("challenge"));
+		LAPILLI_CHECK(b.body.at("options").at("user").at("name") == "Cernere " + uid.substr(0, 8));
+		LAPILLI_CHECK(w.db.query("SELECT id FROM users WHERE id=$1", {uid}).empty());
+		record["challenge"] = samples.at(index).at("challenge");
+		w.redis.set_ex(key, record.dump(), 300);
+		return Json{{"signupId", sid}, {"response", samples.at(index).at("response")}};
+	};
+	auto finish = [&](const Json &body) { return post(signup + "finish", body.dump()); };
+	auto account = enroll(0);
+	account["venueChallengeId"] = app::random_uuid();
+	LAPILLI_CHECK(finish(account).status == 422);
+	account["venueChallengeId"] = id;
+	auto created = finish(account);
+	LAPILLI_CHECK(created.status == 201 && created.body.at("user").at("registrationOrigin") == "venue");
+	auto uid = created.body.at("user").at("id").get<std::string>();
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users u JOIN organization_members m ON u.id=m.user_id "
+	                         "JOIN access_decisions a ON u.id=a.target_user_id JOIN passkeys k ON k.user_id=u.id "
+	                         "JOIN refresh_sessions r ON r.user_id=u.id WHERE u.id=$1 AND u.access_status='active' "
+	                         "AND u.access_revision=1 AND u.role='general' AND m.role='member' AND m.organization_id=$2 "
+	                         "AND a.reason_code='venue_registration' AND a.actor_user_id IS NULL", {uid, place}).size()==1);
+	LAPILLI_CHECK(finish(account).status == 422);
+	account.erase("venueChallengeId");
+	LAPILLI_CHECK(finish(account).status == 400);
+	auto other = enroll(1);
+	other["venueChallengeId"] = id;
+	LAPILLI_CHECK(finish(other).status == 422);
+	other.erase("venueChallengeId");
+	auto pending = finish(other);
+	LAPILLI_CHECK(pending.status == 201 && pending.body.at("user").at("registrationOrigin") == "outside_venue");
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users u WHERE id=$1 AND access_status='pending' AND role='general' "
+	                         "AND NOT EXISTS(SELECT 1 FROM organization_members WHERE user_id=u.id)",
+	                         {pending.body.at("user").at("id").get<std::string>()}).size()==1);
 	LAPILLI_CHECK(status().at("state") == "expired");
 	auto mu = app::load_mfa_user(w.db, user);
 	auto record = Json{{"userId", user},
@@ -1892,6 +1934,46 @@ LAPILLI_TEST("venue: scoped Ed25519 LAN statement, purpose, binding, one-use cha
 	LAPILLI_CHECK(prove().status == 200 && prove().status == 409);
 	LAPILLI_CHECK(verify().status == 200 && verify().status == 401);
  w.db.query(R"(UPDATE managed_projects SET schema_definition=schema_definition || '{"hub_url":"https://venue.test","onsite_mfa":{"required":true,"min_assurance":"medium"}}'::jsonb WHERE key='venue')");
+	w.db.query(R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition)
+	    VALUES('glab','glab','School','test-glab','unused',
+	    '{"hub_url":"https://school.example.test","composite_origins":["https://school.example.test"],
+	      "onsite_mfa":{"required":true,"min_assurance":"medium"}}'))");
+	w.db.query(R"(INSERT INTO user_service_consents(user_id,subject_kind,subject_key,declaration_version,granted,denied)
+	    VALUES($1,'project','glab',1,'["identity.basic"]','[]'))", {user});
+	Json input{{"target","https://school.example.test"}, {"targetMode","post_message"}, {"client_id","test-glab"},
+	           {"state",std::string(32,'s')}, {"code_challenge",pkce_challenge(pkce_verifier)}};
+	auto onsite = [&](const std::string &action, const Json &body) {
+		return request(http::verb::post,"/api/auth/composite-onsite/"+action,body.dump(),admin,"http://localhost:5173");
+	};
+	LAPILLI_CHECK(post("/api/auth/composite-onsite/begin",input.dump(),admin).status==403);
+	LAPILLI_CHECK(onsite("available",input).body.at("available")==true);
+	auto step = onsite("begin",input);
+	LAPILLI_CHECK(step.status==200);
+	p["nonce"]=step.body.at("nonce");
+	input["mfaToken"]=step.body.at("mfaToken");
+	LAPILLI_CHECK(onsite("finish",input).body.at("pending")==true);
+	auto changed=input;
+	changed["state"]=std::string(32,'t');
+	LAPILLI_CHECK(onsite("finish",changed).status==401);
+	changed=input;
+	changed["code_challenge"]=pkce_challenge(std::string(43,'z'));
+	LAPILLI_CHECK(onsite("finish",changed).status==401);
+	p["issuedAt"]=core::now_ms();
+	LAPILLI_CHECK(prove().status==200);
+	auto code=onsite("finish",input);
+	LAPILLI_CHECK(code.status==200 && code.body.contains("authCode"));
+	LAPILLI_CHECK(onsite("finish",input).status==401);
+	auto client="Bearer "+w.project_token("test-glab","glab",0);
+	auto exchange_body=Json{{"code",code.body.at("authCode")},{"code_verifier",pkce_verifier}}.dump();
+	auto result=post("/api/auth/exchange",exchange_body,client);
+	LAPILLI_CHECK(result.status==200 && result.body.at("user").at("id")==user);
+	LAPILLI_CHECK(post("/api/auth/exchange",exchange_body,client).status==401);
+	auto session=Json{{"projectToken",result.body.at("projectToken")},{"sessionBinding",std::string(43,'b')}}.dump();
+	LAPILLI_CHECK(post("/api/auth/service/bind",session,client).status==200);
+	LAPILLI_CHECK(post("/api/auth/service/check",session,client).status==200);
+	w.db.query("UPDATE managed_projects SET schema_definition=jsonb_set(schema_definition,"
+	           "'{onsite_mfa,min_assurance}','\"high\"') WHERE key='glab'");
+	LAPILLI_CHECK(post("/api/auth/service/check",session,client).status==401);
  Json request_token = {{"project_key", "venue"}, {"hub_url", "https://venue.test"}};
  auto issue_project = [&]() { return post("/api/auth/project-token", request_token.dump(), admin); };
  auto required = issue_project();

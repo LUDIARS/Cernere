@@ -1,3 +1,6 @@
+#include "app/mfa.hpp"
+#include "app/onsite.hpp"
+#include "core/client_ip.hpp"
 #include "app/identity.hpp"
 #include <cctype>
 #include <map>
@@ -46,6 +49,23 @@ ProjectClaims credential(AuthDeps &d, const std::string &header, bool exchange =
 void supported(const Json &definition) {
 	if (definition.contains("onsite_mfa") && field(definition.at("onsite_mfa"), "required") != false)
 		throw AppError(501, "onsite MFA is not available in this server build");
+}
+// This field is server-only. Consent carries the binding verbatim. A legacy grant or
+// ordinary session code cannot stand in for a verified onsite login.
+Json onsite_stamp(const Json &requirement, std::int64_t generation, const std::string &audience, const Json &source) {
+	return Json{{"requirement", requirement}, {"generation", generation}, {"audience", audience},
+	            {"userId", source.at("sub")}, {"revision", source.at("mfaRevision")}, {"epoch", source.at("authEpoch")}};
+}
+void check_onsite(const Json &def, const ProjectClaims &project, const std::string &audience, const Json &source,
+                  const Json &record) {
+	auto required = onsite_requirement(def);
+	if (!required) {
+		if (record.contains("onsiteVerification")) invalid();
+		return;
+	}
+	if (project.project_key != "glab" || !source.contains("mfaRevision") ||
+	    field(record, "onsiteVerification") != onsite_stamp(*required, project.credential_generation, audience, source))
+		invalid();
 }
 struct Access {
 	Json revision = nullptr;
@@ -121,6 +141,7 @@ Context checked_session(AuthDeps &d, const ProjectClaims &project, const Json &d
 	    (claims && (str(g, "subjectId") != str(*claims, "sub") || str(g, "role") != str(*claims, "role"))) ||
 	    !g.contains("consentRevision") || !core::jwt::is_js_safe_integer(field(g, "issuedAt")))
 		invalid();
+	check_onsite(def, project, audience, source, g);
 	auto issued = g.at("issuedAt").get<std::int64_t>();
 	auto expires = std::min(limit, issued + composite_grant_ttl_seconds * 1000);
 	if (issued > core::now_ms() || expires <= core::now_ms())
@@ -148,7 +169,6 @@ Context stored_session(AuthDeps &d, const Json &source) {
 		throw AppError(403, "Delegation source changed");
 	auto &r = rows.rows.front();
 	auto def = cmd::parse_jsonb(r[1]);
-	supported(def);
 	return checked_session(d, {r[0].value_or(""), key, generation}, def,
 	                       registered_hub_url(def, key, d.config.is_development), str(source, "grantId"),
 	                       str(source, "sessionBinding"), true, source.at("expiresAt").get<std::int64_t>(), nullptr);
@@ -162,7 +182,6 @@ Context current(AuthDeps &d, const std::string &header, const Json &input, bool 
 	if (rows.empty() || !d.config.paseto)
 		invalid();
 	auto def = cmd::parse_jsonb(rows.rows.front()[0]);
-	supported(def);
 	auto audience = registered_hub_url(def, project.project_key, d.config.is_development);
 	Json claims;
 	try {
@@ -622,6 +641,59 @@ HttpReply scoped_identity(AuthDeps &d, const std::string &route, const Json &p, 
 	                  {"data", identity::scoped(d.db, route, c.user, *payload)}});
 }
 } // namespace
+HttpReply composite_onsite(AuthDeps &d, const std::string &action, const std::string &body,
+                           const std::string &header, const AuthRequestCtx &ctx) {
+	if (body.size() > 4096) throw AppError(413, "Request body too large");
+	limit_mfa(d.sessions.redis(), "onsite-http:" + core::rate_limit_subject(ctx.ip), 120, 60);
+	auto token = core::jwt::extract_bearer(header);
+	if (!token) throw AppError(401, "Cernere session required");
+	auto claims = verify_user_token(d.db, d.config, *token, core::now_ms()/1000);
+	if (!is_cernere_frontend_origin(d.config, ctx.origin) || lapilli::url::parse(ctx.origin)->origin() != ctx.origin)
+		throw AppError(403, "Invalid Composite origin");
+	auto parsed = lapilli::json::try_parse(body);
+	auto bad = AppError(400, "Invalid onsite login request");
+	if (!parsed || !parsed->is_object()) throw bad;
+	const auto &p = *parsed;
+	auto client = str(p, "client_id"), target = str(p, "target"), mode = str(p, "targetMode"), state = str(p, "state");
+	auto challenge = str(p, "code_challenge"), ticket = str(p, "mfaToken");
+	if (p.size() != (p.contains("mfaToken") ? 6u : 5u) || client.empty() || client.size()>512 ||
+	    target.size()>2048 || !lapilli::url::parse(target) || (mode!="redirect" && mode!="post_message") ||
+	    state.size()<32 || state.size()>512 || state.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=std::string::npos ||
+	    !is_pkce_s256_challenge(field(p,"code_challenge")) ||
+	    (p.contains("mfaToken") && (!p.at("mfaToken").is_string() || ticket.size()>128))) throw bad;
+	auto project = project_composite_target(d.db, d.config, client, target);
+	if (project.key != "glab") {
+		if (action=="available") return reply(Json{{"available", false}});
+		throw AppError(403, "Onsite login is unavailable for this service");
+	}
+	auto requirement = onsite_requirement(project.schema_definition);
+	if (action=="available") return reply(Json{{"available", bool(requirement)}});
+	if (!requirement) throw AppError(403, "Onsite login is not enabled for this service");
+	auto audience = registered_hub_url(project.schema_definition, project.key, d.config.is_development);
+	auto user = str(claims,"sub");
+	require_service_access(d.db,user);
+	auto before = current_user_state(d.db,user);
+	auto digest = lapilli::crypto::sha256_hex(lapilli::json::stringify(
+	    Json::array({"composite-onsite",*token,client,target,mode,state,challenge})));
+	if (action!="begin" && action!="finish") throw bad;
+	if (auto next = onsite_step(d,action=="begin",ticket,digest,user,*requirement,*token)) return reply(*next);
+	auto live = d.db.query("SELECT credential_generation FROM managed_projects WHERE key='glab' AND is_active "
+	                       "AND client_id=$1 AND schema_definition=$2::jsonb", {client,project.schema_definition.dump()});
+	if (live.empty()) throw AppError(403,"Onsite login no longer matches the current service policy");
+	auto origin = lapilli::url::parse(target)->origin();
+	Json source{{"sub",user},{"role",before.role},{"mfaRevision",before.mfa_revision},{"authEpoch",before.auth_epoch}};
+	for (auto name : {"deviceId","authentication"})
+		if (!field(claims,name).is_null()) source[name]=claims.at(name);
+	assert_user_session_current(d.db,d.config,source);
+	auto identity = load_service_identity(d.db,user);
+	if (!identity) throw AppError(401,"Cernere session expired");
+	Json binding{{"audience","service"},{"projectKey",project.key},{"origin",origin},{"codeChallenge",challenge},
+	             {"onsiteVerification",onsite_stamp(*requirement,std::stoll(*live.rows.front()[0]),audience,source)}};
+	Json cont = mode=="redirect" ? Json{{"kind","redirect"},{"url",target}}
+	                             : Json{{"kind","post_message"},{"origin",origin},{"state",state}};
+	if (auto denied = service_consent_gate(d,actor(source,*identity),binding,"browser",cont)) return reply(*denied);
+	return reply(Json{{"authCode",issue_auth_code(d.sessions.redis(),binding,source)}});
+}
 HttpReply session_code(AuthDeps &d, const Json &p, const std::string &header) {
 	auto token = core::jwt::extract_bearer(header);
 	if (!token)
@@ -682,7 +754,7 @@ HttpReply exchange(AuthDeps &d, const Json &p, const std::string &header) {
 	if (project.key != c.project_key)
 		throw AppError(401, "Invalid or expired auth code");
 	auto audience = registered_hub_url(project.schema_definition, project.key, d.config.is_development);
-	supported(project.schema_definition);
+	check_onsite(project.schema_definition, c, audience, source, binding);
 	assert_user_session_current(d.db, d.config, source);
 	auto user = str(source, "sub");
 	require_service_access(d.db, user);
@@ -694,12 +766,14 @@ HttpReply exchange(AuthDeps &d, const Json &p, const std::string &header) {
 	auto a = access(d.db, project.key, identity->subject, true);
 	if (!d.config.paseto)
 		throw AppError(503, "project-token signing unavailable: PASETO keys not configured");
-	auto id = create_composite_grant(d.sessions.redis(), Json{{"projectKey", project.key},
+	Json grant{{"projectKey", project.key},
 	                                                          {"audience", audience},
 	                                                          {"subjectId", identity->subject},
 	                                                          {"role", identity->role},
 	                                                          {"source", source},
-	                                                          {"consentRevision", a.revision}});
+	                                                          {"consentRevision", a.revision}};
+	if (binding.contains("onsiteVerification")) grant["onsiteVerification"] = binding.at("onsiteVerification");
+	auto id = create_composite_grant(d.sessions.redis(), std::move(grant));
 	core::paseto::ProjectTokenParams params{
 	    id,       identity->subject,          project.key, identity->role, identity->display_name,
 	    audience, composite_grant_ttl_seconds};

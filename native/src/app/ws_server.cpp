@@ -918,6 +918,10 @@ private:
 			return handle_auth(std::move(req), "consent/ticket");
 		if (req.method() == http::verb::post && path == "/api/consent/decide")
 			return handle_auth(std::move(req), "consent/decide");
+		if (req.method() == http::verb::post &&
+		    (path == "/api/auth/composite-onsite/available" || path == "/api/auth/composite-onsite/begin" ||
+		     path == "/api/auth/composite-onsite/finish"))
+			return handle_auth(std::move(req), path.substr(10));
 		if (req.method() == http::verb::post && path == "/api/mfa/onsite/attestations")
 			return handle_auth(std::move(req), "venue/mfa");
 		if (req.method() == http::verb::get && path == "/api/auth/venue-registration/status")

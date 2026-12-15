@@ -1,3 +1,4 @@
+#include "app/service.hpp"
 #include "app/auth_code.hpp"
 #include "app/federation.hpp"
 #include "app/onsite.hpp"
@@ -618,6 +619,39 @@ return 1
 		throw AppError(409, "nonce_used");
 	if (result.integer != 1)
 		throw AppError(404, "nonce_unknown");
+}
+// Composite onsite is a step-up of a live bearer, scoped to the complete browser intent.
+std::optional<Json> service::onsite_step(AuthDeps &d, bool begin, const std::string &token, const std::string &binding,
+                                         const std::string &user, const Json &requirement, const std::string &bearer) {
+	auto &redis = d.sessions.redis();
+	MfaDeps deps{d.db, redis, d.config, d.mail};
+	if (begin) {
+		auto u = load_mfa_user(d.db, user);
+		limit_mfa(redis, "issue:" + user, 10);
+		Json record{{"userId", user}, {"snapshot", mfa_snapshot(u)}, {"purpose", "composite"},
+		            {"binding", binding}, {"projectKey", "glab"}, {"mfaRevision", u.mfa_revision}, {"onsite", requirement}};
+		auto ticket = issue_mfa_ticket(redis, record);
+		auto out = start_onsite(deps, ticket);
+		out["mfaToken"] = ticket;
+		return out;
+	}
+	if (token.empty()) throw AppError(400, "Onsite ticket required");
+	auto t = read_ticket(redis, token, "composite", binding, "glab");
+	if (t.record.at("userId") != user || !t.record.contains("onsite") || t.record.at("onsite") != requirement)
+		throw AppError(403, "Onsite login no longer matches the current service policy");
+	try {
+		verify_mfa_challenge(deps, token, "onsite", "", "composite", binding, "glab",
+		    [&](const MfaUser &u, io::Database &tx, const Json &) -> Json {
+			    if (u.id != user) throw AppError(403, "Onsite login subject mismatch");
+			    verify_user_token(tx, d.config, bearer, core::now_ms()/1000);
+			    require_service_access(tx, user);
+			    return nullptr;
+		    });
+	} catch (const AppError &e) {
+		if (e.code() == "onsite_pending") return Json{{"pending", true}};
+		throw;
+	}
+	return std::nullopt;
 }
 std::optional<Json> project_onsite(AuthDeps &d, const Json &def, const std::string &project,
                                    const std::string &audience, const std::string &user, const std::string &bearer,

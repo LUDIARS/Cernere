@@ -195,6 +195,88 @@ Json registration_options(AuthDeps &d, const std::string &id, const Json &existi
 	            {"extensions", {{"credProps", true}}},
 	            {"hints", Json::array()}};
 }
+Json signup_begin(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
+	if (!p.is_object() || !p.empty())
+		throw AppError(400, "Passkey sign-up takes no name or email; set your name after signing in");
+	d.sessions.check_rate_limit("passkey-signup:" + core::rate_limit_subject(ctx.ip), 5, 600);
+	d.sessions.check_rate_limit("passkey-signup:wide:" + core::wide_rate_limit_subject(ctx.ip), 300, 600);
+	d.sessions.check_rate_limit("passkey-signup:global", 3000, 600);
+	auto user = random_uuid(), id = random_uuid(), label = "Cernere " + user.substr(0, 8);
+	auto options = registration_options(d, user, Json::array(), label, label);
+	Json pending{{"challenge", options.at("challenge")}, {"userId", user}};
+	d.sessions.redis().set_ex("passkey:signup:" + id, pending.dump(), ttl);
+	return Json{{"signupId", id}, {"options", options}};
+}
+void venue_signup(io::Database &db, const std::string &id, const std::string &user = {}) {
+	// Precheck before GETDEL. At commit, lock the current kiosk and organization too.
+	std::string sql =
+	    "SELECT v.place_id FROM venue_registration_challenges v JOIN onsite_kiosks k ON k.lan_id=v.lan_id "
+	    "AND k.place_id=v.place_id JOIN organizations o ON o.id::text=v.place_id WHERE v.id=$1 "
+	    "AND v.verified_at IS NOT NULL AND v.consumed_at IS NULL AND v.expires_at>clock_timestamp() "
+	    "AND k.status='active' AND k.updated_at<=v.verified_at";
+	if (!user.empty()) sql += " FOR UPDATE OF v FOR SHARE OF k,o";
+	auto rows = db.query(sql, {id});
+	auto invalid = AppError(422, "venue_challenge_invalid", "venue_challenge_invalid");
+	if (rows.size() != 1) throw invalid;
+	if (user.empty()) return;
+	auto place = rows.rows.front()[0];
+	if (db.query("UPDATE venue_registration_challenges SET consumed_at=clock_timestamp() WHERE id=$1 "
+	             "AND consumed_at IS NULL AND expires_at>clock_timestamp() RETURNING id", {id}).empty())
+		throw invalid;
+	db.query("UPDATE users SET registration_origin='venue',registration_place_id=$2,access_status='active',"
+	         "access_revision=1,access_changed_at=now() WHERE id=$1", {user, place});
+	db.query("INSERT INTO organization_members(organization_id,user_id,role,joined_at) VALUES($1,$2,'member',now())",
+	         {place, user});
+	db.query("INSERT INTO access_decisions(id,target_user_id,expected_revision,before_status,after_status,reason_code) "
+	         "VALUES($1,$2,0,'pending','active','venue_registration')", {random_uuid(), user});
+}
+Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
+	bool venue = p.contains("venueChallengeId");
+	if (p.contains("federation") && venue)
+		throw AppError(400, "A sign-in transfer does not take a venue check");
+	if (p.contains("vobToken") && (venue || p.contains("federation")))
+		throw AppError(400, "A V.O.B registration link does not take a venue check or a sign-in transfer");
+	if (p.contains("federation") || p.contains("vobToken"))
+		throw AppError(501, "This registration method is not available in this server build");
+	auto id = str(p, "signupId"), ticket = str(p, "venueChallengeId");
+	if (!p.is_object() || p.size() != (venue ? 3u : 2u) || !is_input_uuid(id) ||
+	    !p.contains("response") || !p.at("response").is_object() || (venue && !is_input_uuid(ticket)))
+		throw AppError(400, "signupId and response are required");
+	if (venue) venue_signup(d.db, ticket);
+	auto raw = d.sessions.redis().getdel("passkey:signup:" + id);
+	if (!raw) throw AppError(400, "Challenge expired or missing - please retry");
+	auto pending = lapilli::json::parse(*raw);
+	auto user = str(pending, "userId"), challenge = str(pending, "challenge");
+	if (!is_input_uuid(user) || challenge.empty()) throw AppError(400, "Invalid signup challenge");
+	const auto &response = p.at("response");
+	core::webauthn::Credential cred;
+	try {
+		cred = core::webauthn::registration(response, context(d, challenge));
+	} catch (const core::webauthn::Invalid &) {
+		throw AppError(400, "Passkey registration failed verification");
+	}
+	auto transports = response.at("response").value("transports", Json::array());
+	if (!transports.is_array() || !std::ranges::all_of(transports, [](const Json &t) { return t.is_string(); }))
+		throw AppError(400, "Invalid passkey transports");
+	TokenPair pair;
+	d.db.transaction([&](io::Database &tx) {
+		tx.query("INSERT INTO users(id,login,display_name,display_name_source,role,access_status,registration_origin) "
+		         "VALUES($1,'','','unset','general','pending','outside_venue')", {user});
+		tx.query("INSERT INTO passkeys(id,user_id,credential_id,public_key,counter,device_type,backed_up,transports,"
+		         "aaguid) VALUES($1,$2,$3,decode($4,'hex'),$5,$6,$7,$8::jsonb,$9)",
+		         {random_uuid(), user, cred.id, to_hex(cred.cose), std::to_string(cred.counter),
+		          cred.multi ? "multiDevice" : "singleDevice", cred.backed_up ? "true" : "false", transports.dump(), cred.aaguid});
+		if (venue) venue_signup(tx, ticket, user);
+		pair = generate_token_pair(tx, d.config, user, "general", std::nullopt, std::nullopt, std::nullopt);
+		tx.query("INSERT INTO refresh_sessions(auth_epoch,id,user_id,refresh_token,expires_at) "
+		         "VALUES($1,$2,$3,$4,now()+interval '30 days')",
+		         {std::to_string(pair.auth_epoch), random_uuid(), user, hash_refresh_token(pair.refresh_token)});
+	});
+	log_auth_event("user.register", Json{{"userId", user}, {"provider", "passkey"}}, &ctx);
+	Json account{{"id", user}, {"displayName", nullptr}, {"email", nullptr}, {"role", pair.role},
+	             {"needsProfile", true}, {"federated", false}, {"registrationOrigin", venue ? "venue" : "outside_venue"}};
+	return Json{{"user", account}, {"accessToken", pair.access_token}, {"refreshToken", pair.refresh_token}};
+}
 Json register_begin(AuthDeps &d, const Actor &a, const std::string &proof) {
 	auto user = d.db.query("SELECT coalesce(email,login),display_name FROM users WHERE id=$1", {a.id});
 	if (user.empty())
@@ -605,6 +687,11 @@ HttpReply passkey_route(AuthDeps &d, const std::string &path, const std::string 
 		if (!parsed)
 			throw AppError(400, "Request body must be valid JSON");
 		return reply(path == "action/begin" ? begin_action(d, *parsed, header) : finish_action(d, *parsed, header));
+	}
+	if (path == "passkey/signup-begin" || path == "passkey/signup-finish") {
+		if (!parsed) throw AppError(400, "Request body must be valid JSON");
+		if (path == "passkey/signup-begin") return reply(signup_begin(d, *parsed, ctx));
+		return reply(signup_finish(d, *parsed, ctx), 201);
 	}
 	auto p = parsed.value_or(Json::object());
 	if (path == "passkey/recovery-begin" || path == "passkey/recovery-finish")

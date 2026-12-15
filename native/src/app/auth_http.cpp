@@ -808,6 +808,15 @@ ClassifiedError classify_error(const std::exception& err, bool is_development) {
 
 HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std::string& body,
                             const std::string& auth_header, const AuthRequestCtx& ctx) {
+	if (action.starts_with("composite-onsite/")) {
+		try {
+			return service::composite_onsite(deps, action.substr(17), body, auth_header, ctx);
+		} catch (const AppError &) {
+			throw;
+		} catch (const std::exception &) {
+			throw AppError(503, "Onsite verification is temporarily unavailable");
+		}
+	}
 	if (action == "admin/schema-export") {
 		require_export_auth(deps.db, deps.config, auth_header, "project-schema:read");
 		auto key = lapilli::url::query_get(lapilli::url::parse_query(ctx.query), "key").value_or("");
