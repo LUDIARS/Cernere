@@ -1,3 +1,5 @@
+#include "schema_samples.hpp"
+#include "core/bcrypt.hpp"
 #include "app/passkey.hpp"
 // /auth WebSocket を端から端まで (実際の Postgres / Redis、127.0.0.1 の C++ サーバ、Beast のクライアント):
 // JWT で接続 → connected、ping/pong、module_request (profile)、operation_logs、relay の範囲、session_id での再接続、
@@ -618,7 +620,7 @@ LAPILLI_TEST("user: get shows email and role only to self and admins; search esc
 	LAPILLI_CHECK_EQ(error_of(request(b, "user", "search", Json{{"query", "b"}})), std::string("Query must be at least 2 characters"));
 
 	LAPILLI_CHECK(request(b, "user", "test_account_deletion")["payload"]["enabled"] == false);
-	LAPILLI_CHECK(error_of(request(b, "user", "delete_account")).find("not available in this server build") != std::string::npos);
+	LAPILLI_CHECK(error_of(request(b, "user", "delete_account")) == "Action authentication required");
 	LAPILLI_CHECK_EQ(error_of(request(b, "user", "zzz")), std::string("Unknown user action: zzz"));
 }
 
@@ -754,7 +756,7 @@ LAPILLI_TEST("security_event.list and device_session.list") {
 	LAPILLI_CHECK(!r["payload"].contains("currentDeviceId"));
 	LAPILLI_CHECK_EQ(r["payload"]["devices"].size(), std::size_t(1)); // 期限切れは出ない
 	LAPILLI_CHECK_EQ(r["payload"]["devices"][0]["clientKind"].get<std::string>(), std::string("browser"));
-	LAPILLI_CHECK(error_of(request(c, "device_session", "revoke_all")).find("not available") != std::string::npos);
+	LAPILLI_CHECK(error_of(request(c, "device_session", "revoke_all")) == "Action authentication required");
 	LAPILLI_CHECK_EQ(error_of(request(c, "device_session", "zzz")), std::string("Unknown device session action"));
 }
 
@@ -929,8 +931,7 @@ LAPILLI_TEST("/ws/project: token checks, connected, request_id, verify_token, er
 	LAPILLI_CHECK_EQ(p.read_skip_ping()["message"].get<std::string>(), std::string("Unknown command: nope.x (project: livews-proj)"));
 	p.send(Json{{"type", "module_request"}, {"module", "voluptas_survey"}, {"action", "get_response"}});
 	LAPILLI_CHECK_EQ(p.read_skip_ping()["message"].get<std::string>(), std::string("Voluptas survey command failed"));
-	p.send(Json{{"type", "module_request"}, {"module", "managed_project"}, {"action", "update_schema"}});
-	LAPILLI_CHECK(p.read_skip_ping()["message"].get<std::string>().find("not available in this server build") != std::string::npos);
+	LAPILLI_CHECK(request(p,"managed_project","update_schema",Json{{"key","other"}}).at("message")=="project key mismatch");
 	p.ws.write(asio::buffer(std::string("{oops")));
 	LAPILLI_CHECK_EQ(p.read_skip_ping()["code"].get<std::string>(), std::string("invalid_message"));
 	// pong・形の合わないものは黙って捨てる: 次に返るのは後の要求への応答。
@@ -1324,4 +1325,181 @@ LAPILLI_TEST("consent.decide: pending module decision controls editable fields a
 	                          "fields_version=1 AND jsonb_array_length(fields_seen)=2")
 	                   .empty());
 	LAPILLI_CHECK(w.db.query("SELECT 1 FROM user_data_optouts WHERE service_id='field-review'").empty());
+}
+
+LAPILLI_TEST("schema: project and admin WS share additive DDL, ownership, declarations and history") {
+	auto &w = world();
+	const std::string key = "schema-live", client = "schema-client";
+	w.db.query("INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) "
+	           "VALUES($1,'schema_live','Schema',$2,'unused','{}')",
+	           {key, client});
+	Client root, project;
+	root.connect(w.port, "/auth?token=" + w.live_token(user_admin, "admin"));
+	auto sid = root.read().at("session_id").get<std::string>();
+	auto admin = [&](const std::string &op, const Json &body) {
+		auto proof = app::issue_action_proof(w.redis, {user_admin, "ws:" + sid, "managed_project." + op, key});
+		return request(root, "managed_project", op, body, proof.at("proof").get<std::string>());
+	};
+	Json p = lapilli::json::parse(R"({
+ "key":"schema-live","identity_claims":["discord_id"],"consent_mode":"enforce",
+ "composite_origins":["https://schema.example.test"],"hub_url":"https://schema.example.test",
+ "user_data":{"columns":{"nickname":{"type":"text","module":"core","default_value":"O'Reilly","nullable":false},"before":{"type":"integer","module":"core"}}},
+ "consent":{"version":2,"permissions":[{"key":"user_data.module:core","level":"required","purpose":"Access","visible_to":["self"]}]},
+ "signup_fields":{"version":2,"fields":[{"column":"nickname","input":"text","label":"Name"}]}
+ })");
+	LAPILLI_CHECK(error_of(request(root, "managed_project", "update_schema", p)) == "Action authentication required");
+	auto first = admin("update_schema", p);
+	LAPILLI_CHECK(first.at("payload").at("columnsAdded") == Json::array());
+	w.db.query("INSERT INTO project_data_schema_live(user_id,\"before\") VALUES($1,4)", {user_b});
+	project.connect(w.port, "/ws/project", "bearer, " + w.project_token(client, key, 0));
+	(void)project.read();
+	(void)project.read();
+	auto sync = [&](const Json &body) { return request(project, "managed_project", "update_schema", body); };
+	auto sample = lapilli::json::parse(schema_samples);
+	auto body = sample.at("submitted");
+	body["user_data"] = p.at("user_data");
+	auto &cols = body["user_data"]["columns"];
+	cols.erase("before");
+	cols["counter"] = Json{{"type", "bigint"}, {"module", "core"}, {"default_value", "+012"}};
+	body["signup_fields"] = p.at("signup_fields");
+	body["signup_fields"]["version"] = 1;
+	LAPILLI_CHECK(sync(body).at("message") ==
+	              "Invalid signup_fields declaration: signup_fields.version: must not go down (stored 2, got 1)");
+	body.erase("signup_fields");
+	body["consent"] = p.at("consent");
+	body["consent"]["version"] = 1;
+	LAPILLI_CHECK(sync(body).at("message").get<std::string>().starts_with("Invalid consent declaration:"));
+	body["consent"]["version"] = 2;
+	body["consent"]["permissions"][0]["level"] = "recommended";
+	LAPILLI_CHECK(sync(body).at("message").get<std::string>().starts_with("Invalid consent declaration:"));
+	body.erase("consent");
+	const auto cache = "project_data:" + user_b + ":" + key;
+	w.redis.set_ex(cache, "{}", 60);
+	auto result = sync(body).at("payload");
+	LAPILLI_CHECK(result.at("adminOwnedFieldsPreserved") == sample.at("submittedAdminOwned"));
+	LAPILLI_CHECK(result.at("columnsAdded") == Json::array({"counter"}) && !w.redis.get(cache));
+	LAPILLI_CHECK(
+	    !w.db.query("SELECT 1 FROM project_data_schema_live WHERE nickname='O''Reilly' AND \"before\"=4 AND counter=12")
+	         .empty());
+	w.db.query(R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) VALUES
+	 ('schema-shared','schema_shared','Source','schema-source','unused','{"user_data":{"columns":{"city":{"module":"core","type":"text"}}},
+	 "data_sharing":[{"project_key":"schema-live","access":"read","columns":["city"]}]}'))");
+	auto shared = body;
+	shared["signup_fields"] = lapilli::json::parse(R"({"version":3,"fields":[{"column":"city","project":"schema-shared","input":"text","label":"City"}]})");
+	LAPILLI_CHECK(sync(shared).at("message").get<std::string>().find("has no readwrite data_sharing grant") != std::string::npos);
+	cols["aaa_new"] = cols.at("counter");
+	cols["nickname"]["type"] = "integer";
+	cols["nickname"].erase("default_value");
+	LAPILLI_CHECK(sync(body).at("message") == "Column type change is not supported: nickname");
+	LAPILLI_CHECK(
+	    w.db.query(
+	            "SELECT 1 FROM pg_attribute WHERE attrelid='project_data_schema_live'::regclass AND attname='aaa_new'")
+	        .empty());
+	auto history = request(root, "managed_project", "definition_history", Json{{"key", key}}).at("payload");
+	LAPILLI_CHECK(history.size() == 2 && history.at(0).at("version") == 2 &&
+	              history.at(1).at("appliedBy") == user_admin && history.at(0).at("appliedBy").is_null());
+	auto stored = history.at(0).at("definition");
+	LAPILLI_CHECK(stored.at("identity_claims") == p.at("identity_claims") &&
+	              stored.at("signup_fields").at("version") == 2 &&
+	              stored.at("user_data").at("columns").at("before").at("_deleted") == true);
+	for (auto op : {"login", "register"})
+		LAPILLI_CHECK(request(project, "auth", op).at("message") ==
+		              "This sign-in method has been retired. Sign in with a passkey. (password)");
+	for (auto op : {"passkey-signup-begin", "passkey-signup-finish"})
+		LAPILLI_CHECK(request(project, "auth", op).at("message") == "Create the account in the Cernere sign-in window");
+	Json login{
+	    {"client_id", client}, {"target", "https://schema.example.test"}, {"code_challenge", std::string(43, 'A')}};
+	auto begin = request(project, "auth", "passkey-login-begin", login).at("payload");
+	auto challenge = lapilli::json::parse(
+	    w.redis.get("passkey:challenge:login:" + begin.at("challengeOwner").get<std::string>()).value());
+	LAPILLI_CHECK(challenge.at("intent").at("binding").at("projectKey") == key);
+	LAPILLI_CHECK(request(project, "auth", "passkey-login-finish", login).at("message") == "response is required");
+	auto rotated = admin("rotate_secret", Json{{"key", key}}).at("payload");
+	auto hash = w.db.query("SELECT client_secret_hash FROM managed_projects WHERE key=$1", {key});
+	LAPILLI_CHECK(rotated.at("clientId") == client &&
+	              core::bcrypt::compare(rotated.at("clientSecret").get<std::string>(), *hash.rows[0][0]));
+	LAPILLI_CHECK(admin("delete", Json{{"key", key}}).at("payload").at("message") == "Project deactivated");
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM managed_projects WHERE key=$1 AND is_active", {key}).empty());
+}
+
+LAPILLI_TEST("proof: revoke devices and delete an isolated account with federation and facility records") {
+	auto &w = world();
+	auto id = app::random_uuid(), other = app::random_uuid(), device = app::random_uuid(),
+	     facility = app::random_uuid(), fed = app::random_uuid();
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status) "
+	           "VALUES($1,'device-user','Device','general','active'),($2,'peer-user','Peer','general','active')",
+	           {id, other});
+	w.db.query("INSERT INTO device_credentials(id,user_id,client_kind,token_key_id,current_secret_hash,expires_at) "
+	           "VALUES($1,$2,'browser','test','unused',now()+interval '1 "
+	           "day'),(gen_random_uuid(),$2,'browser','test','unused',now()+interval '1 day')",
+	           {device, id});
+	Client self, root;
+	self.connect(w.port, "/auth?token=" + w.live_token(id));
+	auto sid = self.read().at("session_id").get<std::string>();
+	auto revoke = [&](const std::string &op, const std::string &resource, const Json &body) {
+		auto proof = app::issue_action_proof(w.redis, {id, "ws:" + sid, "device_session." + op, resource});
+		return request(self, "device_session", op, body, proof.at("proof").get<std::string>());
+	};
+	LAPILLI_CHECK(revoke("revoke", device, Json{{"deviceId", device}}).at("payload").at("revoked") == true);
+	LAPILLI_CHECK(revoke("revoke_all", id, Json::object()).at("payload").at("revoked") == 1);
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM users WHERE id=$1 AND auth_epoch=1 AND mfa_revision=1", {id}).empty());
+	root.connect(w.port, "/auth?token=" + w.live_token(user_admin, "admin"));
+	auto session = root.read().at("session_id").get<std::string>();
+	auto erase = [&](const std::string &target) {
+		auto proof = app::issue_action_proof(w.redis, {user_admin, "ws:" + session, "user.delete_account", target});
+		return request(root, "user", "delete_account", Json{{"userId", target}}, proof.at("proof").get<std::string>());
+	};
+	w.db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'Facility','schema-facility',$2)",
+	           {facility, other});
+	LAPILLI_CHECK(error_of(erase(other)) == "User owns organizations and cannot be deleted");
+	w.db.query("INSERT INTO face_consents(id,user_id,policy_version,facility_id) VALUES(gen_random_uuid(),$1,'1',$2)",
+	           {id, facility});
+	w.db.query("INSERT INTO account_federations(id,subject_id,primary_user_id) VALUES($1,$2,$2)", {fed, id});
+	w.db.query("INSERT INTO account_federation_members(federation_id,user_id,joined_via) "
+	           "VALUES($1,$2,'founder'),($1,$3,'qr_new_device')",
+	           {fed, id, other});
+	LAPILLI_CHECK(erase(id).at("payload").at("ok") == true);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users WHERE id=$1", {id}).empty() &&
+	              w.db.query("SELECT 1 FROM account_federations WHERE id=$1", {fed}).empty());
+	LAPILLI_CHECK(
+	    !w.db.query("SELECT 1 FROM face_revocations WHERE user_id=$1 AND reason='account_deleted'", {id}).empty());
+	LAPILLI_CHECK(
+	    !w.db.query("SELECT 1 FROM security_events WHERE user_id=$1 AND kind='federation.left'", {other}).empty());
+}
+
+LAPILLI_TEST("organization proofs: actor rank, role change, member and facility revocations") {
+	auto &w = world();
+	auto org = app::random_uuid();
+	w.db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'Proof','proof-org',$2)",
+	           {org, user_admin});
+	w.db.query("INSERT INTO organization_members(organization_id,user_id,role) "
+	           "VALUES($1,$2,'owner'),($1,$3,'leader'),($1,$4,'member')",
+	           {org, user_admin, user_b, user_d});
+	w.db.query("INSERT INTO face_consents(id,user_id,facility_id,policy_version) VALUES(gen_random_uuid(),$1,$2,'1')",
+	           {user_b, org});
+	Client leader, root;
+	leader.connect(w.port, "/auth?token=" + w.live_token(user_b));
+	auto sid = leader.read().at("session_id").get<std::string>();
+	auto member = [&](const std::string &action, const std::string &target, const std::string &role) {
+		auto proof = app::issue_action_proof(w.redis, {user_b, "ws:" + sid, "member." + action, org + ":" + target});
+		Json params{{"organizationId", org}, {"userId", target}};
+		if (!role.empty())
+			params["role"] = role;
+		return request(leader, "member", action, params, proof.at("proof").get<std::string>());
+	};
+	LAPILLI_CHECK(error_of(member("update_role", user_d, "owner")) == "Cannot assign a role above your own");
+	LAPILLI_CHECK(member("update_role", user_d, "leader").at("payload").at("ok") == true);
+	LAPILLI_CHECK(error_of(member("remove", user_admin, "")) == "Cannot remove a member ranked above you");
+	LAPILLI_CHECK(member("remove", user_d, "").at("payload").at("ok") == true);
+	root.connect(w.port, "/auth?token=" + w.live_token(user_admin, "admin"));
+	auto session = root.read().at("session_id").get<std::string>();
+	auto proof = app::issue_action_proof(w.redis, {user_admin, "ws:" + session, "organization.delete", org});
+	LAPILLI_CHECK(
+	    request(root, "organization", "delete", Json{{"organizationId", org}}, proof.at("proof").get<std::string>())
+	        .at("payload")
+	        .at("ok") == true);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM organizations WHERE id=$1", {org}).empty());
+	LAPILLI_CHECK(
+	    w.db.query("SELECT user_id FROM face_revocations WHERE facility_id=$1 AND reason='left_facility'", {org})
+	        .size() == 2);
 }

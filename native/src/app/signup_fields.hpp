@@ -12,6 +12,7 @@ struct Form {
 };
 // Pure policy functions, also used by the Node golden tests.
 Json declaration(const Json &raw);
+void check_submission(io::Database &, const std::string &, Json &, const Json &);
 void evaluate(Form &, const Json &values, const Json &seen_version);
 Json validate(const Json &fields, const Json &input);
 std::optional<std::string> return_origin(const std::string &return_to);

@@ -145,6 +145,16 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
 		}
 		// Only consume proofs for commands implemented by this build. Never put the proof into audit params.
 		std::string resource;
+		if (module == "organization" && action == "delete") resource = cmd::require_str(payload, "organizationId");
+		if (module == "member" && (action == "remove" || action == "update_role")) {
+			resource = cmd::require_str(payload, "organizationId");
+			resource += ":" + cmd::require_str(payload, "userId");
+		}
+		if (module == "device_session" && action == "revoke") resource = cmd::require_str(payload, "deviceId");
+		if (module == "device_session" && action == "revoke_all") resource = user_id;
+		if (module == "user" && action == "delete_account") resource = cmd::deletion_target(payload, user_id);
+		if (module == "managed_project" && (action == "delete" || action == "rotate_secret" || action == "update_schema"))
+			resource = cmd::require_str(payload, "key");
 		if (module == "user_access" && action == "decide") resource = cmd::require_str(payload, "userId");
 		if (module == "project_definition" && action == "delete") resource = cmd::require_str(payload, "id");
 		if (module == "org_project" && action == "disable") {
@@ -155,7 +165,8 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
 			resource = cmd::require_str(payload, "subjectKind");
 			resource += ":" + cmd::require_str(payload, "subjectKey");
 		}
-		if (!resource.empty()) {
+		if (!resource.empty() || (module == "device_session" && action == "revoke_all") ||
+		    (module == "user" && action == "delete_account")) {
 			if (user_id.empty() || session_id.empty()) throw AppError(403, "Action authentication required");
 			consume_action_proof(sessions_.redis(), proof, {user_id, "ws:" + session_id, module + "." + action, resource});
 		}

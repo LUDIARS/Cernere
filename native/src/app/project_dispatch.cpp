@@ -1,3 +1,4 @@
+#include "app/project_schema.hpp"
 #include "app/project_dispatch.hpp"
 
 #include "app/user_session.hpp"
@@ -226,11 +227,12 @@ void register_project_ws_commands(ProjectDispatcher& d) {
 		return get_user_permissions(ctx.db, ctx.project_key, require_field(payload, "userId"));
 	});
 
-	// 未移植 (Node 版にあるもの)。
 	d.add_unported("enterprise");
-	d.add_unported("managed_project", "update_schema");
-	for (const char* a : {"edge_assertion", "login", "register", "mfa-verify", "mfa-send-code", "passkey-login-begin",
-	                      "passkey-login-finish", "passkey-signup-begin", "passkey-signup-finish"}) {
+	d.add("managed_project", "update_schema", [](ProjectCommandContext &ctx, const Json &p) {
+		return update_schema(ctx.db, ctx.redis, ctx.config, ctx.project_key, p);
+	});
+	register_project_passkeys(d);
+	for (const char *a : {"edge_assertion", "mfa-verify", "mfa-send-code"}) {
 		d.add_unported("auth", a);
 	}
 }

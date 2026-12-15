@@ -100,6 +100,7 @@ add_library(cr_app STATIC
   src/app/dispatch.cpp
   src/app/commands_self.cpp
   src/app/commands_project.cpp
+  src/app/project_schema.cpp
   src/app/auth_code.cpp
   src/app/auth_http.cpp
   src/app/mfa.cpp

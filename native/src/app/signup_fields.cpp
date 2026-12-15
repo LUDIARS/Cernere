@@ -293,6 +293,89 @@ Json view(const Json &f, const std::string &type) {
 	return v;
 }
 } // namespace
+// Validate only a newly submitted declaration. Stored fields can outlive retired columns.
+void check_submission(io::Database &db, const std::string &own, Json &definition, const Json &old) {
+	auto &raw = definition.at("signup_fields");
+	Json fields;
+	try {
+		fields = declaration(raw);
+	} catch (const AppError &) {
+		throw AppError(400, "Invalid signup_fields declaration: signup_fields.(root): invalid declaration");
+	}
+	std::map<std::string, Source> sources{{own, {definition, {}}}};
+	std::map<std::string, std::string> modules;
+	std::vector<std::string> errors;
+	std::size_t index = 0;
+	for (const auto &f : fields) {
+		auto where = "signup_fields.fields." + std::to_string(index++) + ".";
+		auto key = f.value("project", own), k = str(f, "column"), input = str(f, "input");
+		if (!sources.contains(key)) {
+			auto row =
+			    db.query("SELECT schema_definition FROM managed_projects WHERE key=$1 AND is_active FOR SHARE", {key});
+			if (row.empty()) {
+				errors.push_back(where + "project: " + key + " is not an active project");
+				continue;
+			}
+			sources[key] = {cmd::parse_jsonb(row.rows[0][0]), {}};
+		}
+		auto &src = sources.at(key);
+		auto &col = get(src.columns(), k);
+		if (!col.is_object() || cmd::js_truthy(get(col, "_deleted"))) {
+			errors.push_back(where + "column: " + k + " is not an active user_data column" +
+			                 (key == own ? "" : " of " + key));
+			continue;
+		}
+		if (key != own && !src.writable(own, k)) {
+			bool grant = false;
+			for (auto &s : src.shares())
+				if (str(s, "project_key") == own && get(s, "access") == "readwrite")
+					grant = true;
+			errors.push_back(where +
+			                 (grant ? "column: " + k + " of " + key + " is outside the data_sharing grant for " + own
+			                        : "project: " + key + " has no readwrite data_sharing grant for " + own));
+			continue;
+		}
+		auto type = str(col, "type"), module = str(col, "module");
+		modules[k] = module;
+		if (!(input == "number" ? (type == "integer" || type == "bigint")
+		                        : type == (input == "boolean" ? "boolean" : "text")))
+			errors.push_back(where + "input: " + input + " does not fit column type " + type);
+		if (key == own && f.at("required") == true)
+			for (auto &p : get(get(definition, "consent"), "permissions"))
+				if (str(p, "key") == "user_data.module:" + module && get(p, "level") == "recommended")
+					errors.push_back(where + "required: " + k + " belongs to recommended module " + module +
+					                 " and cannot be required");
+	}
+	index = 0;
+	for (auto &f : fields) {
+		auto where = "signup_fields.fields." + std::to_string(index++) + ".";
+		if (!f.contains("visible_when"))
+			continue;
+		auto &cond = f.at("visible_when");
+		auto k = str(f, "column"), selector = str(cond, "column");
+		bool ok = false;
+		for (auto &s : fields)
+			if (str(s, "column") == selector && !s.contains("visible_when") && s.at("required") == true &&
+			    (s.at("input") == "tabs" || s.at("input") == "select") && option(s, cond.at("value")) &&
+			    s.value("project", own) == f.value("project", own) && modules.contains(k) &&
+			    modules.contains(selector) && modules.at(k) == modules.at(selector))
+				ok = true;
+		if (!ok)
+			errors.push_back(where +
+			                 "visible_when: requires an unconditional required selector in the same source and module");
+	}
+	auto &prev = get(get(old, "signup_fields"), "version");
+	if (prev.is_number() && raw.at("version") < prev)
+		errors.push_back("signup_fields.version: must not go down (stored " + prev.dump() + ", got " +
+		                 raw.at("version").dump() + ")");
+	if (!errors.empty()) {
+		std::string msg;
+		for (auto &e : errors)
+			msg += (msg.empty() ? "" : "; ") + e;
+		throw AppError(400, "Invalid signup_fields declaration: " + msg);
+	}
+	raw["fields"] = fields;
+}
 Form load(io::Database &db, const std::string &user, const std::string &project, const std::string &slug,
           const Json &definition, const Json &grants, const Json &denials) {
 	Form form;

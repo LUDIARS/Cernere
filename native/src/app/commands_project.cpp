@@ -1,3 +1,5 @@
+#include "app/project_schema.hpp"
+#include "core/bcrypt.hpp"
 // /auth WS の project_definition / org_project (server/src/commands.ts projectDefCmd / orgProjectCmd)。
 // 削除・無効化の action proof は Dispatcher で照合済み。
 
@@ -220,20 +222,144 @@ Json managed_get(CommandContext& ctx, const Json& p) {
 	return out;
 }
 
+// org/role-policy.ts. A membership takes precedence over a system role.
+int rank_of(const std::string &role) {
+	if (role == "owner")
+		return 4;
+	if (role == "maintainer" || role == "admin")
+		return 3;
+	if (role == "leader")
+		return 2;
+	if (role == "member")
+		return 1;
+	return 0;
+}
+void revoke_facility(io::Database &tx, const std::string &user, const std::string &org) {
+	tx.query("SELECT pg_advisory_xact_lock(hashtextextended('face-consent:'||$1::uuid::text,0))", {user});
+	tx.query("UPDATE face_consents SET revoked_at=now() WHERE user_id=$1 AND facility_id=$2 AND revoked_at IS NULL",
+	         {user, org});
+	tx.query(
+	    "INSERT INTO face_revocations(id,user_id,facility_id,reason) VALUES(gen_random_uuid(),$1,$2,'left_facility')",
+	    {user, org});
+}
+Json delete_organization(CommandContext &ctx, const Json &p) {
+	require_system_admin(ctx);
+	auto org = require_str(p, "organizationId");
+	if (!is_uuid(org))
+		throw AppError(404, "Organization not found");
+	ctx.db.transaction([&](io::Database &tx) {
+		tx.query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE", {org});
+		auto affected =
+		    tx.query("SELECT DISTINCT user_id FROM face_consents WHERE facility_id=$1 ORDER BY user_id", {org});
+		for (auto &row : affected.rows)
+			revoke_facility(tx, *row[0], org);
+		tx.query("DELETE FROM organizations WHERE id=$1", {org});
+	});
+	return Json{{"ok", true}};
+}
+Json change_member(CommandContext &ctx, const Json &p, bool remove) {
+	auto org = require_str(p, "organizationId"), target = require_str(p, "userId");
+	auto role = remove ? std::string() : require_str(p, "role");
+	if (!is_uuid(org) || !is_uuid(target))
+		throw AppError(404, "Member not found");
+	ctx.db.transaction([&](io::Database &tx) {
+		tx.query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE", {org});
+		auto membership = [&](const std::string &user) {
+			auto rows =
+			    tx.query("SELECT role FROM organization_members WHERE organization_id=$1 AND user_id=$2 FOR UPDATE",
+			             {org, user});
+			return rows.empty() ? std::string() : *rows.rows[0][0];
+		};
+		if (!remove || target != ctx.user_id) {
+			auto actor = membership(ctx.user_id);
+			int rank = actor.empty() && is_effective_admin(tx, ctx.user_id) ? 5 : rank_of(actor);
+			auto current = membership(target);
+			if (current.empty())
+				throw AppError(404, "Member not found");
+			if (rank < 2)
+				throw AppError(403, "Insufficient organization permissions");
+			if (!remove) {
+				if (!rank_of(role))
+					throw AppError(403, "Unknown organization role: " + role);
+				if (rank_of(role) > rank)
+					throw AppError(403, "Cannot assign a role above your own");
+			}
+			if (rank_of(current) > rank)
+				throw AppError(403, remove ? "Cannot remove a member ranked above you"
+				                           : "Cannot change a member ranked above you");
+		}
+		if (remove) {
+			revoke_facility(tx, target, org);
+			tx.query("DELETE FROM organization_members WHERE organization_id=$1 AND user_id=$2", {org, target});
+		} else
+			tx.query("UPDATE organization_members SET role=$3 WHERE organization_id=$1 AND user_id=$2",
+			         {org, target, role});
+	});
+	return Json{{"ok", true}};
+}
+
 } // namespace
 
-void register_project_commands(Dispatcher& d) {
-	// templates / get_template は service/ のファイルと ProjectDefinition の検査、それ以外は admin・proof・データ操作で後の段階。
+void register_project_commands(Dispatcher &d) {
+	d.declare_module("organization", "Unknown organization action", true,
+	                 {"list", "get", "create", "update", "presence"});
+	d.add("organization", "delete", delete_organization);
+	d.declare_module("member", "Unknown member action", true, {"list", "add"});
+	d.add("member", "remove", [](CommandContext &ctx, const Json &p) { return change_member(ctx, p, true); });
+	d.add("member", "update_role", [](CommandContext &ctx, const Json &p) { return change_member(ctx, p, false); });
+	// templates / get_template は service/ のファイルと ProjectDefinition の検査、それ以外は
+	// admin・proof・データ操作で後の段階。
 	d.declare_module("managed_project", "Unknown managed_project action", true,
-	                 {"templates", "get_template", "register", "delete", "update_schema", "rotate_secret", "definition_history",
-	                  "list_optouts", "optout", "remove_optout", "my_data", "my_data_all", "overview", "connections"});
+	                 {"templates", "get_template", "register", "list_optouts", "optout", "remove_optout", "my_data",
+	                  "my_data_all", "overview", "connections"});
 	d.add("managed_project", "list", managed_list);
+	d.add("managed_project", "update_schema", [](CommandContext &ctx, const Json &p) {
+		require_system_admin(ctx);
+		return update_schema(ctx.db, ctx.sessions.redis(), ctx.config, require_str(p, "key"), p, ctx.user_id);
+	});
+	d.add("managed_project", "delete", [](CommandContext &ctx, const Json &p) {
+		require_system_admin(ctx);
+		auto key = require_str(p, "key");
+		if (ctx.db
+		        .query("UPDATE managed_projects SET is_active=false,updated_at=now() WHERE key=$1 RETURNING key", {key})
+		        .empty())
+			throw AppError(404, "Project not found");
+		return Json{{"message", "Project deactivated"}, {"key", key}};
+	});
+	d.add("managed_project", "rotate_secret", [](CommandContext &ctx, const Json &p) {
+		require_system_admin(ctx);
+		auto key = require_str(p, "key"), secret = random_uuid();
+		auto row = ctx.db.query(
+		    "UPDATE managed_projects SET client_secret_hash=$2,updated_at=now() WHERE key=$1 RETURNING client_id",
+		    {key, core::bcrypt::hash(secret, 12)});
+		if (row.empty())
+			throw AppError(404, "Project not found");
+		return Json{{"message", "Project secret rotated"},
+		            {"key", key},
+		            {"clientId", *row.rows[0][0]},
+		            {"clientSecret", secret}};
+	});
+	d.add("managed_project", "definition_history", [](CommandContext &ctx, const Json &p) {
+		auto rows = ctx.db.query("SELECT id,version,definition,applied_by," + iso("created_at") +
+		                             " FROM project_definition_history WHERE project_key=$1 ORDER BY version DESC",
+		                         {require_str(p, "key")});
+		Json out = Json::array();
+		for (auto &r : rows.rows)
+			out.push_back(Json{{"id", *r[0]},
+			                   {"version", std::stoi(*r[1])},
+			                   {"definition", parse_jsonb(r[2])},
+			                   {"appliedBy", nullable(r[3])},
+			                   {"createdAt", *r[4]}});
+		return out;
+	});
 	// The destination starts PKCE. The dashboard only returns a registered URL.
-	d.add("managed_project", "open_url", [](CommandContext& ctx, const Json& p) {
+	d.add("managed_project", "open_url", [](CommandContext &ctx, const Json &p) {
 		const auto project = managed_get(ctx, Json{{"key", require_str(p, "projectKey")}});
-		if (project.at("isActive") != true) throw AppError(400, "Project is inactive");
+		if (project.at("isActive") != true)
+			throw AppError(400, "Project is inactive");
 		const Json url = frontend_url(project.at("schemaDefinition"));
-		if (url.is_null()) throw AppError(400, "Project has no frontend_url configured");
+		if (url.is_null())
+			throw AppError(400, "Project has no frontend_url configured");
 		project_composite_target(ctx.db, ctx.config, project.at("clientId").get<std::string>(), url.get<std::string>());
 		return Json{{"url", url}};
 	});

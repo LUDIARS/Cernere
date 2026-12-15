@@ -483,15 +483,96 @@ Json user_access_list(CommandContext& ctx, const Json& p) {
 }
 
 // ── device_session ───────────────────────────────────────────
+void detach_account(io::Database &tx, const std::string &target) {
+	auto membership = tx.query("SELECT f.id FROM account_federations f JOIN account_federation_members m ON "
+	                           "m.federation_id=f.id WHERE m.user_id=$1 FOR UPDATE OF f",
+	                           {target});
+	if (membership.empty())
+		return;
+	auto id = *membership.rows[0][0];
+	auto members = tx.query("SELECT user_id FROM account_federation_members WHERE federation_id=$1 AND user_id<>$2 "
+	                        "ORDER BY joined_at,user_id",
+	                        {id, target});
+	if (tx.query("DELETE FROM account_federation_members WHERE federation_id=$1 AND user_id=$2 RETURNING user_id",
+	             {id, target})
+	        .empty())
+		throw AppError(409, "Federation membership changed");
+	tx.query("INSERT INTO account_federation_events(id,federation_id,action,actor_user_id,target_user_id) "
+	         "VALUES(gen_random_uuid(),$1,'leave',$2,$2)",
+	         {id, target});
+	if (members.size() <= 1)
+		tx.query("DELETE FROM account_federations WHERE id=$1", {id});
+	else
+		tx.query("UPDATE account_federations SET revision=revision+1, primary_user_id=CASE WHEN primary_user_id=$2 "
+		         "THEN $3::uuid ELSE primary_user_id END WHERE id=$1",
+		         {id, target, members.rows[0][0]});
+	for (auto &r : members.rows)
+		record_security_event(tx, *r[0], "federation.left", Json::object());
+}
+Json delete_account(CommandContext &ctx, const Json &p) {
+	if (p.contains("hqTest") && p.at("hqTest") == true) {
+		if (!hq_test_account_deletion_enabled(core::process_env()))
+			throw AppError(403, "Test account deletion is unavailable");
+		if (p.contains("userId") || !p.contains("confirmation") || p.at("confirmation") != "DELETE")
+			throw AppError(400, "Confirm deletion of your own test account with DELETE");
+	}
+	auto target = deletion_target(p, ctx.user_id);
+	if (target != ctx.user_id && !is_effective_admin(ctx.db, ctx.user_id))
+		throw AppError(403, "System admin required");
+	if (!is_uuid(target))
+		throw AppError(404, "User not found");
+	ctx.db.transaction([&](io::Database &tx) {
+		tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+		         {"face-consent:" + lapilli::text::ascii_lower(target)});
+		if (tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", {target}).empty())
+			throw AppError(404, "User not found");
+		if (!tx.query("SELECT id FROM organizations WHERE created_by=$1 LIMIT 1", {target}).empty())
+			throw AppError(409, "User owns organizations and cannot be deleted");
+		// Include previously withdrawn facilities. Revocations must survive the account cascade.
+		tx.query("INSERT INTO face_revocations(id,user_id,facility_id,reason) SELECT "
+		         "gen_random_uuid(),$1::uuid,facility_id,'account_deleted' FROM (SELECT DISTINCT facility_id FROM "
+		         "face_consents WHERE user_id=$1) AS affected",
+		         {target});
+		tx.query("DELETE FROM operation_logs WHERE user_id=$1", {target});
+		tx.query("UPDATE project_definition_history SET applied_by=NULL WHERE applied_by=$1", {target});
+		detach_account(tx, target);
+		tx.query("DELETE FROM users WHERE id=$1", {target});
+	});
+	return Json{{"ok", true}, {"userId", target}};
+}
+Json revoke_device(CommandContext &ctx, const Json &p) {
+	auto id = require_str(p, "deviceId");
+	if (p.size() != 1 || !is_input_uuid(id))
+		throw AppError(400, "Invalid device selection");
+	auto rows = ctx.db.query("UPDATE device_credentials SET revoked_at=now(),revoked_reason='logout' WHERE user_id=$1 "
+	                         "AND id=$2 AND revoked_at IS NULL RETURNING id",
+	                         {ctx.user_id, id});
+	return Json{{"revoked", !rows.empty()}};
+}
+Json revoke_all(CommandContext &ctx, const Json &) {
+	std::size_t count = 0;
+	ctx.db.transaction([&](io::Database &tx) {
+		tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", {ctx.user_id});
+		count = tx.query("UPDATE device_credentials SET revoked_at=now(),revoked_reason='logout' WHERE user_id=$1 AND "
+		                 "revoked_at IS NULL RETURNING id",
+		                 {ctx.user_id})
+		            .size();
+		tx.query("UPDATE users SET auth_epoch=auth_epoch+1,mfa_revision=mfa_revision+1 WHERE id=$1", {ctx.user_id});
+		tx.query("DELETE FROM refresh_sessions WHERE user_id=$1", {ctx.user_id});
+		record_security_event(tx, ctx.user_id, "session.revoke_all", Json::object());
+	});
+	return Json{{"revoked", count}};
+}
 
-Json device_session_list(CommandContext& ctx, const Json&) {
+Json device_session_list(CommandContext &ctx, const Json &) {
 	Json out = Json::object();
 	out["enabled"] = ctx.config.device_sessions_enabled;
 	// currentDeviceId は今のセッションの authorization.deviceId (無ければキーごと出さない)。
 	if (const auto session = ctx.sessions.get_session(ctx.session_id)) {
 		if (session->authorization.is_object()) {
 			const auto it = session->authorization.find("deviceId");
-			if (it != session->authorization.end() && !it->is_null()) out["currentDeviceId"] = *it;
+			if (it != session->authorization.end() && !it->is_null())
+				out["currentDeviceId"] = *it;
 		}
 	}
 	const auto rows = ctx.db.query("SELECT id::text AS id, client_kind, " + iso("created_at") + " AS created_at, " +
@@ -560,8 +641,8 @@ void register_commands(Dispatcher& d) {
 	d.add("profile", "optout", profile_optout);
 	d.add("profile", "remove_optout", profile_remove_optout);
 
-	// delete_account は action proof と全データ消去 (project/service.ts deleteUserAccount) が要るので段階 3。
-	d.declare_module("user", "Unknown user action", true, {"delete_account"});
+	d.declare_module("user", "Unknown user action", true, {});
+	d.add("user", "delete_account", delete_account);
 	d.add("user", "test_account_deletion", user_test_account_deletion);
 	d.add("user", "get", user_get);
 	d.add("user", "search", user_search);
@@ -577,8 +658,9 @@ void register_commands(Dispatcher& d) {
 	d.add("user_access", "withdraw", user_access_withdraw);
 	d.add("user_access", "list", user_access_list);
 
-	// revoke / revoke_all は action proof が要るので段階 3。
-	d.declare_module("device_session", "Unknown device session action", false, {"revoke", "revoke_all"});
+	d.declare_module("device_session", "Unknown device session action", false, {});
+	d.add("device_session", "revoke", revoke_device);
+	d.add("device_session", "revoke_all", revoke_all);
 	d.add("device_session", "list", device_session_list);
 
 	register_consent(d);

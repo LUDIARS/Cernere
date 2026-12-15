@@ -7,6 +7,13 @@
 #include "io/pg.hpp"
 
 namespace cr::app::cmd {
+inline std::string deletion_target(const Json& p, const std::string& self) {
+	if (p.contains("userId") && p.at("userId").is_string()) {
+		auto id = p.at("userId").get<std::string>();
+		if (!id.empty()) return id;
+	}
+	return self;
+}
 
 inline std::string iso(const std::string& column) {
 	return "to_char(" + column + " AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')";

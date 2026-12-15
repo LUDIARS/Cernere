@@ -1,3 +1,5 @@
+#include "schema_samples.hpp"
+#include "app/project_schema.hpp"
 #include "app/signup_fields.hpp"
 #include "signup_samples.hpp"
 #include "app/consent.hpp"
@@ -144,4 +146,16 @@ LAPILLI_TEST("input boundaries: UTF-16, boolean false, zero, null and bigint") {
 	LAPILLI_CHECK(bad.at("errors").size() == 3);
 	auto blank = signup::validate(fields, Json{{"a", "  "}, {"b", false}, {"n", "-9007199254740991"}});
 	LAPILLI_CHECK(blank.at("values").at("a").is_null());
+}
+
+LAPILLI_TEST("schema: Node typed defaults and diagnostics") {
+	const auto sample = lapilli::json::parse(schema_samples);
+	for (auto &v : sample.at("defaults")) {
+		try {
+			auto sql = column_default(v.at("value").get<std::string>(), v.at("type").get<std::string>());
+			LAPILLI_CHECK(sql == v.at("sql").get<std::string>());
+		} catch (const AppError &e) {
+			LAPILLI_CHECK(e.status() == 400 && v.at("error") == e.what());
+		}
+	}
 }

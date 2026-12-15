@@ -70,6 +70,7 @@ std::string public_project_command_error(const std::string& module, const std::e
 
 /** 移植済みの project コマンドを登録する。 */
 std::string project_table(const std::string& slug);
+void register_project_passkeys(ProjectDispatcher&);
 void register_project_data(ProjectDispatcher& d);
 void register_project_profile(ProjectDispatcher& d);
 void register_project_ws_commands(ProjectDispatcher& dispatcher);

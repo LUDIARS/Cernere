@@ -1,9 +1,6 @@
 #pragma once
 // /auth WS の本人向けモジュール (server/src/commands.ts の profile / user、
 // notify/security-event-command.ts、auth/user-access-command.ts、auth/device-command.ts)。
-//
-// action proof (パスキーでの確認) を要るもの (device_session.revoke / revoke_all・
-// user.delete_account) は段階 3 (WebAuthn) まで 501 で断る。
 
 #include "app/dispatch.hpp"
 #include "core/env.hpp"

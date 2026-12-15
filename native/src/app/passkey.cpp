@@ -1,3 +1,7 @@
+#include "app/project_dispatch.hpp"
+#include "app/consent_flow.hpp"
+#include "app/federation.hpp"
+#include "lapilli/url.hpp"
 #include "app/security_event.hpp"
 #include "app/passkey.hpp"
 #include "app/input_uuid.hpp"
@@ -251,17 +255,20 @@ Json login_intent(const Config &c) {
 	            {"embeddingOrigins", nullptr},
 	            {"request", nullptr}};
 }
-Json login_begin(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
-	for (auto k : {"client_id", "target", "code_challenge", "code_audience"})
-		if (p.contains(k))
-			throw AppError(400, "Use composite-login-begin for a Composite ceremony");
+Json login_begin(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const Json &intent = nullptr) {
+	if (intent.is_null())
+		for (auto k : {"client_id", "target", "code_challenge", "code_audience"})
+			if (p.contains(k))
+				throw AppError(400, "Use composite-login-begin for a Composite ceremony");
 	auto email = lapilli::text::js_trim(str(p, "email"));
 	auto ip = core::rate_limit_subject(ctx.ip);
-	d.sessions.check_rate_limit("passkey-login:ip:" + ip, 300, 900);
+	if (intent.is_null())
+		d.sessions.check_rate_limit("passkey-login:ip:" + ip, 300, 900);
 	Json allow = nullptr;
 	if (!email.empty()) {
 		auto lower = lapilli::text::ascii_lower(email);
-		d.sessions.check_rate_limit("passkey-login:account:" + lower + ":ip:" + ip, 30, 900);
+		if (intent.is_null())
+			d.sessions.check_rate_limit("passkey-login:account:" + lower + ":ip:" + ip, 30, 900);
 		auto user = d.db.query("SELECT id FROM users WHERE email=$1 LIMIT 1", {email});
 		if (!user.empty())
 			allow = descriptors(d, *user.rows[0][0], false);
@@ -272,7 +279,9 @@ Json login_begin(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
 	}
 	auto owner = "anon:" + random_uuid();
 	auto opts = options(d.config, allow);
-	Json record{{"version", 1}, {"challenge", opts.at("challenge")}, {"intent", login_intent(d.config)}};
+	Json record{{"version", 1},
+	            {"challenge", opts.at("challenge")},
+	            {"intent", intent.is_null() ? login_intent(d.config) : intent}};
 	d.sessions.redis().set_ex("passkey:challenge:login:" + owner, record.dump(), ttl);
 	return Json{{"options", opts}, {"challengeOwner", owner}};
 }
@@ -282,7 +291,8 @@ struct Verified {
 	std::uint32_t counter;
 	std::int64_t time;
 };
-Verified verify(AuthDeps &d, const Json &r, const std::string &challenge, const std::string &actor_id = {}) {
+Verified verify(AuthDeps &d, const Json &r, const std::string &challenge, const std::string &actor_id = {},
+                const Json &intent = nullptr) {
 	auto id = str(r, "id");
 	auto row = d.db.query("SELECT user_id,id,counter,encode(public_key,'hex') FROM passkeys WHERE credential_id=$1 AND "
 	                      "revoked_at IS NULL LIMIT 1",
@@ -296,7 +306,13 @@ Verified verify(AuthDeps &d, const Json &r, const std::string &challenge, const 
 	if (!cose)
 		throw AppError(403, "Passkey verification failed");
 	try {
-		auto count = core::webauthn::assertion(r, context(d, challenge), *cose, std::stoll(*fields[2]));
+		auto policy = intent.is_null()
+		                  ? context(d, challenge)
+		                  : core::webauthn::Context{challenge, d.config.rp_id,
+		                                            intent.at("expectedOrigins").get<std::vector<std::string>>(),
+		                                            intent.at("embeddingOrigins").get<std::vector<std::string>>(),
+		                                            d.config.legacy_frame_policy};
+		auto count = core::webauthn::assertion(r, policy, *cose, std::stoll(*fields[2]));
 		return {*fields[0], *fields[1], *fields[2], count, core::now_ms()};
 	} catch (const core::webauthn::Invalid &) {
 		if (!actor_id.empty())
@@ -311,7 +327,7 @@ void advance(io::Database &db, const Verified &v) {
 	        .empty())
 		throw AppError(401, "Passkey authorization changed; authenticate again");
 }
-Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
+Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const Json &intent = nullptr) {
 	if (!p.contains("response") || !p.at("response").is_object())
 		throw AppError(400, "response is required");
 	auto owner = cmd::require_str(p, "challengeOwner");
@@ -322,9 +338,9 @@ Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
 	if (!record)
 		throw std::runtime_error("Invalid passkey challenge");
 	if (!record->contains("version") || record->at("version") != 1 || str(*record, "challenge").empty() ||
-	    !record->contains("intent") || record->at("intent") != login_intent(d.config))
+	    !record->contains("intent") || record->at("intent") != (intent.is_null() ? login_intent(d.config) : intent))
 		throw std::runtime_error("Passkey challenge purpose or destination changed");
-	auto v = verify(d, p.at("response"), str(*record, "challenge"));
+	auto v = verify(d, p.at("response"), str(*record, "challenge"), {}, intent);
 	Json out;
 	d.db.transaction([&](io::Database &tx) {
 		auto user = tx.query(
@@ -340,6 +356,15 @@ Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
 		          {"authTimeMs", v.time},
 		          {"revision", std::stoll(*u[5])},
 		          {"amr", Json::array({"pop", "mfa"})}};
+		if (!intent.is_null()) {
+			out = Json{{"userId", v.user},
+			           {"displayName", cmd::nullable(u[1])},
+			           {"email", cmd::nullable(u[2])},
+			           {"role", *u[4]},
+			           {"authentication", auth},
+			           {"authEpoch", std::stoll(*u[6])}};
+			return;
+		}
 		auto pair = generate_token_pair(tx, d.config, v.user, *u[4], auth, std::stoll(*u[6]), std::nullopt);
 		tx.query("INSERT INTO refresh_sessions(auth_epoch,id,user_id,refresh_token,expires_at,authentication) "
 		         "VALUES($1,$2,$3,$4,$5,$6::jsonb)",
@@ -440,6 +465,116 @@ Json list_keys(AuthDeps &d, const Actor &a) {
 	return Json{{"items", items}};
 }
 } // namespace
+namespace {
+Json project_intent(AuthDeps &d, const std::string &project, const Json &p) {
+	if (p.contains("devicePublicKey"))
+		throw AppError(501, "Device sessions are not available in this server build");
+	if (!p.contains("code_challenge") || !is_pkce_s256_challenge(p.at("code_challenge")))
+		throw AppError(400, "S256 code_challenge is required");
+	auto client = cmd::require_str(p, "client_id"), target = cmd::require_str(p, "target");
+	auto dest = project_composite_target(d.db, d.config, client, target);
+	if (dest.schema_definition.contains("onsite_mfa")) {
+		const auto &onsite = dest.schema_definition.at("onsite_mfa");
+		if (!onsite.contains("required") || onsite.at("required") != false)
+			throw AppError(501, "onsite MFA is not available in this server build");
+	}
+	if (dest.key != project)
+		throw AppError(401, "Invalid Composite destination");
+	registered_hub_url(dest.schema_definition, project, d.config.is_development);
+	auto url = lapilli::url::parse(target);
+	if (!url)
+		throw AppError(401, "Invalid Composite destination");
+	auto origin = url->origin();
+	Json binding = {{"audience", "service"},
+	                {"projectKey", project},
+	                {"origin", origin},
+	                {"codeChallenge", p.at("code_challenge")}};
+	if (str(p, "code_audience") == "kiosk") {
+		auto scopes = declared_service_scopes(dest.schema_definition);
+		if (std::find(scopes.begin(), scopes.end(), "auth-code:kiosk-exchange") == scopes.end())
+			throw AppError(401, "Invalid Composite destination");
+		binding = Json{{"audience", "kiosk"}, {"projectKey", project}};
+	} else if (p.contains("code_audience") && p.at("code_audience") != "service")
+		throw AppError(400, "Invalid authorization code audience");
+	Json request = {{"target", target},
+	                {"targetMode", str(p, "targetMode") == "redirect" ? "redirect" : "post_message"},
+	                {"state", str(p, "state")},
+	                {"codeChallenge", p.at("code_challenge")}};
+	return Json{{"binding", binding},
+	            {"expectedOrigins", Json::array({origin})},
+	            {"embeddingOrigins", Json::array({origin})},
+	            {"request", request}};
+}
+Json project_login(ProjectCommandContext &ctx, const Json &p, bool finish) {
+	SessionStore sessions(ctx.redis, ctx.db, ctx.config);
+	AuthDeps deps{ctx.db, sessions, ctx.config, &ctx.projects};
+	auto intent = project_intent(deps, ctx.project_key, p);
+	if (!finish) {
+		auto scope = "passkey-login:project:" + ctx.project_key;
+		sessions.check_rate_limit(scope, 3000, 900);
+		if (auto hint = core::normalize_ip(str(p, "clientIp")))
+			sessions.check_rate_limit(scope + ":client:" + core::rate_limit_subject(hint), 30, 900);
+		return login_begin(deps, p, {}, intent);
+	}
+	auto actor = login_finish(deps, p, {}, intent);
+	auto &binding = intent.at("binding");
+	auto user = str(actor, "userId");
+	auto owner = require_service_access(ctx.db, user).subject;
+	if (binding.at("audience") == "service") {
+		if (auto blocked = service_consent_gate(deps, actor, binding, "service", nullptr))
+			return *blocked;
+	}
+	auto state = current_user_state(ctx.db, user);
+	Json subject = {{"sub", user},
+	                {"role", state.role},
+	                {"mfaRevision", state.mfa_revision},
+	                {"authEpoch", actor.at("authEpoch")},
+	                {"authentication", actor.at("authentication")}};
+	assert_user_session_current(ctx.db, ctx.config, subject);
+	auto project = ctx.db.query(
+	    "SELECT storage_slug FROM managed_projects WHERE key=$1 AND is_active AND EXISTS(SELECT 1 FROM "
+	    "jsonb_each(schema_definition->'user_data'->'columns') c WHERE (c.value->>'_deleted') IS DISTINCT FROM 'true')",
+	    {ctx.project_key});
+	if (!project.empty())
+		ctx.db.query("INSERT INTO " + project_table(*project.rows[0][0]) +
+		                 "(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING",
+		             {owner});
+	return Json{{"authCode", issue_auth_code(ctx.redis, binding, subject)}};
+}
+} // namespace
+void register_project_passkeys(ProjectDispatcher &dispatcher) {
+	for (bool finish : {false, true}) {
+		dispatcher.add("auth", finish ? "passkey-login-finish" : "passkey-login-begin",
+		               [finish](ProjectCommandContext &ctx, const Json &p) {
+			               try {
+				               return project_login(ctx, p, finish);
+			               } catch (const std::exception &e) {
+				               static const std::set<std::string> allowed = {
+				                   "Rate limit exceeded. Please try again later.",
+				                   "This account is waiting for approval. Request access from Cernere.",
+				                   "This account is locked.",
+				                   "response is required",
+				                   "challengeOwner is required",
+				                   "Challenge expired or missing — please retry",
+				                   "Unauthorized: passkey not registered",
+				                   "Unauthorized: passkey signature failed"};
+				               if (allowed.contains(e.what()))
+					               throw;
+				               throw AppError(400, "Passkey authentication failed");
+			               }
+		               });
+		dispatcher.add("auth", finish ? "passkey-signup-finish" : "passkey-signup-begin",
+		               [](ProjectCommandContext &, const Json &) -> Json {
+			               throw AppError(410, "Create the account in the Cernere sign-in window",
+			                              "signup_moved_to_popup");
+		               });
+	}
+	for (auto action : {"login", "register"})
+		dispatcher.add("auth", action, [](ProjectCommandContext &, const Json &) -> Json {
+			throw AppError(410, "This sign-in method has been retired. Sign in with a passkey. (password)",
+			               "login_method_retired");
+		});
+}
 HttpReply passkey_route(AuthDeps &d, const std::string &path, const std::string &body, const std::string &header,
                         const AuthRequestCtx &ctx) {
 	auto reply = [](Json j, int status = 200) { return HttpReply{status, std::move(j), {}, {}}; };

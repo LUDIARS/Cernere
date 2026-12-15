@@ -198,9 +198,9 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 |---|---|---|
 | `/auth` 接続・ping/pong・relay・ゲスト枠 | §2.2 | 1 (済) |
 | `/auth` ゲストの `auth.mfa-verify` / `mfa-send-code` (昇格) | MFA | 2 (済) |
-| `/auth` モジュール: `profile`・`user` (get/search/get_profile)・`organization`・`member`・`project_definition`・`org_project`・`managed_project` (読み出し)・`security_event`・`device_session`・`user_access` (本人) | 一般 | 2 (済: profile・user・security_event・user_access (decide は段階 3 で移植)・device_session.list (revoke は 3)・project_definition・org_project・managed_project の list / get。段階 3 で project_definition.delete・org_project.disable・managed_project.open_url も移植。残りは 501) |
-| `/auth` モジュール: `login_alert`・`account_recovery`・`enterprise`・`discord_bot`・`oidc_client`・`oidc_keys`・`mcp_connector`・`mcp_grant`・`mcp_device`・`edge_idp`・`consent`・`signup_fields`・`workload_authority`・`glab_membership`・破壊的な `managed_project` / `user.delete_account` | 管理・Proof | 3〜4 (project の consent.list / get / decide / revoke と signup_fields.for_return / save を移植) |
-| `/ws/project` (ProjTok、`request_id` つき要求、期限で 4001) | project 間の連携 (`managed_project.*`・`profile.*`・`auth.*`・`enterprise.*`・`voluptas_survey.*`・`managed_relay.*`) | 2 (済: 接続・認証・期限と credential 入れ替えでの 4001・ping・`managed_project.verify_token`。段階 3 で list_registrations・get_user_permissions・identity claim 正引き / 逆引き・profile.get / update・OAuth token の保存 / 取得 / 一覧 / 削除・user data の取得 / 保存 / 削除 / 一覧・managed_relay・voluptas_survey まで移した。update_schema・auth.*・enterprise.* は引き続き 501) |
+| `/auth` モジュール: `profile`・`user` (get/search/get_profile)・`organization`・`member`・`project_definition`・`org_project`・`managed_project` (読み出し)・`security_event`・`device_session`・`user_access` (本人) | 一般 | 2 (済: profile・user・security_event・user_access (decide は段階 3 で移植)・device_session.list (revoke / revoke_all は段階 3 で移植)・project_definition・org_project・managed_project の list / get。段階 3 で project_definition.delete・org_project.disable・managed_project.open_url / definition_history・organization.delete・member.remove / update_role も移植。残りは 501) |
+| `/auth` モジュール: `login_alert`・`account_recovery`・`enterprise`・`discord_bot`・`oidc_client`・`oidc_keys`・`mcp_connector`・`mcp_grant`・`mcp_device`・`edge_idp`・`consent`・`signup_fields`・`workload_authority`・`glab_membership`・破壊的な `managed_project` / `user.delete_account` | 管理・Proof | 3〜4 (project の consent.list / get / decide / revoke、signup_fields.for_return / save、user.delete_account、managed_project.update_schema / delete / rotate_secret を移植) |
+| `/ws/project` (ProjTok、`request_id` つき要求、期限で 4001) | project 間の連携 (`managed_project.*`・`profile.*`・`auth.*`・`enterprise.*`・`voluptas_survey.*`・`managed_relay.*`) | 2 (済: 接続・認証・期限と credential 入れ替えでの 4001・ping・`managed_project.verify_token`。段階 3 で list_registrations・get_user_permissions・identity claim 正引き / 逆引き・profile.get / update・OAuth token の保存 / 取得 / 一覧 / 削除・user data の取得 / 保存 / 削除 / 一覧・managed_relay・voluptas_survey・update_schema・auth.passkey-login-begin / finish まで移した。login / register と passkey-signup は廃止応答。auth.mfa-verify / mfa-send-code・auth.edge_assertion・enterprise.* は 501) |
 | `/auth/composite-ws` (ticket、device / verify_code / resend) | 合成ログイン | 3 |
 
 ## 4. 安全の対応表 (既存の防御 → C++)
@@ -255,8 +255,11 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   - PASETO の鍵の誤りは起動時の `ConfigError` (Node 版もモジュール読み込み時に例外で止まる)。
 - `/auth` の本人向けモジュール (`app/commands_self`):
   - 移したモジュールで Node 版に無いアクションは Node 版と同じ 400 (`Unknown profile action: <a>` など)。
-    Node 版にあって未移植のアクション (action proof の要る `user.delete_account`・
-    `device_session.revoke` / `revoke_all`) は 501。
+  - `device_session.revoke` は本人の端末だけを失効する。revoke_all は端末失効・auth_epoch と mfa_revision の更新・
+    refresh session 削除・セキュリティイベントを一括で行う。端末セッション発行の起動制限は維持する。
+  - `user.delete_account` は組織所有者を拒否し、施設への失効指示・監査の整理・連携の脱退と主の変更 / 解散・
+    利用者削除を同一トランザクションで行う。組織削除・退会でも、Node が先に別途確定する施設失効を削除と一緒に確定する。
+    member 操作は組織内の役割を system admin より優先し、本人の脱退以外では順位を照合する。
   - `profile.update`: `roleTitle` / `bio` が文字列でない、`expertise` / `hobbies` が文字列の配列でなければ 400。
     `profile.update_privacy`: 真偽値だけのオブジェクトでなければ 400。Node 版は型を見ずにそのまま列へ書いていた。
   - `user.get` / `user.get_profile`: `userId` が UUID の形でなければ 404 (`User not found`)。Node 版は Postgres の
@@ -305,9 +308,11 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
     通知は出来事と同時に outbox に記録する。配送 worker は段階 4。
   - action の応答も no-store。ログイン開始のメール小文字化は ASCII 範囲だけ (Node は Unicode)。
     login の署名不一致は 401、action の検証失敗は 403。ライブラリ固有の検証例外の一部は開発時も固定文言にする。
-  - HTTP と WS の binding で発行できる。消費側は MFA 管理・追加登録・passkey 削除と下記の WS 5 操作。他の未移植操作は開放しない。
+  - HTTP と WS の binding で発行できる。消費側は MFA 管理・追加登録・passkey 削除と下記の WS 14 操作。他の未移植操作は開放しない。
 - 同意と WS の再認証 (`app/consent`・`app/consent_flow`・`app/dispatch`):
-  - `user_access.decide`・`project_definition.delete`・`org_project.disable`・`consent.decide`・`consent.revoke` はセッションと許可状態を
+  - `user_access.decide`・`project_definition.delete`・`org_project.disable`・`consent.decide`・`consent.revoke` と
+    `user.delete_account`・`device_session.revoke / revoke_all`・`organization.delete`・`member.remove / update_role`・
+    `managed_project.update_schema / delete / rotate_secret` はセッションと許可状態を
     確かめてから、ログインした本人・WS session・操作・対象に合う proof を一度だけ消費する。管理権限は別に照合する。
     不正な定義 / 組織 UUID は 404。proof と同意の入力値 (fields) を監査パラメータに残さない。
   - 利用許可の判断では UUID の大文字小文字を揃えて自己審査を拒否する。ロック時は並行して最後の管理者が
@@ -318,9 +323,8 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
     ticket の版と宣言の版が違う許可は 409。Node は現在の宣言で再評価して進める。
     決定で GETDEL した後に保存が失敗した場合は再ログインが必要。戻り先の origin を ticket の binding と照合し、
     code 発行前に本人の epoch、サービス利用許可、登録 origin、PKCE challenge を確認する。応答は no-store。
-  - service 向けの新規 code は off / warn でも同意必須。発行前の関門は C++ 関数まで。ログイン側の
-    composite-ws / project auth は未移植。ダッシュボードの open_url は登録済みの URL だけを返す。
-    宣言更新時の権限上限・重複・版の検査は関数まで。形の誤りは固定文言にし、update_schema は引き続き 501。
+  - service 向けの新規 code は off / warn でも同意必須。project WS の passkey ログインで発行前に確認する。
+    composite-ws は未移植。ダッシュボードの open_url は登録済みの URL だけを返す。
     OIDC client の同意処理は 501 (list に含まれるときも一覧全体を断る)。
 - サービスの入力項目 (`app/signup_fields`):
   - 保存済みの宣言を読み、本人の連携番号で自 project と共有元を解決する。許可待ちでも for_return / save は本人用に限って使える。
@@ -331,7 +335,19 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
     単独の signup_fields.save は既読の版を進めない。値の保存時は関係する project_data のキャッシュを消す。
   - 不正な宣言、型の不一致や条件の不整合は 501。Node が未宣言とみなす形の誤りも通さない。
     列名は user data と同じ ASCII 63 バイトまで。Node が未入力に置き換える DB 読み出し失敗は処理を止める。
-    新規の宣言を受け付ける update_schema と版の単調性の検査は schema migrator と一緒に移す。
+- 定義更新 (`app/project_schema`):
+  - /auth は管理者と proof を要求する。/ws/project は接続先の key に固定し、管理者所有の 9 項目を取り除く。
+    省略時の設定を保持し、合成後の consent の権限上限・版、今回提出した signup_fields の版・列・共有許可を確認する。
+    形の誤りは zod の全 issue を再現せず固定の 400 にする。重複列・重複選択肢も宣言の形の誤りとして扱う。
+  - 列型と識別子を限定し、既定値を型別に検査する。既存の物理型との不一致・内部列名は 400。
+    既存列の削除は _deleted のみ。Node の更新前後の比較に代えて managed_projects を FOR UPDATE で直列化し、
+    テーブル作成・列追加・定義保存・履歴を同時に確定する。確定後に project_data:*:<key> を消す。
+    秘密値は UUID を一度だけ返し、bcrypt cost 12 の hash を保存する。無効化・秘密値変更とも世代は Node 同様に据え置く。
+- project WS の passkey ログイン:
+  - 登録済み hub / target、接続先 project、PKCE と用途を challenge に結び付ける。clientIp は project 内の追加の制限だけに使う。
+    kiosk は専用 scope が必要。service は同意が必要なら ticket だけを返す。利用者行の初期化に失敗した場合は
+    Node の警告のみの処理と異なり発行を止める。未対応の端末登録・現地 MFA は拒否し、公開エラーを限定する。
+    mfa-verify の返す ticket を使う /auth/composite-ws がないため composite MFA の入口はまだ開けない。
 - `/ws/project` の user data は対象 project の定義と共有許可を同じトランザクションで読み、定義を FOR SHARE で固定する。
   列名は ASCII 63 バイトまでで管理列を除き、一覧は予約語の一部も拒否する。保存は object、activeAt.at は ISO 8601 に限定する。
   get の SQL 失敗は null に丸めずコマンド失敗とする。個別取得・保存の module 拒否は従来の module: に加え
@@ -400,11 +416,14 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `tests/signup-fields/declaration.test.ts`・`requirement.test.ts`・`values.test.ts`・`glab-alumni.test.ts` (一部) | `app_consent_tests`・`live_http_tests` | GLab の 7 項目と条件付き入力、UTF-16、数値範囲、既読の版、表示と値の Node 比較 |
 | `tests/signup-fields/return-target.test.ts`・`shared-requirement.test.ts`・`shared-source.test.ts`・`targets.test.ts` (一部) | `app_consent_tests`・`live_ws_tests` | 戻り先、許可待ち、共有元ごとの保存、read への変更、連携番号とキャッシュ |
 | `tests/consent/ticket-flow-fields.test.ts` (一部) | `live_http_tests`・`live_ws_tests` | 既に同意済みでも必須は確認、422 後の再送、許可変更の反映、fields_seen |
+| `tests/project/update-schema-partial-meta.test.ts`・`credentials.test.ts`・`tests/signup-fields/declaration.test.ts` (一部) | `app_consent_tests`・`live_ws_tests` | Node 生成の既定値 15 例・管理者所有項目、列追加と論理削除、版・共有許可・履歴・秘密値更新 |
+| `tests/auth/action-policy.test.ts`・`tests/org/role-policy.test.ts` (一部) と device-command / deleteUserAccount | `live_ws_tests` | 組織の役割、端末と全端末の失効、組織所有者の拒否、退会・連携解散と施設への失効指示 |
+| `tests/ws/project-dispatch-passkey.test.ts`・`tests/auth/passkey-public-error.test.ts` (一部) | `live_ws_tests` | project に固定した login challenge、公開エラー、パスワードと埋め込み登録の終了応答 |
 
 段階 2 の結果: 外部に繋がない 14 本 + 実際の Redis / Postgres を使う 4 本、計 18 本が通常のビルドと
 `-DCR_SANITIZE=address,undefined` の両方ですべて通る (警告 0)。
 
-段階 3 の途中結果: 外部に繋がない 16 本 + live 4 本、計 20 本 (内部 157 件)。通常と `-DCR_SANITIZE=address,undefined` の両方で全件通過、スキップ 0、警告 0。
+段階 3 の途中結果: 外部に繋がない 16 本 + live 4 本、計 20 本 (内部 161 件)。通常と `-DCR_SANITIZE=address,undefined` の両方で全件通過、スキップ 0、警告 0。
 `tests/webauthn_samples.mjs` は Node 側の依存を置いた作業ディレクトリにコピーして実行し、
 公開情報だけの `webauthn_samples.hpp` を生成する。通常の CTest に Node は不要。
 `node native/tests/signup_samples.mjs` (Node 24、server の zod が必要) は GLab の宣言を使い、表示と入力 8 例の
@@ -416,6 +435,9 @@ Node `getConsentTicket` / `consumeConsentTicket` も確認した。
 Node の WS 用 proof で C++ の `user_access.decide` に拒否を送り、DB の申請状態・epoch・出来事を確認した。
 入力項目付きでも Node 発行 ticket の 422 時の保持・再送成功後の消費とキャッシュ削除を確認した。
 同意済みの必須値を空にした場合に C++ で発行した ticket は Node で消費できた。
+`node native/tests/schema_samples.mjs > native/tests/schema_samples.hpp` で Node の型別既定値と管理者所有項目の例を再生成する。
+隔離した /ws/project でも Node と C++ で login challenge を相互消費した。Node で署名した assertion を使い、
+同意前は consent_required、同意後は C++ 発行の code を Node AuthCodeStore で消費し、利用者行の初期化を確認した。
 相互確認は Node の該当モジュール単位で、CTest の本数には含めない。
 
 ## 6. 切り替え方 (並行稼働)
