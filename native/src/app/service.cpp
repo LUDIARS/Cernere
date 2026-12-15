@@ -1,6 +1,9 @@
 #include "app/identity.hpp"
+#include <cctype>
 #include <map>
-// http/composite-exchange.ts, auth/composite-session.ts, http/composite-service-handler.ts
+#include <set>
+// http/composite-exchange.ts, auth/composite-session.ts,
+// http/composite-service-handler.ts
 #include "app/auth_code.hpp"
 #include "app/command_util.hpp"
 #include "app/consent.hpp"
@@ -50,10 +53,10 @@ struct Access {
 };
 Access access(io::Database &db, const std::string &project, const std::string &user, bool exchange = false) {
 	Access result;
-	const auto rows =
-	    db.query("SELECT granted,revoked_at," + cmd::iso("decided_at") +
-	                 " FROM user_service_consents WHERE user_id=$1 AND subject_kind='project' AND subject_key=$2",
-	             {user, project});
+	const auto rows = db.query("SELECT granted,revoked_at," + cmd::iso("decided_at") +
+	                               " FROM user_service_consents WHERE user_id=$1 AND "
+	                               "subject_kind='project' AND subject_key=$2",
+	                           {user, project});
 	if (!rows.empty()) {
 		const auto &r = rows.rows.front();
 		if (r[1]) {
@@ -100,10 +103,60 @@ struct Context {
 	ServiceIdentity identity;
 	Access permissions;
 	std::int64_t expires;
+	std::string audience;
+	std::int64_t generation;
 };
+Context checked_session(AuthDeps &d, const ProjectClaims &project, const Json &def, const std::string &audience,
+                        const std::string &id, const std::string &binding, bool bound, std::int64_t limit,
+                        const Json *claims) {
+	auto &redis = d.sessions.redis();
+	auto record = lapilli::json::try_parse(redis.get("composite-grant:" + id).value_or(""));
+	if (!record)
+		invalid();
+	auto &g = *record;
+	auto &source = field(g, "source");
+	auto user = str(source, "sub");
+	if (field(g, "version") != 1 || str(g, "projectKey") != project.project_key || str(g, "audience") != audience ||
+	    !is_uuid(user) || !core::jwt::is_js_safe_integer(field(source, "authEpoch")) || str(source, "role").empty() ||
+	    (claims && (str(g, "subjectId") != str(*claims, "sub") || str(g, "role") != str(*claims, "role"))) ||
+	    !g.contains("consentRevision") || !core::jwt::is_js_safe_integer(field(g, "issuedAt")))
+		invalid();
+	auto issued = g.at("issuedAt").get<std::int64_t>();
+	auto expires = std::min(limit, issued + composite_grant_ttl_seconds * 1000);
+	if (issued > core::now_ms() || expires <= core::now_ms())
+		invalid();
+	if (bound && redis.get("composite-session:" + id) != "active:" + binding)
+		throw AppError(401, "Service session is not active");
+	assert_user_session_current(d.db, d.config, source);
+	require_service_access(d.db, user);
+	auto identity = load_service_identity(d.db, user);
+	if (!identity || identity->subject != str(g, "subjectId") || identity->role != str(g, "role"))
+		invalid();
+	auto permissions = access(d.db, project.project_key, identity->subject);
+	if (permissions.revision != g.at("consentRevision") || expires <= core::now_ms())
+		invalid();
+	return {project.project_key,          id, user, def, *identity, permissions, expires, audience,
+	        project.credential_generation};
+}
+Context stored_session(AuthDeps &d, const Json &source) {
+	auto key = str(source, "projectKey");
+	auto generation = source.at("credentialGeneration").get<std::int64_t>();
+	auto rows = d.db.query("SELECT client_id,schema_definition FROM managed_projects "
+	                       "WHERE is_active AND key=$1 AND credential_generation=$2",
+	                       {key, std::to_string(generation)});
+	if (rows.empty())
+		throw AppError(403, "Delegation source changed");
+	auto &r = rows.rows.front();
+	auto def = cmd::parse_jsonb(r[1]);
+	supported(def);
+	return checked_session(d, {r[0].value_or(""), key, generation}, def,
+	                       registered_hub_url(def, key, d.config.is_development), str(source, "grantId"),
+	                       str(source, "sessionBinding"), true, source.at("expiresAt").get<std::int64_t>(), nullptr);
+}
 Context current(AuthDeps &d, const std::string &header, const Json &input, bool bound) {
 	auto project = credential(d, header);
-	auto rows = d.db.query("SELECT schema_definition FROM managed_projects WHERE client_id=$1 AND key=$2 AND is_active "
+	auto rows = d.db.query("SELECT schema_definition FROM managed_projects WHERE "
+	                       "client_id=$1 AND key=$2 AND is_active "
 	                       "AND credential_generation=$3",
 	                       {project.client_id, project.project_key, std::to_string(project.credential_generation)});
 	if (rows.empty() || !d.config.paseto)
@@ -122,42 +175,16 @@ Context current(AuthDeps &d, const std::string &header, const Json &input, bool 
 	auto id = str(ref, "id");
 	if (str(claims, "projectKey") != project.project_key || field(ref, "version") != 1 || !is_uuid(id))
 		invalid();
-	auto &redis = d.sessions.redis();
-	auto record = lapilli::json::try_parse(redis.get("composite-grant:" + id).value_or(""));
-	if (!record)
-		invalid();
-	auto &g = *record;
-	auto &source = field(g, "source");
-	auto user = str(source, "sub");
-	if (field(g, "version") != 1 || str(g, "projectKey") != project.project_key || str(g, "audience") != audience ||
-	    !is_uuid(user) || !core::jwt::is_js_safe_integer(field(source, "authEpoch")) || str(source, "role").empty() ||
-	    str(g, "subjectId") != str(claims, "sub") || str(g, "role") != str(claims, "role") ||
-	    !g.contains("consentRevision") || !core::jwt::is_js_safe_integer(field(g, "issuedAt")))
-		invalid();
-	auto issued = g.at("issuedAt").get<std::int64_t>();
-	auto expires =
-	    std::min(core::parse_iso8601(str(claims, "exp")).value_or(0), issued + composite_grant_ttl_seconds * 1000);
-	if (issued > core::now_ms() || expires <= core::now_ms())
-		invalid();
-	if (bound && redis.get("composite-session:" + id) != "active:" + str(input, "sessionBinding"))
-		throw AppError(401, "Service session is not active");
-	assert_user_session_current(d.db, d.config, source);
-	require_service_access(d.db, user);
-	auto identity = load_service_identity(d.db, user);
-	if (!identity || identity->subject != str(g, "subjectId") || identity->role != str(g, "role"))
-		invalid();
-	auto permissions = access(d.db, project.project_key, identity->subject);
-	if (permissions.revision != g.at("consentRevision") || expires <= core::now_ms())
-		invalid();
-	return {project.project_key, id, user, def, *identity, permissions, expires};
+	return checked_session(d, project, def, audience, id, str(input, "sessionBinding"), bound,
+	                       core::parse_iso8601(str(claims, "exp")).value_or(0), &claims);
 }
 bool sized(const std::string &s, std::size_t min, std::size_t max) {
 	auto n = lapilli::text::to_utf16(s).size();
 	return n >= min && n <= max;
 }
 bool digest(const std::string &s) {
-	return s.size() == 43 &&
-	       s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == s.npos;
+	return s.size() == 43 && s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVW"
+	                                             "XYZ0123456789_-") == s.npos;
 }
 void validate(const Json &p, bool operation) {
 	if (!p.is_object() || !sized(str(p, "projectToken"), 1, 16384) || !digest(str(p, "sessionBinding")) ||
@@ -189,7 +216,8 @@ int remaining(const Context &c) {
 HttpReply operation(io::Redis &redis, const Context &c, const Json &p, bool authorize) {
 	auto action = str(p, "action"), binding = str(p, "sessionBinding"), request = str(p, "requestId"),
 	     level = risk(c, action);
-	// The order is part of the JSON.stringify digest, including the original requestId.
+	// The order is part of the JSON.stringify digest, including the original
+	// requestId.
 	Json target = {{"version", 1},
 	               {"project", c.project},
 	               {"grant", c.grant},
@@ -217,6 +245,345 @@ HttpReply operation(io::Redis &redis, const Context &c, const Json &p, bool auth
 	consume_action_proof(redis, str(p, "permit"), expected);
 	log_auth_event("service.operation.consumed", fields);
 	return reply(Json{{"allowed", true}, {"requestId", request}, {"risk", level}});
+}
+// Delegation binds both credential generations and both current consent
+// decisions. Preserve Zod's field order when hashing the record for the shared
+// proof store.
+std::string hash_text(const std::string &s) {
+	return lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw(s));
+}
+Json envelope(const Json &p, bool issue, bool operation_only = false) {
+	auto bad = AppError(400, issue ? "Invalid delegation request" : "Invalid delegated operation");
+	auto path = str(p, "path"), action = str(p, "action");
+	static const std::set<std::string> methods{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"};
+	if (!p.is_object() ||
+	    p.size() != (operation_only ? 7u
+	                 : issue        ? 11u
+	                                : 8u) ||
+	    !sized(action, 2, 128) || !std::isalpha(static_cast<unsigned char>(action.front())) ||
+	    action.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTU"
+	                             "VWXYZ0123456789_.:-") != action.npos ||
+	    !methods.contains(str(p, "method")) || !sized(path, 1, 4096) || !path.starts_with('/') ||
+	    path.starts_with("//") || str(p, "resource") != path || !digest(str(p, "contentDigest")) ||
+	    !digest(str(p, "headersDigest")) || !is_input_uuid(str(p, "requestId")))
+		throw bad;
+	auto url = lapilli::url::parse("https://delegation.invalid")->resolve(path);
+	if (!url || url->origin() != "https://delegation.invalid" || url->pathname + url->search != path ||
+	    path.find('#') != path.npos)
+		throw bad;
+	if (issue) {
+		if (!sized(str(p, "projectToken"), 1, 16384) || !digest(str(p, "sessionBinding")) ||
+		    !sized(str(p, "targetProject"), 1, 128) || !lapilli::url::parse(str(p, "targetAudience")))
+			throw bad;
+	} else if (!operation_only && !digest(str(p, "delegationToken")))
+		throw bad;
+	Json op = Json::object();
+	for (auto k : {"action", "method", "path", "resource", "contentDigest", "headersDigest", "requestId"})
+		op[k] = p.at(k);
+	return op;
+}
+struct Destination {
+	std::string project, audience, level;
+	std::int64_t generation;
+	Access permissions;
+	Json upload;
+};
+Destination destination(AuthDeps &d, const Context &src, const std::string &key, const std::string &action) {
+	auto rows = d.db.query("SELECT schema_definition,credential_generation FROM "
+	                       "managed_projects WHERE key=$1 AND is_active",
+	                       {key});
+	if (rows.empty() || key == src.project)
+		throw AppError(403, "Invalid delegation destination");
+	auto &r = rows.rows.front();
+	auto def = cmd::parse_jsonb(r[0]);
+	supported(def);
+	Access permissions;
+	try {
+		permissions = access(d.db, key, src.identity.subject);
+	} catch (const AppError &e) {
+		if (e.status() != 401)
+			throw;
+		throw AppError(403, "Destination access is not granted");
+	}
+	if (permissions.revision.is_null())
+		throw AppError(403, "Destination consent is required");
+	auto level = risk({key, {}, src.user, def, src.identity, permissions, src.expires, {}, 0}, action, true);
+	if (risk(src, "delegate." + key + "." + action, true) != level)
+		throw AppError(403, "Delegation risk classification differs between services");
+	return {key,         registered_hub_url(def, key, d.config.is_development),         level, std::stoll(*r[1]),
+	        permissions, field(require_service_operation_policy(def, action), "upload")};
+}
+Json delegation_record(const Context &src, const Destination &dst, const Json &op, const std::string &binding,
+                       std::int64_t now, std::int64_t expires) {
+	return Json{{"version", 1},
+	            {"source", Json{{"projectKey", src.project},
+	                            {"audience", src.audience},
+	                            {"credentialGeneration", src.generation},
+	                            {"grantId", src.grant},
+	                            {"sessionBinding", binding},
+	                            {"userId", src.user},
+	                            {"subjectId", src.identity.subject},
+	                            {"expiresAt", src.expires}}},
+	            {"target", Json{{"projectKey", dst.project},
+	                            {"audience", dst.audience},
+	                            {"credentialGeneration", dst.generation},
+	                            {"consentRevision", dst.permissions.revision}}},
+	            {"operation", op},
+	            {"risk", dst.level},
+	            {"issuedAt", now},
+	            {"expiresAt", expires}};
+}
+ActionTarget expectation(const Json &record) {
+	auto &src = record.at("source");
+	return {str(src, "userId"),
+	        "delegation:" + str(src, "projectKey") + ":" + str(src, "sessionBinding") + ":" +
+	            str(record.at("target"), "projectKey"),
+	        "service.operation", hash_text(lapilli::json::stringify(record))};
+}
+std::pair<Context, Destination> revalidate(AuthDeps &d, const ProjectClaims &target, const Json &record, const Json &op,
+                                           bool fresh) {
+	auto bad = AppError(403, "Delegation is missing, expired or invalid");
+	if (!record.is_object())
+		throw bad;
+	auto &source = field(record, "source"), &dest = field(record, "target");
+	for (auto v : {&field(record, "issuedAt"), &field(record, "expiresAt"), &field(source, "expiresAt"),
+	               &field(source, "credentialGeneration")})
+		if (!core::jwt::is_js_safe_integer(*v))
+			throw bad;
+	auto issued = record.at("issuedAt").get<std::int64_t>(), expires = record.at("expiresAt").get<std::int64_t>();
+	auto grant = str(source, "grantId"), binding = str(source, "sessionBinding");
+	if (issued <= 0 || issued > core::now_ms() || (fresh && expires <= core::now_ms()) || expires > issued + 30000 ||
+	    !is_uuid(grant) || !digest(binding))
+		throw bad;
+	if (str(dest, "projectKey") != target.project_key ||
+	    field(dest, "credentialGeneration") != target.credential_generation || field(record, "operation") != op)
+		throw AppError(403, "Delegation does not match this destination or operation");
+	auto src = stored_session(d, source);
+	auto dst = destination(d, src, target.project_key, str(op, "action"));
+	if (dst.generation != target.credential_generation || expires > src.expires ||
+	    (fresh && expires <= core::now_ms()) || delegation_record(src, dst, op, binding, issued, expires) != record)
+		throw AppError(403, "Destination authorization changed");
+	return {src, dst};
+}
+// Only bounded authorization metadata reaches Cernere. The destination captures and hashes the bytes.
+constexpr std::int64_t max_upload = 2147483648LL;
+std::int64_t positive(const Json &p, const char *name, std::int64_t max = 9007199254740991LL) {
+	auto &v = field(p, name);
+	if (!core::jwt::is_js_safe_integer(v) || v < 1 || v > max)
+		return 0;
+	return v.get<std::int64_t>();
+}
+struct Limits {
+	std::int64_t bytes, seconds;
+	explicit Limits(const Json &p)
+	    : bytes(positive(p, "maximumBytes", max_upload)), seconds(positive(p, "timeoutSeconds", 300)) {
+		if (!p.is_object() || p.size() != 2)
+			bytes = 0;
+	}
+	bool valid() const { return bytes > 0 && seconds > 0; }
+	Json json() const { return Json{{"maximumBytes", bytes}, {"timeoutSeconds", seconds}}; }
+	void narrow(const Limits &other) {
+		bytes = std::min(bytes, other.bytes);
+		seconds = std::min(seconds, other.seconds);
+	}
+};
+ActionTarget upload_target(const Json &arrival) {
+	auto &record = arrival.at("delegation"), &src = record.at("source");
+	return {str(src, "userId"),
+	        "upload:" + str(src, "projectKey") + ":" + str(src, "sessionBinding") + ":" +
+	            str(record.at("target"), "projectKey"),
+	        "service.operation", hash_text(lapilli::json::stringify(arrival))};
+}
+AppError upload_denied() { return AppError(403, "Upload authority is missing, expired or invalid"); }
+void save_upload(io::Redis &redis, const std::string &key, const Json &value, std::int64_t deadline) {
+	auto ttl = (deadline - core::now_ms() + 999) / 1000;
+	if (ttl < 1 || !redis.set_ex_nx(key, lapilli::json::stringify(value), ttl))
+		throw upload_denied();
+}
+HttpReply issue_upload(io::Redis &redis, const Json &record, const Limits &limits, std::int64_t bytes) {
+	Json arrival = {{"version", 1}, {"delegation", record}, {"byteLength", bytes}, {"limits", limits.json()}};
+	auto token = str(issue_action_proof(redis, upload_target(arrival), 30), "proof");
+	auto expires = positive(record, "expiresAt");
+	save_upload(redis, "composite-upload-arrival:" + hash_text(token), arrival, expires);
+	auto &op = record.at("operation"), &src = record.at("source");
+	log_auth_event("service.operation.authorized", Json{{"phase", "delegate-upload"},
+	                                                    {"projectKey", src.at("projectKey")},
+	                                                    {"userId", src.at("subjectId")},
+	                                                    {"action", op.at("action")},
+	                                                    {"requestId", op.at("requestId")}});
+	return reply(
+	    Json{{"arrivalToken", token}, {"requestId", op.at("requestId")}, {"expiresAt", core::to_iso8601(expires)}});
+}
+HttpReply upload(AuthDeps &d, const std::string &route, const Json &p, const std::string &header) {
+	auto target = credential(d, header);
+	d.sessions.check_rate_limit("service-upload-target:" + target.project_key, 1000, 60);
+	bool begin = route == "begin-upload", cancel = route == "cancel-upload";
+	auto token = str(p, begin ? "arrivalToken" : "receipt"), binding = str(p, "requestBinding");
+	auto bad = AppError(400, cancel  ? "Invalid upload cancellation"
+	                         : begin ? "Invalid upload reservation"
+	                                 : "Invalid upload completion");
+	if (!p.is_object() || !digest(token) || !digest(binding) || p.size() != (cancel ? 2U : begin ? 10U : 11U))
+		throw bad;
+	Json op;
+	if (!cancel) {
+		if (str(p, "risk") != "important" ||
+		    (begin ? !Limits(field(p, "limits")).valid() : !positive(p, "byteLength", max_upload)))
+			throw bad;
+		Json fields = p;
+		for (auto k : {"arrivalToken", "receipt", "requestBinding", "limits", "risk", "byteLength"})
+			fields.erase(k);
+		if (begin)
+			fields["contentDigest"] = std::string(43, 'A');
+		try {
+			op = envelope(fields, false, true);
+		} catch (const AppError &) {
+			throw bad;
+		}
+	}
+	auto &redis = d.sessions.redis();
+	// A syntactically valid finalize or cancel consumes the receipt even on a later mismatch.
+	auto raw = begin ? redis.get("composite-upload-arrival:" + hash_text(token))
+	                 : redis.getdel("composite-upload-reservation:" + hash_text(token));
+	auto value = lapilli::json::try_parse(raw.value_or(""));
+	if (!value)
+		throw upload_denied();
+	auto &arrival = begin ? *value : field(*value, "arrival");
+	auto &record = field(arrival, "delegation"), &dest = field(record, "target");
+	auto bytes = positive(arrival, "byteLength", max_upload), issued = positive(record, "issuedAt"),
+	     expires = positive(record, "expiresAt"), source_expiry = positive(field(record, "source"), "expiresAt");
+	Limits limits(field(arrival, "limits"));
+	auto now = core::now_ms(), begun = begin ? now : positive(*value, "begunAt"),
+	     deadline = positive(*value, "deadline");
+	if (field(arrival, "version") != 1 || arrival.size() != 4 || !limits.valid() || !bytes || bytes > limits.bytes ||
+	    str(record, "risk") != "important" || !issued || begun < issued || begun > now || begun >= expires ||
+	    expires > issued + 30000 || expires > source_expiry || now >= source_expiry ||
+	    str(dest, "projectKey") != target.project_key ||
+	    field(dest, "credentialGeneration") != target.credential_generation)
+		throw upload_denied();
+	if (!begin) {
+		Limits fixed(field(*value, "limits"));
+		if (value->size() != 6 || field(*value, "version") != 1 || str(*value, "requestBinding") != binding ||
+		    !fixed.valid() || fixed.bytes > limits.bytes || fixed.seconds > limits.seconds || bytes > fixed.bytes ||
+		    deadline <= now || deadline > source_expiry || deadline > begun + fixed.seconds * 1000)
+			throw upload_denied();
+		if (cancel) {
+			auto rows = d.db.query("SELECT schema_definition FROM managed_projects WHERE key=$1 AND "
+			                       "credential_generation=$2 AND is_active",
+			                       {target.project_key, std::to_string(target.credential_generation)});
+			if (rows.empty() || registered_hub_url(cmd::parse_jsonb(rows.rows.front()[0]), target.project_key,
+			                                       d.config.is_development) != str(dest, "audience"))
+				throw upload_denied();
+			return reply(Json{{"cancelled", true}});
+		}
+		if (positive(p, "byteLength") != bytes || op != field(record, "operation"))
+			throw AppError(403, "Completed upload differs from the reserved operation");
+	} else {
+		op["contentDigest"] = str(field(record, "operation"), "contentDigest");
+		if (!digest(str(op, "contentDigest")) || op != field(record, "operation"))
+			throw AppError(403, "Upload request differs from the authorized operation");
+	}
+	auto [src, dst] = revalidate(d, target, record, op, begin);
+	Limits policy(dst.upload);
+	if (!policy.valid() || bytes > policy.bytes)
+		throw AppError(403, "Upload policy changed");
+	if (begin) {
+		limits.narrow(policy);
+		limits.narrow(Limits(p.at("limits")));
+		begun = core::now_ms();
+		deadline = std::min(source_expiry, begun + limits.seconds * 1000);
+		if (bytes > limits.bytes || begun >= expires || deadline <= begun)
+			throw upload_denied();
+		Json reservation = {{"version", 1},     {"arrival", arrival},   {"requestBinding", binding},
+		                    {"begunAt", begun}, {"deadline", deadline}, {"limits", limits.json()}};
+		consume_action_proof(redis, token, upload_target(arrival));
+		auto receipt = lapilli::crypto::base64url_encode(lapilli::crypto::random_bytes(32));
+		save_upload(redis, "composite-upload-reservation:" + hash_text(receipt), reservation, deadline);
+		return reply(Json{{"receipt", receipt},
+		                  {"requestId", op.at("requestId")},
+		                  {"risk", "important"},
+		                  {"byteLength", bytes},
+		                  {"contentDigest", op.at("contentDigest")},
+		                  {"limits", limits.json()},
+		                  {"expiresAt", core::to_iso8601(deadline)}});
+	}
+	if (core::now_ms() >= std::min(deadline, begun + policy.seconds * 1000))
+		throw AppError(403, "Upload policy changed");
+	log_auth_event("service.operation.consumed", Json{{"phase", "upload"},
+	                                                  {"projectKey", dst.project},
+	                                                  {"userId", src.identity.subject},
+	                                                  {"action", op.at("action")},
+	                                                  {"requestId", op.at("requestId")}});
+	return reply(Json{{"allowed", true},
+	                  {"requestId", op.at("requestId")},
+	                  {"projectKey", dst.project},
+	                  {"sourceProject", src.project},
+	                  {"risk", dst.level},
+	                  {"expiresAt", core::to_iso8601(deadline)},
+	                  {"user", view(src.identity, dst.permissions)}});
+}
+HttpReply delegate(AuthDeps &d, const Json &p, const std::string &header, bool issue, bool transfer = false) {
+	Json op;
+	if (transfer) {
+		if (!positive(p, "byteLength", max_upload))
+			throw AppError(400, "Invalid upload delegation");
+		auto q = p;
+		q.erase("byteLength");
+		try {
+			op = envelope(q, true);
+		} catch (const AppError &) {
+			throw AppError(400, "Invalid upload delegation");
+		}
+	} else
+		op = envelope(p, issue);
+	auto request = str(op, "requestId"), action = str(op, "action");
+	auto &redis = d.sessions.redis();
+	if (issue) {
+		auto src = current(d, header, p, true);
+		d.sessions.check_rate_limit("service-delegation:" + src.project + ":" + src.identity.subject, 300, 60);
+		auto dst = destination(d, src, str(p, "targetProject"), action);
+		Limits limits(dst.upload);
+		if (transfer && (dst.level != "important" || !limits.valid() || positive(p, "byteLength") > limits.bytes ||
+		                 dst.audience != str(p, "targetAudience")))
+			throw AppError(403, "Upload is outside the destination policy");
+		if (dst.audience != str(p, "targetAudience"))
+			throw AppError(403, "Delegation audience differs from the registered destination");
+		auto now = core::now_ms(), expires = std::min(src.expires, now + 30000);
+		auto record = delegation_record(src, dst, op, str(p, "sessionBinding"), now, expires);
+		if (!redis.set_ex_nx("composite-delegation-request:" + src.grant + ":" + request, "attempted", remaining(src)))
+			throw AppError(409, "Delegation request was already attempted", "operation_already_attempted");
+		if (transfer)
+			return issue_upload(redis, record, limits, positive(p, "byteLength"));
+		auto token = str(issue_action_proof(redis, expectation(record), 30), "proof");
+		redis.set_ex("composite-delegation:" + hash_text(token), lapilli::json::stringify(record), 30);
+		log_auth_event("service.operation.authorized", Json{{"phase", "delegate"},
+		                                                    {"projectKey", src.project},
+		                                                    {"userId", src.identity.subject},
+		                                                    {"action", action},
+		                                                    {"requestId", request}});
+		return reply(
+		    Json{{"delegationToken", token}, {"requestId", request}, {"expiresAt", core::to_iso8601(expires)}});
+	}
+	auto target = credential(d, header);
+	d.sessions.check_rate_limit("service-delegation-consume:" + target.project_key, 1000, 60);
+	auto token = str(p, "delegationToken");
+	auto record = lapilli::json::try_parse(redis.get("composite-delegation:" + hash_text(token)).value_or(""));
+	if (!record)
+		throw AppError(403, "Delegation is missing, expired or invalid");
+	auto [src, dst] = revalidate(d, target, *record, op, true);
+	auto expires = positive(*record, "expiresAt");
+	consume_action_proof(redis, token, expectation(*record));
+	log_auth_event("service.operation.consumed", Json{{"phase", "delegation"},
+	                                                  {"projectKey", target.project_key},
+	                                                  {"userId", src.identity.subject},
+	                                                  {"action", action},
+	                                                  {"requestId", request}});
+	return reply(Json{{"allowed", true},
+	                  {"requestId", request},
+	                  {"projectKey", dst.project},
+	                  {"sourceProject", src.project},
+	                  {"risk", dst.level},
+	                  {"expiresAt", core::to_iso8601(expires)},
+	                  {"user", view(src.identity, dst.permissions)}});
 }
 HttpReply scoped_identity(AuthDeps &d, const std::string &route, const Json &p, const std::string &header) {
 	struct Contract {
@@ -347,12 +714,15 @@ HttpReply authority(AuthDeps &d, const std::string &action, const std::string &b
 		auto p = lapilli::json::try_parse(body);
 		if (!p)
 			throw AppError(400, "Invalid JSON");
+		if (action == "delegate" || action == "consume-delegation")
+			return delegate(d, *p, header, action == "delegate");
 		if (action.starts_with("identity-"))
 			return scoped_identity(d, action, *p, header);
 		if (!known) {
-			if (action == "delegate" || action == "consume-delegation" || action == "delegate-upload" ||
-			    action == "begin-upload" || action == "finalize-upload" || action == "cancel-upload")
-				throw AppError(501, "Service action is not available in this server build");
+			if (action == "delegate-upload")
+				return delegate(d, *p, header, true, true);
+			if (action == "begin-upload" || action == "finalize-upload" || action == "cancel-upload")
+				return upload(d, action, *p, header);
 			throw AppError(404, "Unknown service authority action");
 		}
 		validate(*p, op);
@@ -367,7 +737,8 @@ HttpReply authority(AuthDeps &d, const std::string &action, const std::string &b
 		if (action == "revoke") {
 			if (redis
 			        .eval("if redis.call('GET',KEYS[1])==ARGV[1] then "
-			              "redis.call('SET',KEYS[1],ARGV[2],'KEEPTTL');return 1 end;return 0",
+			              "redis.call('SET',KEYS[1],ARGV[2],'KEEPTTL');return 1 "
+			              "end;return 0",
 			              {key}, {active, "revoked:" + binding})
 			        .integer != 1)
 				throw AppError(401, "Service session is not active");

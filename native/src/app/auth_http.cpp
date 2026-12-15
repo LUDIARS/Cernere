@@ -1,3 +1,4 @@
+#include "app/onsite.hpp"
 #include "app/identity.hpp"
 #include "app/composite.hpp"
 #include "app/service.hpp"
@@ -378,17 +379,6 @@ HttpReply me(AuthDeps& d, const std::string& auth_header) {
 	return ok(std::move(body));
 }
 
-// onsite_mfa の宣言 (onsiteRequirementOf の「要求するか」まで)。required === true なら要求あり。
-bool declares_onsite_mfa(const io::PgValue& raw_definition) {
-	if (!raw_definition) return false;
-	const Json def = lapilli::json::parse(*raw_definition);
-	if (!def.is_object()) return false;
-	const auto it = def.find("onsite_mfa");
-	if (it == def.end() || !it->is_object()) return false;
-	const auto req = it->find("required");
-	return req != it->end() && req->is_boolean() && req->get<bool>();
-}
-
 HttpReply service_token(AuthDeps& d, const Json& p, const AuthRequestCtx& ctx) {
 	const std::string client_id = string_field(p, "client_id").value_or("");
 	const std::string client_secret = string_field(p, "client_secret").value_or("");
@@ -475,13 +465,9 @@ HttpReply project_user_token(AuthDeps& d, const Json& p, const std::string& auth
 		throw std::runtime_error(
 		    "project-token signing unavailable: PASETO keys not configured (set CERNERE_PASETO_SECRET_KEY / _PUBLIC_KEY)");
 	}
-	// 現地確認 MFA を宣言した project は、onsite MFA を移すまでこの版では扱わない (確認を飛ばして発行しない)。
-	if (declares_onsite_mfa(project.at(0, "schema_definition"))) {
-		Json refused = Json::object();
-		refused["error"] = "onsite MFA is not available in this server build";
-		refused["code"] = "onsite_not_supported";
-		return ok(std::move(refused), 501);
-	}
+	if (auto challenge = project_onsite(d, cmd::parse_jsonb(project.at(0, "schema_definition")), *project_key,
+	                                    hub_url, user_id, *token, string_field(p, "mfaToken").value_or("")))
+		return ok(std::move(*challenge), 403);
 	constexpr std::int64_t token_ttl = 15 * 60;
 	core::paseto::ProjectTokenParams params;
 	params.user_id = identity->subject;
@@ -825,6 +811,8 @@ HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std
 	if (action == "exchange") return service::exchange(deps, parse_body(body), auth_header);
 	if (action == "composite-session-code") return service::session_code(deps, parse_body(body), auth_header);
 	if (action.starts_with("service/")) return service::authority(deps, action.substr(8), body, auth_header);
+	if (action.starts_with("venue/")) return venue_route(deps, action.substr(6), body, auth_header, ctx);
+	if (action.starts_with("kiosk/")) return kiosk_route(deps, action.substr(6), body, auth_header, ctx);
 	if (action.starts_with("identity/")) return identity::route(deps, action.substr(9), body, auth_header, ctx.query);
 	if (action.starts_with("federation/")) return federation_route(deps, action.substr(11), body, auth_header, ctx);
 	if (action.starts_with("device/")) return browser_device::route(deps, action.substr(7), auth_header, ctx);

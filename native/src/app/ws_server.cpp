@@ -918,6 +918,23 @@ private:
 			return handle_auth(std::move(req), "consent/ticket");
 		if (req.method() == http::verb::post && path == "/api/consent/decide")
 			return handle_auth(std::move(req), "consent/decide");
+		if (req.method() == http::verb::post && path == "/api/mfa/onsite/attestations")
+			return handle_auth(std::move(req), "venue/mfa");
+		if (req.method() == http::verb::get && path == "/api/auth/venue-registration/status")
+			return handle_auth(std::move(req), "venue/status");
+		if (req.method() == http::verb::post && path == "/api/auth/venue-registration/start")
+			return handle_auth(std::move(req), "venue/start");
+		if (req.method() == http::verb::post && path == "/api/auth/venue-registration/attestations")
+			return handle_auth(std::move(req), "venue/attestations");
+		constexpr std::string_view kiosks = "/api/admin/onsite-kiosks";
+		if (path == kiosks && (req.method() == http::verb::get || req.method() == http::verb::post)) {
+			bool list = req.method() == http::verb::get;
+			return handle_auth(std::move(req), list ? "kiosk/list" : "kiosk/register");
+		}
+		if (req.method() == http::verb::post && path.starts_with("/api/admin/onsite-kiosks/") &&
+		    path.ends_with("/revoke") && path.size() > kiosks.size() + 8 &&
+		    path.find('/', kiosks.size() + 1) == path.size() - 7)
+			return handle_auth(std::move(req), "kiosk/revoke/" + std::string(path.substr(kiosks.size()+1, path.size()-kiosks.size()-8)));
 		if (path.starts_with("/api/federation/") && path.size() > 16 && path.find('/',16) == std::string::npos && req.method() == http::verb::post)
 			return handle_auth(std::move(req), path.substr(5));
 		if (path.starts_with("/api/identity/")) {
@@ -1035,7 +1052,7 @@ private:
 		if (const auto host = lapilli::url::parse("https://" + std::string(req[http::field::host]))) ctx.hostname = host->hostname;
 		ctx.cookie_header = std::string(req[http::field::cookie]);
 		ctx.rotation_id = std::string(req["x-cernere-rotation-id"]);
-		if (action.starts_with("identity/")) {
+		if (action.starts_with("identity/") || action == "venue/status") {
 			const std::string target(req.target());
 			if (auto pos = target.find('?'); pos != target.npos) ctx.query = target.substr(pos + 1);
 		}

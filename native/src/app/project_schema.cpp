@@ -1,3 +1,6 @@
+#include "core/bcrypt.hpp"
+#include "app/session_store.hpp"
+#include <algorithm>
 // server/src/project/{schema,schema-migrator,column-default,service}.ts
 #include "app/project_schema.hpp"
 #include "app/auth_code.hpp"
@@ -298,9 +301,25 @@ void invalidate(io::Redis &redis, const std::string &key) {
 			redis.del(keys);
 	} while (cursor != "0");
 }
+// Allocate once, accounting for truncated keys, collisions and orphaned relations.
+std::string allocate_slug(io::Database &tx, const std::string &key) {
+	auto base = lower(key.substr(0, 50));
+	std::replace(base.begin(), base.end(), '-', '_');
+	for (int n = 1; n < 1000; ++n) {
+		auto suffix = n == 1 ? std::string{} : "_" + std::to_string(n);
+		auto slug = base.substr(0, 50 - suffix.size()) + suffix;
+		if (tx.query("SELECT 1 WHERE EXISTS(SELECT 1 FROM managed_projects WHERE storage_slug=$1) OR to_regclass($2) "
+		             "IS NOT NULL",
+		             {slug, project_table(slug)})
+		        .empty())
+			return slug;
+	}
+	throw AppError(409, "Project storage is unavailable");
+}
 } // namespace
 Json update_schema(io::Database &db, io::Redis &redis, const Config &config, const std::string &key, Json payload,
-                   const std::string &admin) {
+                   const std::string &admin, bool create) {
+	Json registration;
 	Json ignored = Json::array(), added;
 	valid(payload.is_object(), "(root)");
 	if (admin.empty()) {
@@ -314,6 +333,33 @@ Json update_schema(io::Database &db, io::Redis &redis, const Config &config, con
 		payload["project"]["key"] = key;
 	}
 	db.transaction([&](io::Database &tx) {
+		if (create) {
+			if (admin.empty() || !is_effective_admin(tx, admin))
+				throw AppError(403, "System admin required");
+			static const std::regex allowed("[a-zA-Z][a-zA-Z0-9_-]{1,62}");
+			valid(key.size() <= 63 && std::regex_match(key, allowed), "project.key");
+			auto &meta = get(payload, "project");
+			valid(!str(meta, "name").empty(), "project.name: name is required");
+			if (meta.contains("description"))
+				str(meta, "description");
+			// Serialize slug allocation with other registrars; do not reactivate old credentials implicitly.
+			tx.query("LOCK TABLE managed_projects IN SHARE ROW EXCLUSIVE MODE");
+			auto previous = tx.query("SELECT is_active FROM managed_projects WHERE key=$1", {key});
+			if (!previous.empty()) {
+				if (previous.rows.front()[0] != "t")
+					throw AppError(501, "Project reactivation is not available in this server build");
+				throw AppError(409, "Project '" + key + "' already exists");
+			}
+			auto slug = allocate_slug(tx, key);
+			auto client = "proj_" + key + "_" + random_uuid().substr(0, 8), secret = random_uuid();
+			tx.query(
+			    "INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) "
+			    "VALUES($1,$2,$3,$4,$5,'{}'::jsonb)",
+			    {key, slug, str(meta, "name"), client, core::bcrypt::hash(secret, 12)});
+			registration = Json{{"message", "Project registered"}, {"key", key},
+			                    {"name", str(meta, "name")},       {"clientId", client},
+			                    {"clientSecret", secret},          {"tableCreated", false}};
+		}
 		auto row = tx.query(
 		    "SELECT name,description,storage_slug,schema_definition FROM managed_projects WHERE key=$1 FOR UPDATE",
 		    {key});
@@ -397,6 +443,10 @@ Json update_schema(io::Database &db, io::Redis &redis, const Config &config, con
 		    "$1,$2::jsonb,coalesce(max(version),0)+1,$3::uuid FROM project_definition_history WHERE project_key=$1",
 		    {key, data, admin.empty() ? io::PgValue() : io::PgValue(admin)});
 	});
+	if (create) {
+		registration["columnsAdded"] = added;
+		return registration;
+	}
 	invalidate(redis, key);
 	Json response = {{"message", "Schema updated"}, {"key", key}, {"columnsAdded", added}};
 	if (!ignored.empty())

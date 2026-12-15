@@ -90,8 +90,9 @@ Project resolve(io::Database &db, const std::string &user, const std::string &ke
 	return p;
 }
 // Keep the opt-out, column backup, OAuth deletion and decision in one transaction.
-void remove_module_data(io::Database &db, const Project &p, const std::string &user, const std::string &module) {
+Json remove_module_data(io::Database &db, const Project &p, const std::string &user, const std::string &module) {
 	static const std::regex safe("[a-zA-Z][a-zA-Z0-9_:]{0,62}");
+	Json deleted = Json::array();
 	std::string sets, backup = "coalesce(_deleted_columns,'{}'::jsonb)";
 	for (auto &[k, v] : get(get(p.definition, "user_data"), "columns").items()) {
 		if (str(v, "module") != module || cmd::js_truthy(get(v, "_deleted")))
@@ -99,6 +100,7 @@ void remove_module_data(io::Database &db, const Project &p, const std::string &u
 		if (!std::regex_match(k, safe) || k == "user_id" || k == "created_at" || k == "updated_at")
 			unsupported();
 		auto col = "\"" + k + "\"";
+		deleted.push_back(k);
 		sets += col + "=NULL,";
 		backup +=
 		    " || CASE WHEN " + col + " IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('" + k + "'," + col + ") END";
@@ -108,6 +110,47 @@ void remove_module_data(io::Database &db, const Project &p, const std::string &u
 		             ",updated_at=now() WHERE user_id=$1",
 		         {user});
 	db.query("DELETE FROM project_oauth_tokens WHERE user_id=$1 AND project_key=$2", {user, p.key});
+	return deleted;
+}
+Json module_optouts(CommandContext &ctx, const Json &params, const std::string &op) {
+	auto key = cmd::require_str(params, "projectKey");
+	auto user = require_service_access(ctx.db, ctx.user_id).subject;
+	if (op == "list_optouts") {
+		auto rows = ctx.db.query("SELECT category_key," + cmd::iso("opted_out_at") +
+		                             " FROM user_data_optouts WHERE user_id=$1 AND service_id=$2",
+		                         {user, key});
+		Json result = Json::array();
+		for (auto &r : rows.rows)
+			result.push_back(Json{{"userId", user}, {"serviceId", key}, {"categoryKey", *r[0]}, {"optedOutAt", *r[1]}});
+		return result;
+	}
+	auto module = cmd::require_str(params, "moduleKey"), category = "module:" + module;
+	Json result = {{"projectKey", key}, {"moduleKey", module}};
+	ctx.db.transaction([&](io::Database &tx) {
+		auto rows =
+		    tx.query("SELECT storage_slug,schema_definition FROM managed_projects WHERE key=$1 FOR UPDATE", {key});
+		if (op == "remove_optout") {
+			tx.query("DELETE FROM user_data_optouts WHERE user_id=$1 AND service_id=$2 AND category_key=$3",
+			         {user, key, category});
+			result["message"] = "Opt-out removed";
+		} else {
+			tx.query("INSERT INTO user_data_optouts(user_id,service_id,category_key) VALUES($1,$2,$3) ON CONFLICT DO "
+			         "NOTHING",
+			         {user, key, category});
+			if (rows.empty()) {
+				result["message"] = "Opted out (no project)";
+			} else {
+				Project project;
+				project.key = key;
+				project.slug = rows.rows.front()[0].value_or("");
+				project.definition = cmd::parse_jsonb(rows.rows.front()[1]);
+				result["message"] = "Opted out";
+				result["deletedColumns"] = remove_module_data(tx, project, user, module);
+			}
+		}
+		ctx.sessions.redis().del({"project_data:" + user + ":" + key});
+	});
+	return result;
 }
 struct Decision {
 	Json yes = Json::array(), no = Json::array(), values, errors;
@@ -333,6 +376,8 @@ Json complete(const Json &cont, bool deny, const std::string &code) {
 }
 } // namespace
 void register_consent(Dispatcher &d) {
+	for (std::string op : {"list_optouts", "optout", "remove_optout"})
+		d.add("managed_project", op, [op](CommandContext &ctx, const Json &p) { return module_optouts(ctx, p, op); });
 	d.declare_module("consent", "Unknown consent action", true, {});
 	for (std::string op : {"list", "get", "decide", "revoke"})
 		d.add("consent", op, [op](CommandContext &ctx, const Json &p) { return command(ctx, p, op); });

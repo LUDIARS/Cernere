@@ -1,3 +1,6 @@
+#include "app/onsite.hpp"
+#include <condition_variable>
+#include <thread>
 #include "app/identity.hpp"
 // cernere-server: C++ 版の常駐サーバ (段階 1 の範囲は PORTING.md §5)。
 // 起動順は index.ts に合わせる: 設定 (足りなければ拒否) → Postgres / Redis の疎通 → 待受。
@@ -66,6 +69,20 @@ int main() {
 			}
 		}
 		server.start();
+		std::jthread venue_sweeper([&db](std::stop_token stop) {
+			std::mutex mutex;
+			std::condition_variable_any wait;
+			std::unique_lock lock(mutex);
+			while (!stop.stop_requested()) {
+				wait.wait_for(lock, stop, std::chrono::hours(1), [] { return false; });
+				if (stop.stop_requested()) break;
+				try {
+					app::purge_venue_challenges(db);
+				} catch (const std::exception&) {
+					std::cerr << "[venue] challenge sweep failed\n";
+				}
+			}
+		});
 		server.run_until_signal();
 		return 0;
 	} catch (const std::exception& e) {

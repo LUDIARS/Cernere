@@ -1,3 +1,6 @@
+#include "app/auth_code.hpp"
+#include "app/federation.hpp"
+#include "app/onsite.hpp"
 #include "app/mfa.hpp"
 
 #include <algorithm>
@@ -522,6 +525,148 @@ std::string totp_provisioning_uri(const std::string& secret, const std::string& 
 	       "&issuer=Cernere&algorithm=SHA1&digits=6&period=30";
 }
 
+namespace {
+bool allowed_place(const Json &requirement, const std::string &place) {
+	const auto &allowed = requirement.at("allowedPlaceIds");
+	return allowed.is_null() || std::find(allowed.begin(), allowed.end(), place) != allowed.end();
+}
+bool assurance_ok(const Json &p, const Json &requirement) {
+	if (!p.contains("method") || !p.contains("assurance"))
+		return false;
+	auto &method = p.at("method"), &level = p.at("assurance");
+	if (method != "passkey" && method != "face" && method != "face_passive")
+		return false;
+	return (level == "medium" && requirement.at("minAssurance") == "medium") || (level == "high" && method == "face");
+}
+Json start_onsite(MfaDeps &d, const std::string &token) {
+	auto ticket = load_ticket(d.redis, ticket_key(token));
+	if (!ticket)
+		throw AppError(401, "MFA challenge is invalid or expired");
+	const auto &r = ticket->record;
+	if (!r.contains("onsite") || r.at("onsite").is_null())
+		throw AppError(400, "This MFA challenge does not use onsite verification");
+	if (!r.contains("mfaRevision"))
+		throw AppError(409, "mfa_revision_changed");
+	limit_mfa(d.redis, "onsite-start:" + ticket->digest, 10, mfa_ttl_seconds);
+	auto rows = d.db.query("SELECT lan_id,place_id,lan_url,label FROM onsite_kiosks WHERE status='active' AND "
+	                       "revoked_at IS NULL ORDER BY place_id,lan_id");
+	Json kiosks = Json::array();
+	for (auto &k : rows.rows)
+		if (allowed_place(r.at("onsite"), *k[1]))
+			kiosks.push_back(
+			    Json{{"lanId", *k[0]}, {"placeId", *k[1]}, {"lanUrl", *k[2]}, {"label", nullable_str(k[3])}});
+	if (kiosks.empty())
+		throw AppError(503, "No onsite kiosk is available for this service");
+	auto nonce = lapilli::crypto::base64url_encode(lapilli::crypto::random_bytes(32));
+	auto result = d.redis.eval(R"(
+if redis.call('GET',KEYS[3])~=ARGV[3] then return 0 end
+local previous=redis.call('GET',KEYS[2])
+if previous and string.match(previous,'^mfa%-onsite%-nonce:%x+$') and redis.call('GET',previous)==ARGV[1] then redis.call('DEL',previous) end
+redis.call('DEL',KEYS[4])
+redis.call('SET',KEYS[1],ARGV[1],'EX',ARGV[2])
+redis.call('SET',KEYS[2],KEYS[1],'EX',ARGV[2])
+return 1
+)",
+	                           {"mfa-onsite-nonce:" + lapilli::crypto::sha256_hex(nonce),
+	                            "mfa-onsite-current:" + ticket->digest, ticket->key, "mfa-onsite:" + ticket->digest},
+	                           {ticket->digest, std::to_string(remaining_seconds(*ticket)), ticket->raw});
+	if (result.integer != 1)
+		throw AppError(401, "MFA challenge is invalid or expired");
+	return Json{
+	    {"nonce", nonce}, {"expiresAt", core::to_iso8601(r.at("expiresAt").get<std::int64_t>())}, {"kiosks", kiosks}};
+}
+} // namespace
+void commit_onsite(io::Database &tx, io::Redis &redis, const Json &p, const std::string &place) {
+	auto key = "mfa-onsite-nonce:" + lapilli::crypto::sha256_hex(p.at("nonce").get<std::string>());
+	auto digest = redis.get(key).value_or("");
+	if (digest == "used")
+		throw AppError(409, "nonce_used");
+	if (digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != digest.npos)
+		throw AppError(404, "nonce_unknown");
+	auto ticket = load_ticket(redis, "mfa-ticket:" + digest);
+	if (!ticket || !ticket->record.contains("onsite") || ticket->record.at("onsite").is_null())
+		throw AppError(404, "nonce_unknown");
+	auto &r = ticket->record;
+	if (p.at("sub") != r.at("userId"))
+		throw AppError(403, "subject_mismatch");
+	auto now = core::now_ms();
+	if (std::abs(now - p.at("issuedAt").get<std::int64_t>()) > 120000)
+		throw AppError(400, "stale");
+	if (!assurance_ok(p, r.at("onsite")))
+		throw AppError(403, "assurance_insufficient");
+	if (p.at("placeId") != place || !allowed_place(r.at("onsite"), place))
+		throw AppError(403, "place_not_allowed");
+	auto uid = r.at("userId").get<std::string>();
+	auto rows = tx.query("SELECT mfa_revision FROM users WHERE id=$1 FOR SHARE", {uid});
+	if (rows.empty() || !r.contains("mfaRevision") || r.at("mfaRevision") != std::stoll(*rows.rows.front()[0]))
+		throw AppError(409, "mfa_revision_changed");
+	Json evidence = {{"userId", uid},    {"method", p.at("method")}, {"assurance", p.at("assurance")},
+	                 {"placeId", place}, {"lanId", p.at("lanId")},   {"issuedAt", p.at("issuedAt")},
+	                 {"acceptedAt", now}};
+	auto result = redis.eval(
+	    R"(
+local bound=redis.call('GET',KEYS[1])
+if bound=='used' then return -1 end
+if bound~=ARGV[1] or redis.call('GET',KEYS[2])~=ARGV[2] or redis.call('GET',KEYS[4])~=KEYS[1] then return 0 end
+redis.call('SET',KEYS[1],'used','KEEPTTL')
+redis.call('SET',KEYS[3],ARGV[3],'EX',ARGV[4])
+return 1
+)",
+	    {key, ticket->key, "mfa-onsite:" + digest, "mfa-onsite-current:" + digest},
+	    {digest, ticket->raw, lapilli::json::stringify(evidence), std::to_string(remaining_seconds(*ticket))});
+	if (result.integer == -1)
+		throw AppError(409, "nonce_used");
+	if (result.integer != 1)
+		throw AppError(404, "nonce_unknown");
+}
+std::optional<Json> project_onsite(AuthDeps &d, const Json &def, const std::string &project,
+                                   const std::string &audience, const std::string &user, const std::string &bearer,
+                                   const std::string &token) {
+	auto requirement = onsite_requirement(def);
+	if (!requirement) {
+		if (!token.empty())
+			throw AppError(403, "Onsite challenge does not match the current project requirement");
+		return std::nullopt;
+	}
+	if (!def.contains("hub_url") || !is_composite_origin(def.at("hub_url"), project, d.config.is_development) ||
+	    def.at("hub_url") != audience)
+		throw AppError(403, "Invalid Composite destination");
+	auto binding = http_action_binding(bearer);
+	auto &redis = d.sessions.redis();
+	if (token.empty()) {
+		auto u = load_mfa_user(d.db, user);
+		limit_mfa(redis, "issue:" + user, 10);
+		Json r = {{"userId", user},        {"snapshot", mfa_snapshot(u)}, {"purpose", "project-token"},
+		          {"binding", binding},    {"projectKey", project},       {"mfaRevision", u.mfa_revision},
+		          {"onsite", *requirement}};
+		return Json{{"error", "onsite_mfa_required"},
+		            {"mfaRequired", true},
+		            {"mfaToken", issue_mfa_ticket(redis, r)},
+		            {"mfaMethods", Json::array({"onsite"})}};
+	}
+	auto ticket = read_ticket(redis, token, "project-token", binding, project);
+	auto &record = ticket.record;
+	if (record.at("userId") != user || !record.contains("onsite") || record.at("onsite").is_null() ||
+	    record.at("onsite").at("minAssurance") != requirement->at("minAssurance") ||
+	    record.at("onsite").at("allowedPlaceIds") != requirement->at("allowedPlaceIds"))
+		throw AppError(403, "Onsite challenge does not match the current project requirement");
+	MfaDeps deps{d.db, redis, d.config, d.mail};
+	verify_mfa_challenge(
+	    deps, token, "onsite", "", "project-token", binding, project,
+	    [&](const MfaUser &u, io::Database &tx, const Json &) -> Json {
+		    if (u.id != user)
+			    throw AppError(403, "Onsite verification does not match this user");
+		    auto rows = tx.query(
+		        "SELECT key FROM managed_projects WHERE key=$1 AND is_active AND schema_definition=$2::jsonb FOR SHARE",
+		        {project, def.dump()});
+		    if (rows.empty())
+			    throw AppError(403, "Onsite challenge does not match the current project requirement");
+		    verify_user_token(tx, d.config, bearer, core::now_ms() / 1000);
+		    require_service_access(tx, user);
+		    return nullptr;
+	    });
+	return std::nullopt;
+}
 std::string mfa_snapshot(const MfaUser& u) {
 	Json a = Json::array();
 	a.push_back(nullable_str(u.password_hash));
@@ -601,6 +746,21 @@ Json verify_mfa_challenge(MfaDeps& d, const std::string& token, const std::strin
 			if (!evidence) throw AppError(401, "Onsite verification is invalid");
 			const Json uid = evidence->is_object() && evidence->contains("userId") ? (*evidence)["userId"] : Json(nullptr);
 			if (uid != user.id) throw AppError(401, "Onsite verification does not match this user");
+			auto invalid = AppError(401, "Onsite verification is invalid");
+			if (!t.record.contains("mfaRevision") || t.record.at("mfaRevision") != user.mfa_revision ||
+			    !assurance_ok(*evidence, *onsite_req) || !evidence->contains("placeId") || !evidence->at("placeId").is_string() ||
+			    !evidence->contains("lanId") || !evidence->at("lanId").is_string() || evidence->size()!=7 ||
+			    !evidence->contains("issuedAt") || !is_int(evidence->at("issuedAt")) || !evidence->contains("acceptedAt") ||
+			    !is_int(evidence->at("acceptedAt"))) throw invalid;
+			auto accepted = evidence->at("acceptedAt").get<std::int64_t>();
+			auto expires = t.record.at("expiresAt").get<std::int64_t>();
+			auto place = evidence->at("placeId").get<std::string>();
+			if (accepted > core::now_ms() || accepted < expires - mfa_ttl_seconds*1000 ||
+			    std::abs(accepted - evidence->at("issuedAt").get<std::int64_t>())>120000 ||
+			    !allowed_place(*onsite_req, place) ||
+			    tx.query("SELECT lan_id FROM onsite_kiosks WHERE lan_id=$1 AND place_id=$2 AND status='active' "
+			             "AND revoked_at IS NULL AND updated_at<=to_timestamp($3::double precision/1000) + interval '1 ms' FOR SHARE",
+			             {evidence->at("lanId").get<std::string>(),place,std::to_string(accepted)}).empty()) throw invalid;
 		} else if (method == "totp") {
 			if (!truthy(user.totp_secret)) throw AppError(401, "TOTP is not configured");
 			step = verify_totp_step(decrypt_totp(d.config, *user.totp_secret), code, user.totp_last_step.value_or(-1), core::now_ms());
@@ -674,8 +834,7 @@ Json handle_mfa_route(MfaDeps& d, const std::string& action, const Json& body, c
 		send_mfa_challenge_code(d, mfa_token, require_mfa_method(p), "rest");
 		return Json{{"sent", true}};
 	}
-	// onsite の開始は会場の仕組み (段階 3) と一緒に移す。
-	if (action == "onsite/start") throw AppError(501, "Onsite verification is not available in this server build");
+	if (action == "onsite/start") return start_onsite(d, mfa_token);
 	if (action == "verify") {
 		return verify_mfa_challenge(d, mfa_token, require_mfa_method(p), str_or_empty(p, "code"), "rest", std::nullopt, std::nullopt,
 		                            [&](const MfaUser& u, io::Database& tx, const Json& a) { return issue_mfa_login(d, u, tx, a); });

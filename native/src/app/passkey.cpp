@@ -635,6 +635,62 @@ HttpReply passkey_route(AuthDeps &d, const std::string &path, const std::string 
 			auto a = actor(d, header);
 			return reply(pairing::manage(d, op, a.id, a.token, p, ctx.action_proof));
 		}
+	if (path == "passkey/recovery-code-status") {
+		auto user = actor(d, header).id;
+		auto rows = d.db.query("SELECT EXISTS(SELECT 1 FROM user_recovery_codes WHERE "
+		                       "user_id=$1 AND revoked_at IS NULL "
+		                       "AND used_at IS NULL), (u.created_at>now()-interval '15 minutes' "
+		                       "OR EXISTS(SELECT 1 "
+		                       "FROM recovery_requests WHERE user_id=$1 AND "
+		                       "completed_at>now()-interval '15 minutes')), "
+		                       "r.id," +
+		                           cmd::iso("r.created_at") + "," + cmd::iso("r.eligible_at") +
+		                           ",c.nickname FROM users u LEFT JOIN recovery_requests r ON "
+		                           "r.user_id=u.id AND "
+		                           "r.cancelled_at IS NULL AND r.completed_at IS NULL LEFT JOIN "
+		                           "passkey_candidates c ON "
+		                           "c.id=r.candidate_id AND c.user_id=u.id AND "
+		                           "c.purpose='recovery' WHERE u.id=$1",
+		                       {user});
+		if (rows.empty())
+			throw AppError(401, "Invalid user access token");
+		auto &r = rows.rows.front();
+		bool active = r[0] == "t";
+		Json pending = nullptr;
+		if (r[2])
+			pending = Json{
+			    {"requestId", *r[2]}, {"createdAt", *r[3]}, {"eligibleAt", *r[4]}, {"device", cmd::nullable(r[5])}};
+		return reply(Json{
+		    {"hasActiveCode", active}, {"canIssueWithoutProof", !active && r[1] == "t"}, {"pendingRecovery", pending}});
+	}
+	if (path == "passkey/recovery-request-cancel") {
+		auto a = actor(d, header);
+		auto id = str(p, "requestId");
+		if (p.size() != 1 || !is_input_uuid(id))
+			throw AppError(400, "requestId is required");
+		consume_action_proof(d.sessions.redis(), ctx.action_proof,
+		                     {a.id, http_action_binding(a.token), "recovery_request.cancel", id});
+		d.db.transaction([&](io::Database &tx) {
+			tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", {a.id});
+			auto rows = tx.query("UPDATE recovery_requests SET cancelled_at=now() "
+			                     "WHERE id=$1 AND user_id=$2 "
+			                     "AND cancelled_at IS NULL AND completed_at IS NULL "
+			                     "RETURNING candidate_id,recovery_code_id",
+			                     {id, a.id});
+			if (rows.empty())
+				throw AppError(409, "No recovery is pending");
+			auto &r = rows.rows.front();
+			tx.query("UPDATE passkey_candidates SET revoked_at=now() WHERE "
+			         "id=$1 AND user_id=$2 AND purpose='recovery' "
+			         "AND promoted_at IS NULL AND revoked_at IS NULL",
+			         {r[0], a.id});
+			tx.query("UPDATE user_recovery_codes SET revoked_at=now() WHERE "
+			         "id=$1 AND user_id=$2 AND used_at IS NULL",
+			         {r[1], a.id});
+			record_security_event(tx, a.id, "recovery.cancelled", Json::object());
+		});
+		return reply(Json{{"cancelled", true}});
+	}
 	static const std::set<std::string> pending{
 	    "signup-begin",
 	    "signup-finish",
@@ -645,10 +701,8 @@ HttpReply passkey_route(AuthDeps &d, const std::string &path, const std::string 
 	    "composite-signup-finish",
 	    "export",
 	    "recovery-code-issue",
-	    "recovery-code-status",
 	    "recovery-code-begin",
 	    "recovery-code-finish",
-	    "recovery-request-cancel",
 	    "recovery-confirm-begin",
 	    "recovery-confirm-finish",
 	};

@@ -1,3 +1,6 @@
+#include "app/service_templates.hpp"
+#include "app/federation.hpp"
+#include "app/project_dispatch.hpp"
 #include "app/project_schema.hpp"
 #include "core/bcrypt.hpp"
 // /auth WS の project_definition / org_project (server/src/commands.ts projectDefCmd / orgProjectCmd)。
@@ -155,6 +158,108 @@ Json frontend_url(const Json& def) {
 	return *url;
 }
 
+// The service definitions are validated at generation time. A request key is never a filesystem path.
+const Json &templates() {
+	static const Json definitions = lapilli::json::parse(service_templates);
+	return definitions;
+}
+Json list_templates(CommandContext &, const Json &) {
+	Json result = Json::array();
+	for (auto &[key, definition] : templates().items()) {
+		if (key != "_template") result.push_back(definition.at("project"));
+	}
+	return result;
+}
+Json get_template(CommandContext &, const Json &p) {
+	auto key = require_str(p, "key");
+	const auto &definitions = templates();
+	return definitions.at(definitions.contains(key) ? key : "_template");
+}
+
+Json connections(CommandContext &ctx, const Json &p) {
+	auto key = require_str(p, "projectKey");
+	if (ctx.db.query("SELECT key FROM managed_projects WHERE key=$1", {key}).empty())
+		throw AppError(404, "Project not found");
+	auto status = ctx.projects ? ctx.projects->status(key) : ProjectStatus{};
+	Json entries = Json::array();
+	if (ctx.projects)
+		for (auto &c : ctx.projects->connections(key))
+			entries.push_back(Json{{"connectionId", c.connection_id},
+			                       {"clientId", c.client_id},
+			                       {"connectedAt", core::to_iso8601(c.connected_at_ms)}});
+	return Json{{"connectionCount", entries.size()},
+	            {"lastConnectedAt", iso_or_null(status.last_connected_at_ms)},
+	            {"lastDisconnectedAt", iso_or_null(status.last_disconnected_at_ms)},
+	            {"connections", entries}};
+}
+// Never return audit backups, undeclared columns, or a cached pre-opt-out value.
+Json own_project_data(CommandContext &ctx, const Json &p, const std::string &op) {
+	auto user = require_service_access(ctx.db, ctx.user_id).subject;
+	bool single = op == "my_data", overview = op == "overview";
+	io::PgValue filter;
+	if (single)
+		filter = require_str(p, "projectKey");
+	Json result = Json::array();
+	ctx.db.transaction([&](io::Database &db) {
+		auto rows = db.query("SELECT key,name,description,storage_slug,schema_definition FROM managed_projects WHERE "
+		                     "($1::text IS NULL AND is_active) OR key=$1 ORDER BY key FOR SHARE",
+		                     {filter});
+		if (single && rows.empty())
+			throw AppError(404, "Project not found");
+		for (auto &r : rows.rows) {
+			auto key = *r[0], name = *r[1];
+			auto def = parse_jsonb(r[4]);
+			Json schema = Json::object();
+			if (auto ud = field(def, "user_data"))
+				if (auto cols = field(*ud, "columns"); cols && cols->is_object()) {
+					for (auto &[k, v] : cols->items()) {
+						if (!v.is_object() || (v.contains("_deleted") && js_truthy(v.at("_deleted"))) ||
+						    k.starts_with('_') || k == "user_id" || k == "created_at" || k == "updated_at")
+							continue;
+						schema[k] = v;
+					}
+				}
+			if (overview && schema.empty())
+				continue;
+			Json data = nullptr;
+			std::size_t filled = 0;
+			if (!schema.empty()) {
+				auto table = project_table(r[3].value_or(""));
+				if (!db.query("SELECT 1 WHERE to_regclass($1) IS NOT NULL", {table}).empty()) {
+					auto values = db.query(
+					    "SELECT to_jsonb(t)-'_deleted_columns' FROM " + table + " t WHERE user_id=$1 LIMIT 1", {user});
+					if (!values.empty()) {
+						auto raw = parse_jsonb(values.rows.front()[0]);
+						data = Json::object();
+						for (auto &[k, v] : schema.items()) {
+							if (!raw.contains(k))
+								continue;
+							auto &value = raw.at(k);
+							data[k] = value;
+							if (!value.is_null() && value != "")
+								++filled;
+						}
+					}
+				}
+			}
+			if (overview) {
+				auto s = ctx.projects ? ctx.projects->status(key) : ProjectStatus{};
+				result.push_back(Json{{"key", key},
+				                      {"name", name},
+				                      {"description", r[2].value_or("")},
+				                      {"isActive", true},
+				                      {"totalColumns", schema.size()},
+				                      {"filledColumns", filled},
+				                      {"inUse", filled > 0},
+				                      {"connectionCount", s.connection_count},
+				                      {"lastConnectedAt", iso_or_null(s.last_connected_at_ms)},
+				                      {"frontendUrl", frontend_url(def)}});
+			} else
+				result.push_back(Json{{"projectKey", key}, {"projectName", name}, {"schema", schema}, {"data", data}});
+		}
+	});
+	return single ? result.at(0) : result;
+}
 Json managed_list(CommandContext& ctx, const Json&) {
 	const auto rows = ctx.db.query("SELECT key, name, description, is_active, " + iso("created_at") +
 	                               " AS created_at, schema_definition::text AS schema_definition FROM managed_projects");
@@ -307,11 +412,18 @@ void register_project_commands(Dispatcher &d) {
 	d.declare_module("member", "Unknown member action", true, {"list", "add"});
 	d.add("member", "remove", [](CommandContext &ctx, const Json &p) { return change_member(ctx, p, true); });
 	d.add("member", "update_role", [](CommandContext &ctx, const Json &p) { return change_member(ctx, p, false); });
-	// templates / get_template は service/ のファイルと ProjectDefinition の検査、それ以外は
-	// admin・proof・データ操作で後の段階。
-	d.declare_module("managed_project", "Unknown managed_project action", true,
-	                 {"templates", "get_template", "register", "list_optouts", "optout", "remove_optout", "my_data",
-	                  "my_data_all", "overview", "connections"});
+	d.declare_module("managed_project", "Unknown managed_project action", true, {});
+	d.add("managed_project", "templates", list_templates);
+	d.add("managed_project", "get_template", get_template);
+	d.add("managed_project", "register", [](CommandContext &ctx, const Json &p) {
+		require_system_admin(ctx);
+		auto meta = field(p, "project");
+		if (!meta || !meta->is_object()) throw AppError(400, "Invalid project definition: project");
+		return update_schema(ctx.db, ctx.sessions.redis(), ctx.config, require_str(*meta, "key"), p, ctx.user_id, true);
+	});
+	d.add("managed_project", "connections", connections);
+	for (std::string op : {"my_data", "my_data_all", "overview"})
+		d.add("managed_project", op, [op](CommandContext &ctx, const Json &p) { return own_project_data(ctx, p, op); });
 	d.add("managed_project", "list", managed_list);
 	d.add("managed_project", "update_schema", [](CommandContext &ctx, const Json &p) {
 		require_system_admin(ctx);

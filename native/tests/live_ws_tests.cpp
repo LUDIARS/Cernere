@@ -877,6 +877,50 @@ LAPILLI_TEST("consent WS: bound proof, opt-out backup, update and revoke") {
 	LAPILLI_CHECK(w.db.query("SELECT 1 FROM user_data_optouts WHERE service_id='ws-consent'").size() == 2);
 }
 
+LAPILLI_TEST("/auth managed_project: own data, federation subject, optout and no restoration") {
+	auto &w = world();
+	w.db.query(R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition)
+ VALUES ('ws-personal','ws_personal','Test','ws-personal-client','x',
+ '{"user_data":{"columns":{"nick":{"module":"home"},"retired":{"module":"home","_deleted":true}}}}'))");
+	w.db.query("CREATE TABLE project_data_ws_personal(user_id uuid PRIMARY KEY, nick text, retired text, "
+	           "_deleted_columns jsonb, updated_at timestamptz)");
+	w.db.query(
+	    "INSERT INTO project_data_ws_personal VALUES($1,'Ada','private','{}',now()),($2,'Other','private','{}',now())",
+	    {user_c, user_b});
+	w.db.query("INSERT INTO project_oauth_tokens(id,project_key,user_id,provider) "
+	           "VALUES(gen_random_uuid(),'ws-personal',$1,'test')",
+	           {user_c});
+	auto cache = "project_data:" + user_c + ":ws-personal";
+	w.redis.set_ex(cache, "{}", 60);
+	Client c;
+	c.connect(w.port, "/auth?token=" + w.live_token(user_d));
+	c.read();
+	auto run = [&](const std::string &op) {
+		return request(c, "managed_project", op, Json{{"projectKey", "ws-personal"}, {"moduleKey", "home"}})
+		    .at("payload");
+	};
+	auto current = run("my_data");
+	LAPILLI_CHECK(current.at("data").size() == 1 && current.at("data").at("nick") == "Ada");
+	LAPILLI_CHECK(run("my_data_all").dump().find("ws-personal") != std::string::npos);
+	bool seen = false;
+	auto overview = run("overview");
+	for (auto &v : overview)
+		if (v.at("key") == "ws-personal")
+			seen = v.at("inUse") == true && v.at("filledColumns") == 1 && v.at("totalColumns") == 1;
+	LAPILLI_CHECK(seen);
+	LAPILLI_CHECK(run("optout").at("deletedColumns") == Json::array({"nick"}));
+	LAPILLI_CHECK(run("list_optouts").at(0).at("userId") == user_c && !w.redis.get(cache));
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM project_oauth_tokens WHERE project_key='ws-personal'").empty());
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM project_data_ws_personal WHERE user_id=$1 AND nick IS NULL AND "
+	                          "_deleted_columns->>'nick'='Ada'",
+	                          {user_c})
+	                   .empty());
+	LAPILLI_CHECK(run("remove_optout").at("message") == "Opt-out removed" && run("list_optouts").empty());
+	LAPILLI_CHECK(run("my_data").at("data").at("nick").is_null());
+	LAPILLI_CHECK(
+	    !w.db.query("SELECT 1 FROM project_data_ws_personal WHERE user_id=$1 AND nick='Other'", {user_b}).empty());
+}
+
 LAPILLI_TEST("/ws/project: token checks, connected, request_id, verify_token, errors, ping") {
 	auto& w = world();
 	LAPILLI_CHECK_EQ(handshake_status(w.port, "/ws/project"), 401);
@@ -961,6 +1005,9 @@ LAPILLI_TEST("/ws/project: token checks, connected, request_id, verify_token, er
 	}
 	LAPILLI_CHECK(seen);
 	const Json launch{{"projectKey", "livews-proj"}};
+	auto detail = request(b, "managed_project", "connections", launch).at("payload");
+	LAPILLI_CHECK(detail.at("connectionCount") == 1 && detail.at("connections").at(0).at("clientId") == "proj-ws");
+	LAPILLI_CHECK(detail.at("connections").at(0).size() == 3);
 	LAPILLI_CHECK(error_of(request(b, "managed_project", "open_url", launch)) == "Invalid Composite destination");
 	w.db.query(R"(UPDATE managed_projects SET schema_definition=schema_definition||
 		'{"composite_origins":["https://app.example.test"]}' WHERE key='livews-proj')");
@@ -971,7 +1018,14 @@ LAPILLI_TEST("/ws/project: token checks, connected, request_id, verify_token, er
 	LAPILLI_CHECK(r["payload"]["columnsByModule"]["core"] == Json::array({Json{{"name", "nick"}, {"type", "text"}}}));
 	LAPILLI_CHECK(r["payload"]["columnsByModule"]["default"] == Json::array({Json{{"name", "score"}, {"type", "int"}, {"description", "pts"}}}));
 	LAPILLI_CHECK_EQ(error_of(request(b, "managed_project", "get", Json{{"key", "none"}})), std::string("Project not found"));
-	LAPILLI_CHECK(error_of(request(b, "managed_project", "templates")).find("not available") != std::string::npos);
+	auto templates = request(b, "managed_project", "templates").at("payload");
+	LAPILLI_CHECK(templates.size() == 5 && templates.at(0).at("key") == "bibliotheca");
+	for (auto &meta : templates) {
+		auto result = request(b, "managed_project", "get_template", Json{{"key", meta.at("key")}});
+		LAPILLI_CHECK(result.at("payload").at("project") == meta);
+	}
+	auto fallback = request(b, "managed_project", "get_template", Json{{"key", "new-service"}});
+	LAPILLI_CHECK(fallback.at("payload").at("project").at("key") == "my_service");
 	LAPILLI_CHECK_EQ(error_of(request(b, "managed_project", "zzz")), std::string("Unknown managed_project action: zzz"));
 }
 
@@ -1683,4 +1737,34 @@ LAPILLI_TEST("account_recovery: scoped administrator grants, freeze and revoke")
 	LAPILLI_CHECK(rpc("freeze", Json{{"userId", user_b}}, user_b).at("payload").at("frozen") == false);
 	LAPILLI_CHECK(rpc("revoke", Json{{"grantId", id}}, id).at("payload").at("revoked") == true);
 	LAPILLI_CHECK(rpc("revoke", Json{{"grantId", id}}, id).at("payload").at("revoked") == false);
+}
+LAPILLI_TEST("/auth managed_project: admin registration, atomic validation, collision-safe storage and history") {
+	auto &w = world();
+	Client root, ordinary;
+	root.connect(w.port, "/auth?token=" + w.live_token(user_admin, "admin"));
+	root.read();
+	ordinary.connect(w.port, "/auth?token=" + w.live_token(user_b));
+	ordinary.read();
+	Json data = Json{{"project", Json{{"key", "Livews-proj"}, {"name", "Registration"}}},
+	                 {"user_data", Json{{"columns", Json{{"note", Json{{"type", "text"}, {"module", "core"}}}}}}}};
+	auto run = [&]() { return request(root, "managed_project", "register", data); };
+	LAPILLI_CHECK(error_of(request(ordinary, "managed_project", "register", data)) == "System admin required");
+	data["hub_url"] = "http://invalid.test";
+	LAPILLI_CHECK(error_of(run()).find("hub_url") != std::string::npos);
+	LAPILLI_CHECK(w.db.query("SELECT key FROM managed_projects WHERE key='Livews-proj'").empty());
+	data.erase("hub_url");
+	auto result = run().at("payload");
+	auto client = result.at("clientId").get<std::string>(), secret = result.at("clientSecret").get<std::string>();
+	LAPILLI_CHECK(result.at("key") == "Livews-proj" && result.at("tableCreated") == false &&
+	              result.at("columnsAdded").empty());
+	auto row = w.db.query("SELECT client_secret_hash,storage_slug FROM managed_projects WHERE client_id=$1", {client});
+	LAPILLI_CHECK(row.size() == 1 && row.rows[0][1] == "livews_proj_2" &&
+	              core::bcrypt::compare(secret, *row.rows[0][0]));
+	LAPILLI_CHECK(w.db.query("SELECT note FROM project_data_livews_proj_2").empty());
+	LAPILLI_CHECK(error_of(run()) == "Project 'Livews-proj' already exists");
+	auto history = request(root, "managed_project", "definition_history", Json{{"key", "Livews-proj"}}).at("payload");
+	LAPILLI_CHECK(history.size() == 1 && history.dump().find(secret) == std::string::npos);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM operation_logs WHERE params::text LIKE $1", {"%" + secret + "%"}).empty());
+	w.db.query("UPDATE managed_projects SET is_active=false WHERE key='Livews-proj'");
+	LAPILLI_CHECK(error_of(run()).find("reactivation") != std::string::npos);
 }
