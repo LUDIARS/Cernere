@@ -1,3 +1,5 @@
+#include "webauthn_samples.hpp"
+#include "app/passkey.hpp"
 // POST /api/auth/:action を端から端まで (実際の Postgres / Redis、127.0.0.1 の C++ サーバ、Beast のクライアント):
 // register / login (tool・project・廃止した方式) / refresh (ローテーションと再提示の検出) / logout、
 // 失敗の数え上げ (credential-rate-limit)、未移植の action と知らない action、壊れた本文。
@@ -878,7 +880,7 @@ LAPILLI_TEST("mfa: status, password re-authentication, email then TOTP enrollmen
 	LAPILLI_CHECK_EQ(mfa("verify", Json{{"mfaToken", rest}, {"method", "totp"}, {"code", app::totp_code_at(secret, step + 1)}}).status, 401);
 }
 
-LAPILLI_TEST("mfa: attempt limits, malformed requests, settings change invalidates tickets, phase-3 parts are 501") {
+LAPILLI_TEST("mfa: attempt limits, malformed requests, settings change invalidates tickets, onsite is 501 and invalid proof is 403") {
 	auto& w = world();
 	const app::MfaUser mu = app::load_mfa_user(w.db, user_m);
 	Json record = Json{{"userId", user_m}, {"snapshot", app::mfa_snapshot(mu)}, {"purpose", "rest"}, {"binding", nullptr},
@@ -917,5 +919,123 @@ LAPILLI_TEST("mfa: attempt limits, malformed requests, settings change invalidat
 	r = mfa("onsite/start", Json{{"mfaToken", t}});
 	LAPILLI_CHECK_EQ(r.status, 501);
 	r = request(http::verb::post, "/api/auth/mfa/manage/begin", "{}", current_token(user_m), "", "proof-from-passkey");
-	LAPILLI_CHECK_EQ(r.status, 501);
+	LAPILLI_CHECK_EQ(r.status, 403);
+}
+
+LAPILLI_TEST("action proof: opaque, short-lived, bound to the operation and consumed atomically") {
+	auto &redis = world().redis;
+	app::ActionTarget target{user_b, "ws:" + app::random_uuid(), "managed_project.delete", "project-1"};
+	auto issued = app::issue_action_proof(redis, target);
+	auto proof = issued.at("proof").get<std::string>();
+	LAPILLI_CHECK(issued.at("expiresIn") == 300 && proof.size() == 43);
+	auto key = "action-proof:" + lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw(proof));
+	auto ttl = redis.command({"TTL", key}).integer;
+	LAPILLI_CHECK(ttl > 295 && ttl <= 300);
+	app::consume_action_proof(redis, proof, target);
+	LAPILLI_CHECK(!redis.get(key));
+	proof = app::issue_action_proof(redis, target).at("proof").get<std::string>();
+	auto wrong = target;
+	wrong.resource = "project-2";
+	auto refused = [&](const app::ActionTarget &expected) {
+		try {
+			app::consume_action_proof(redis, proof, expected);
+		} catch (const app::AppError &e) {
+			return std::string(e.what());
+		}
+		return std::string();
+	};
+	LAPILLI_CHECK(refused(wrong) == "Action proof does not match this operation");
+	LAPILLI_CHECK(refused(target) == "Action proof is missing, expired, or already used");
+}
+
+LAPILLI_TEST("WebAuthn HTTP: register, action, MFA, self login and destination binding") {
+	auto &w = world();
+	auto token = current_token(user_b);
+	const Json sample = lapilli::json::parse(webauthn_samples).at(0);
+	auto challenge = sample.at("challenge").get<std::string>();
+	auto action = Json{{"action", "mfa.manage"}, {"resource", user_b}}.dump();
+	LAPILLI_CHECK(post("/api/auth/action/begin", action, token).status == 403);
+	LAPILLI_CHECK(post("/api/auth/action/begin", R"({"action":"service.operation","resource":"x"})", token).status ==
+	              400);
+	LAPILLI_CHECK(post("/api/auth/passkey/signup-begin", "{}").status == 501);
+	auto begin = post("/api/auth/passkey/register-begin", "{}", token);
+	LAPILLI_CHECK(begin.status == 200);
+	auto reg = "passkey:challenge:reg:" + user_b;
+	LAPILLI_CHECK(w.redis.get(reg) == begin.body.at("challenge").get<std::string>());
+	// Substitute only the randomly issued challenge for the signed Node fixture.
+	w.redis.set_ex(reg, challenge, 300);
+	auto finish = [&](const char *fmt) {
+		return post("/api/auth/passkey/register-finish",
+		            Json{{"response", sample.at(fmt)}, {"nickname", " Phone "}}.dump(), token);
+	};
+	LAPILLI_CHECK(finish("other").status == 400);
+	auto added = finish("packed");
+	LAPILLI_CHECK(added.status == 201 && added.body.at("nickname") == "Phone");
+	LAPILLI_CHECK(!w.redis.get(reg));
+	LAPILLI_CHECK(post("/api/auth/passkey/register-begin", "{}", token).status == 403);
+	LAPILLI_CHECK(post("/api/auth/passkey/list", "{}", token).body.at("items").size() == 1);
+	auto start = post("/api/auth/action/begin", action, token);
+	LAPILLI_CHECK(start.status == 200);
+	auto ceremony = start.body.at("ceremonyId").get<std::string>();
+	auto key = "action-auth:challenge:" + ceremony;
+	auto pending = lapilli::json::parse(w.redis.get(key).value());
+	LAPILLI_CHECK(pending.at("challenge") == start.body.at("options").at("challenge"));
+	pending["challenge"] = challenge;
+	w.redis.set_ex(key, pending.dump(), 300);
+	auto body = Json{{"ceremonyId", ceremony}, {"response", sample.at("assertion")}}.dump();
+	auto step = post("/api/auth/action/finish", body, token);
+	LAPILLI_CHECK(step.status == 200 && !w.redis.get(key));
+	auto proof = step.body.at("proof").get<std::string>();
+	auto managed = request(http::verb::post, "/api/auth/mfa/manage/begin", "{}", token, "", proof);
+	LAPILLI_CHECK(managed.status == 200 && managed.body.contains("managementToken"));
+	auto login = post("/api/auth/passkey/login-begin", "{}");
+	LAPILLI_CHECK(login.status == 200 && !login.body.at("options").contains("allowCredentials"));
+	auto owner = login.body.at("challengeOwner").get<std::string>();
+	key = "passkey:challenge:login:" + owner;
+	auto record = lapilli::json::parse(w.redis.get(key).value());
+	LAPILLI_CHECK(record.at("challenge") == login.body.at("options").at("challenge"));
+	body = Json{{"challengeOwner", owner}, {"response", sample.at("assertion")}}.dump();
+	auto wrong = record;
+	wrong["intent"]["request"] = Json::object();
+	w.redis.set_ex(key, wrong.dump(), 300);
+	LAPILLI_CHECK(post("/api/auth/passkey/login-finish", body).status == 500 && !w.redis.get(key));
+	// A separate registered fixture has its own counter.
+	auto second = lapilli::json::parse(webauthn_samples).at(1);
+	auto cose = lapilli::crypto::base64url_decode(second.at("cose").get<std::string>()).value();
+	w.db.query(
+	    "INSERT INTO passkeys(id,user_id,credential_id,public_key) VALUES($1,$2,$3,decode($4,'hex'))",
+	    {app::random_uuid(), user_b, second.at("none").at("id").get<std::string>(), lapilli::crypto::to_hex(cose)});
+	record["challenge"] = second.at("challenge");
+	w.redis.set_ex(key, record.dump(), 300);
+	body = Json{{"challengeOwner", owner}, {"response", second.at("assertion")}}.dump();
+	auto logged = post("/api/auth/passkey/login-finish", body);
+	LAPILLI_CHECK(logged.status == 200 && !w.redis.get(key));
+	LAPILLI_CHECK(logged.body.at("user").at("id").get<std::string>() == user_b && logged.body.contains("refreshToken"));
+	LAPILLI_CHECK(get("/api/auth/me", "Bearer " + logged.body.at("accessToken").get<std::string>()).status == 200);
+	auto keys = post("/api/auth/passkey/list", "{}", token).body.at("items");
+	LAPILLI_CHECK(keys.size() == 2);
+	for (std::size_t i = 0; i < 2; ++i) {
+		auto id = keys.at(i).at("id").get<std::string>();
+		auto binding = app::http_action_binding(token.substr(7));
+		auto deletion = app::issue_action_proof(w.redis, {user_b, binding, "passkey.delete", id});
+		auto result = request(http::verb::post, "/api/auth/passkey/delete", Json{{"id", id}}.dump(), token, "",
+		                      deletion.at("proof").get<std::string>());
+		LAPILLI_CHECK(result.status == (i == 0 ? 200 : 409));
+	}
+	LAPILLI_CHECK(post("/api/auth/passkey/list", "{}", token).body.at("items").size() == 1);
+}
+
+LAPILLI_TEST("passkey login: per-account and source limits, stable decoy and usernameless options") {
+	const auto& w = world();
+	const auto expected = lapilli::crypto::base64url_encode(
+	    lapilli::crypto::hmac_sha256(w.config.jwt_secret, "passkey-login-decoy:absent@example.org"));
+	for (int i = 0; i < 31; ++i) {
+		auto result = post("/api/auth/passkey/login-begin", R"({"email":" Absent@example.org "})");
+		LAPILLI_CHECK(result.status == (i < 30 ? 200 : 429));
+		if (i == 0 || i == 29) {
+			auto entry = result.body.at("options").at("allowCredentials").at(0);
+			LAPILLI_CHECK(entry.at("id").get<std::string>() == expected && !entry.contains("transports"));
+		}
+	}
+	LAPILLI_CHECK(post("/api/auth/passkey/login-begin", "{}").status == 200);
 }

@@ -2,6 +2,7 @@
 
 #include "core/client_ip.hpp"
 #include "lapilli/text.hpp"
+#include "lapilli/url.hpp"
 
 namespace cr::app {
 
@@ -38,6 +39,15 @@ Config load_config(const core::EnvSource& env) {
 	c.redis_db = read_redis_db(env);
 	c.listen_port = static_cast<int>(core::env_int(env, "LISTEN_PORT", 8080, 1, 65535));
 	c.frontend_url = core::env_string(env, "FRONTEND_URL", std::string("http://localhost:5173"));
+	const auto frontend = lapilli::url::parse(c.frontend_url);
+	c.rp_name = core::env_string(env, "WEBAUTHN_RP_NAME", core::env_string(env, "APP_NAME", "Cernere"));
+	c.rp_id = core::env_string(env, "WEBAUTHN_RP_ID", frontend ? frontend->hostname : "localhost");
+	c.webauthn_origins.clear();
+	for (const auto& raw : lapilli::text::split(core::env_string(env, "WEBAUTHN_ORIGINS", c.frontend_url), ',')) {
+		auto origin = lapilli::text::js_trim(raw);
+		if (!origin.empty()) c.webauthn_origins.push_back(origin);
+	}
+	c.legacy_frame_policy = env("CERNERE_WEBAUTHN_LEGACY_FRAME_POLICY") == "true";
 	// JWT_SECRET はフォールバック無し (config.ts の jwtSecret getter / assertRuntimeSecrets と同じ)。
 	const auto secret = env("JWT_SECRET");
 	if (!secret || secret->empty()) {

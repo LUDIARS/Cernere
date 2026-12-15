@@ -9,6 +9,7 @@
 #include <openssl/rand.h>
 
 #include "app/auth_http.hpp"
+#include "app/passkey.hpp"
 #include "app/session_store.hpp"
 #include "app/user_session.hpp"
 #include "core/bcrypt.hpp"
@@ -319,10 +320,6 @@ struct MfaActor {
 	std::string action_proof;
 };
 
-std::string http_action_binding(const std::string& token) {
-	return "http:" + lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw(token));
-}
-
 Json begin_mfa_challenge(MfaDeps& d, const MfaUser& user, const std::string& purpose, const std::optional<std::string>& binding,
                          const std::optional<std::string>& project_key) {
 	const auto methods = enabled_mfa_methods(user);
@@ -380,8 +377,8 @@ Json mfa_status(MfaDeps& d, const std::string& user_id) {
 Json begin_mfa_management(MfaDeps& d, const MfaActor& actor, const std::optional<std::string>& password) {
 	const MfaUser user = read_user(d.db, actor.user_id, false);
 	if (!actor.action_proof.empty()) {
-		// passkey の action proof は WebAuthn と一緒に段階 3 で移す。
-		throw AppError(501, "Passkey re-authentication for MFA settings is not available in this server build");
+		consume_action_proof(d.redis, actor.action_proof, {user.id, http_action_binding(actor.token), "mfa.manage", user.id});
+		return issue_management(d, user, actor);
 	}
 	// パスワードの試行だけを数える (成功も数えると、普通の変更を何度かしただけで自分の設定から締め出される)。
 	limit_mfa(d.redis, "manage:" + actor.user_id, 10);
@@ -432,13 +429,15 @@ void change_mfa_factor(MfaDeps& d, const MfaActor& actor, const std::string& tok
 		assert_snapshot(user, t.record["snapshot"].get<std::string>());
 		if (contains(enabled_mfa_methods(user), method) == enable) throw AppError(409, "MFA factor already has the requested state");
 		std::optional<std::string> totp_secret = user.totp_secret;
-		std::optional<std::int64_t> totp_last_step = user.totp_last_step;
+		io::PgValue totp_last_step;
+		if (user.totp_last_step) totp_last_step = std::to_string(*user.totp_last_step);
 		std::string mail_raw;
 		if (enable && method == "totp") {
 			totp_secret = d.redis.get("mfa-setup:" + t.digest);
 			if (!totp_secret) throw AppError(401, "Start Authenticator setup first");
-			totp_last_step = verify_totp_step(decrypt_totp(d.config, *totp_secret), code, -1, core::now_ms());
-			if (!totp_last_step) throw AppError(401, "Invalid Authenticator code");
+			const auto step = verify_totp_step(decrypt_totp(d.config, *totp_secret), code, -1, core::now_ms());
+			if (!step) throw AppError(401, "Invalid Authenticator code");
+			totp_last_step = std::to_string(*step);
 		}
 		if (enable && method == "email") mail_raw = verify_mfa_mail(d, t, code);
 		if (!enable && method == "totp") {
@@ -461,7 +460,7 @@ void change_mfa_factor(MfaDeps& d, const MfaActor& actor, const std::string& tok
 		    "UPDATE users SET totp_secret = $2, totp_last_step = $3, totp_enabled = $4, mfa_methods = $5::jsonb, mfa_enabled = $6, "
 		    "mfa_revision = $7, updated_at = now() WHERE id = $1::uuid",
 		    {user.id, totp_secret ? io::PgValue(*totp_secret) : io::PgValue(),
-		     totp_last_step ? io::PgValue(std::to_string(*totp_last_step)) : io::PgValue(), totp_enabled ? "true" : "false",
+		     totp_last_step, totp_enabled ? "true" : "false",
 		     lapilli::json::stringify(next), next.empty() ? "false" : "true", std::to_string(user.mfa_revision + 1)});
 		tx.query("DELETE FROM refresh_sessions WHERE user_id = $1::uuid", {user.id});
 	});

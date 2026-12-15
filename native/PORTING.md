@@ -176,9 +176,9 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `POST /api/auth/service/:action` (bind・check・revoke★・authorize・consume★・upload 系・delegate 系・identity 系) | ProjTok + PASETO | 3 (exchange が作る composite grant・action proof の permit・consent の権限の上に立つので、それらと一緒に移す。今は 404) |
 | `POST /api/auth/exchange/self`・`/api/auth/code/exchange` | Origin + PKCE / ExportAuth | 2 (済) |
 | `POST /api/auth/composite/:action` (mfa-verify・mfa-send-code。login/register は 410) | MFA ticket | 3 (mfa-verify が返すのは `/auth/composite-ws` の ticket なので composite-ws と一緒に移す。今は 404) |
-| `/api/auth/mfa/*` (status・send-code・verify・onsite・manage・totp・email) | JWT / MFA ticket | 2 (済: status・send-code・verify・manage/begin (パスワード)・manage/verify・manage/send-code・totp/*・email/*。onsite/start と action proof での manage/begin は 3 で、今は 501) |
-| `POST /api/auth/passkey/:action` (signup・login・composite・device-register・recovery・device-proof・register・pairing・list・delete★・recovery-code) | 各種 + Proof | 3 |
-| `POST /api/auth/action/:phase` | JWT (パスキー) | 3 |
+| `/api/auth/mfa/*` (status・send-code・verify・onsite・manage・totp・email) | JWT / MFA ticket | 2 (済: status・send-code・verify・manage/begin (パスワード)・manage/verify・manage/send-code・totp/*・email/*。action proof での manage/begin は段階 3 で移植済み。onsite/start は 501) |
+| `POST /api/auth/passkey/:action` (signup・login・composite・device-register・recovery・device-proof・register・pairing・list・delete★・recovery-code) | 各種 + Proof | 3 (済: register・login の begin / finish、list、delete。残りは 501) |
+| `POST /api/auth/action/:phase` | JWT (パスキー) | 3 (済: begin / finish) |
 | `POST /api/auth/device/:action` | 端末 Cookie / JWT | 3 |
 | `/api/identity/face-consent*`・`face-revocations`・`roster` | JWT / ToolScope / ExportAuth | 3 |
 | `/api/admin/onsite-kiosks*`・`/api/mfa/onsite/attestations`・`/api/auth/composite-onsite/*` | Admin / ProjScope / JWT | 3 |
@@ -284,12 +284,23 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   - メールの送信 (SES / SMTP) は段階 3。それまでは `ServerDeps::mail` (`MailSender`) で外から渡し、渡されていなければ
     送り元を設定していても `email` の要素は 501 (`MFA email delivery is not available in this server build`)。
     送り元を設定していなければ Node 版と同じ文言で断る。
-  - `onsite/start` と、action proof (パスキー) での `manage/begin` は 501 (パスワードでの `manage/begin` は移した)。
+  - `onsite/start` は 501。`manage/begin` はパスワードと action proof の両方を受け付ける。
   - 本文の型は Node 版 (zod) と同じく厳格 (知らない鍵・型違い・長すぎる値は 400 `Invalid MFA request`)。
     501 はそのまま返し、業務エラーは `classifyError` と同じ status・文言、それ以外は 503 (`MFA is temporarily unavailable`)。
   - ゲストの昇格 (`/auth` の `auth.mfa-verify`): 成功すれば新しいセッションを作り、同じ接続で `authenticated` を返す
     (Node 版と同じ形)。失敗の文言は業務エラーだけそのまま返し、DB / Redis の例外は文言を伏せる (`classifyError` と同じ。
     Node 版は例外の文言をそのまま返していた)。
+- WebAuthn (`core/webauthn`・`app/passkey`):
+  - Node の登録 options が示す Ed25519 / ES256 / RS256 を OpenSSL 3 で検証する。登録は `none` と `packed` 自己署名だけ。
+    それ以外・無効な登録は 400 `Passkey registration failed verification` に統一する (§7-3)。
+    base64url は正準形、CBOR は長さ確定・深さと要素数を制限し、余剰バイトや公開鍵の重複ラベルを拒否する。
+    RSA は 2048〜8192 bit。登録時は credential ID の一致と transports の型も検査する。
+  - 登録 challenge は検証後、保存前に同じ値のときだけ Lua で消す。並行登録を防ぎ、DB 失敗時は begin からやり直す。
+    action の counter 更新でも所有者・失効・旧値を再確認し、ログイン時は refresh session 発行まで同一トランザクションに含める。
+    通知は出来事と同時に outbox に記録する。配送 worker は段階 4。
+  - action の応答も no-store。ログイン開始のメール小文字化は ASCII 範囲だけ (Node は Unicode)。
+    login の署名不一致は 401、action の検証失敗は 403。ライブラリ固有の検証例外の一部は開発時も固定文言にする。
+  - HTTP と WS の binding で発行できる。消費側は MFA 管理・追加登録・passkey 削除まで。他の未移植操作は開放しない。
 - サーバを止めるとき (`WsServer::stop`) は生きている接続をすべて切り、後始末 (`ustate` を `session_expired` に
   するところまで) が済むのを最大 5 秒待ってから止める。止めた後に待ち行列に残った handler (閉じた acceptor の
   accept の完了など) も流し切る (残すと handler → Impl → io_context の循環で解放されない)。
@@ -301,7 +312,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | 0 | 調査・棚卸し (この文書)・ビルド基盤 (CMake・Lapilli・Lorica)・テスト枠 | ✅ |
 | 1 | 設定・JWT HS256・Redis (RESP2)・libpq プール・migration ランナー (`cernere-migrate`)・`/auth` WS の接続 / ping・pong / ゲスト枠 / relay / dispatch の骨組み・`operation_logs`・`/health`・404 | ✅ (このコミット) |
 | 2 | ✅ PASETO v4.public (署名 + 検証 + 鍵の読み込み・入れ替え)・✅ bcrypt・`/api/auth/*` (✅ register・✅ login・✅ refresh・✅ logout・✅ verify・✅ me・✅ `/.well-known/cernere-public-key`・✅ service-token・✅ project-token (onsite MFA の project を除く)・✅ project-launch-credential・✅ exchange/self・✅ code/exchange)・✅ secret-box・MFA (✅ TOTP・✅ メールの照合 (送信は 3)・✅ REST・✅ ゲストの昇格。composite は composite-ws と一緒に 3)・`/ws/project` (✅ 接続・認証・4001・verify_token)・一般の `/auth` モジュール (✅ profile・✅ user (delete_account を除く)・✅ security_event・✅ user_access (decide を除く)・✅ device_session.list・✅ project_definition・✅ org_project・✅ managed_project の読み出し) | ✅ (consent・federation・passkey を土台にする部分は 3 へ移した: `/ws/project` の残りのコマンド・composite の MFA・端末セッション) |
-| 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・端末セッション (`/api/auth/device/*` と `deviceId` つきのトークン)・`/ws/project` の残りのコマンド・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent (と、その上に立つ `/api/auth/exchange`・`/api/auth/service/*`)・identity / face・onsite / venue・composite-ws・メール (SES / SMTP)・OAuth 連携・管理モジュール | 未着手 |
+| 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・端末セッション (`/api/auth/device/*` と `deviceId` つきのトークン)・`/ws/project` の残りのコマンド・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent (と、その上に立つ `/api/auth/exchange`・`/api/auth/service/*`)・identity / face・onsite / venue・composite-ws・メール (SES / SMTP)・OAuth 連携・管理モジュール | 進行中 (WebAuthn 基盤・通常の登録 / ログイン・一覧 / 削除・action proof・MFA 管理済み) |
 | 4 | VOB (Discord)・GLab (GitHub App / webhook)・workload の TLS 待受・enterprise (Cloudflare Access)・通知の outbox と定期処理・Vestigium C++・切り替えと Node 版の撤去 | 未着手 |
 
 各段階で、対応する vitest のテストを ctest に移す (段階 1 で移したものは §5.1)。
@@ -326,7 +337,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 `-DCR_SANITIZE=address,undefined` でも 10 本すべて通る (LeakSanitizer は OpenSSL がスレッドごとに持つ状態だけを
 `tests/lsan.supp` で抑止。Cernere / Lapilli のコードの漏れは抑止しない)。
 
-### 5.2 テストの対応 (段階 2)
+### 5.2 テストの対応 (段階 2〜3)
 
 | TS のテスト | C++ のテスト | 備考 |
 |---|---|---|
@@ -340,9 +351,17 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `tests/lib/crypto/secret-box.test.ts` | `core_secret_box_tests` | Node の encryptSecret で作った暗号文を復号 (空・UTF-8・100 バイト)、往復と iv の使い捨て、`v1:` の無い値は平文、改ざん・別の鍵・形の誤り、鍵の読み方 (hex・base64・base64url・生の 32 バイト)、未設定と不正な鍵 |
 | `tests/auth/mfa-totp.test.ts` (TS 側に MFA の経路の単体テストは無い) | `app_mfa_tests`・`live_http_tests`・`live_ws_tests` | RFC 6238 の値・±1 の窓・使った step の再利用の拒否・秘密鍵の往復・provisioning URI・snapshot が Node と同じ値、`enabled_mfa_methods`、入力の厳格さ。live: status、パスワードでの管理の開始 (誤りは 403・binding 違い)、メールの追加 (送信の失敗は 503 を伏せて 500)・refresh session の削除、MFA で守った管理、TOTP の設定と有効化、REST の verify (amr・revision・再利用の拒否)、回数の枠 (429)・壊れた入力・snapshot 違いの 409・501 の部分。ゲスト: 入力の誤り・410・未知の action・別の用途の券の拒否・昇格 (新しいセッション・トークン対・同じ接続で操作・そのセッションで再接続) |
 | (TS 側に相当なし: bcryptjs をそのまま使う) | `core_bcrypt_tests` | bcryptjs 3.0.3 の hashSync と 48 本の golden (空・UTF-8・71/72/73/200 バイト・`$2a$`/`$2b$`/`$2y$`・非正準な salt) が一致、並行に呼べる |
+| `tests/auth/webauthn-frame-policy.test.ts`・`webauthn-assertion-audience.test.ts` (Cernere 分) | `core_webauthn_tests` | Node 24 + @simplewebauthn/server 13.3.3 で生成・検証した 3 アルゴリズムの登録と署名、RP・origin・topOrigin・counter、未対応形式の拒否 |
+| `tests/auth/action-proof.test.ts`・`passkey-login-challenge.test.ts`・`passkey-login-decoy.test.ts`・`passkey-rate-limit.test.ts` (REST 分) | `live_http_tests` | TTL・一回性・操作との一致、用途の照合、登録 201 / 未対応 400、一覧、論理失効・最後の 1 本の保護、ログイン、action → MFA 管理、メールと IP の枠 |
 
 段階 2 の結果: 外部に繋がない 14 本 + 実際の Redis / Postgres を使う 4 本、計 18 本が通常のビルドと
 `-DCR_SANITIZE=address,undefined` の両方ですべて通る (警告 0)。
+
+段階 3 の途中結果: 外部に繋がない 15 本 + live 4 本、計 19 本。通常と `-DCR_SANITIZE=address,undefined` の両方で全件通過、スキップ 0、警告 0。
+`tests/webauthn_samples.mjs` は Node 側の依存を置いた作業ディレクトリにコピーして実行し、
+公開情報だけの `webauthn_samples.hpp` を生成する。通常の CTest に Node は不要。
+別途、隔離 Redis DB 15 で Node の `PasskeyLoginChallengeStore` と `ActionProofStore` から C++ HTTP へ、
+その逆も相互に消費した。登録・action の challenge は Node の options と Redis への直接読み書きで照合した。
 
 ## 6. 切り替え方 (並行稼働)
 

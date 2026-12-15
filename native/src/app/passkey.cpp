@@ -1,0 +1,512 @@
+#include "app/passkey.hpp"
+#include "app/auth_code.hpp"
+#include "app/command_util.hpp"
+#include "core/client_ip.hpp"
+#include "core/jwt.hpp"
+#include "core/time.hpp"
+#include "core/webauthn.hpp"
+#include "lapilli/crypto.hpp"
+#include "lapilli/text.hpp"
+#include <set>
+
+namespace cr::app {
+namespace {
+using namespace lapilli::crypto;
+constexpr int ttl = 300;
+std::string digest(std::string_view s) { return base64url_encode(sha256_raw(s)); }
+std::string nonce() { return base64url_encode(random_bytes(32)); }
+std::string str(const Json &j, const char *k) {
+	auto it = j.find(k);
+	return it != j.end() && it->is_string() ? it->get<std::string>() : "";
+}
+Json target_json(const ActionTarget &t) {
+	return Json{{"userId", t.user}, {"binding", t.binding}, {"action", t.action}, {"resource", t.resource}};
+}
+} // namespace
+std::string http_action_binding(const std::string &token) { return "http:" + digest(token); }
+Json issue_action_proof(io::Redis &redis, const ActionTarget &t) {
+	auto proof = nonce();
+	auto record = target_json(t);
+	record["issuedAt"] = core::to_iso8601(core::now_ms());
+	redis.set_ex("action-proof:" + digest(proof), record.dump(), ttl);
+	return Json{{"proof", proof}, {"expiresIn", ttl}};
+}
+void consume_action_proof(io::Redis &redis, const std::string &proof, const ActionTarget &t) {
+	if (proof.size() < 32 || proof.size() > 512)
+		throw AppError(403, "Action authentication required");
+	auto raw = redis.getdel("action-proof:" + digest(proof));
+	if (!raw || raw->empty())
+		throw AppError(403, "Action proof is missing, expired, or already used");
+	auto record = lapilli::json::try_parse(*raw);
+	if (!record || !record->is_object())
+		throw AppError(403, "Action proof is invalid");
+	const auto expected = target_json(t);
+	for (const auto &[key, value] : expected.items())
+		if (!record->contains(key) || record->at(key) != value)
+			throw AppError(403, "Action proof does not match this operation");
+}
+namespace {
+// action-policy.ts protectedActionSchema, except service.operation (project authority only).
+const std::set<std::string> actions{
+    "enterprise.save_connection",
+    "enterprise.save_identity",
+    "enterprise.revoke_user",
+    "mfa.manage",
+    "device_session.revoke",
+    "device_session.revoke_all",
+    "account_recovery.issue",
+    "account_recovery.revoke",
+    "account_recovery.freeze",
+    "passkey.register",
+    "passkey.delete",
+    "passkey.device_link",
+    "passkey.pairing_approve",
+    "recovery_code.issue",
+    "recovery_request.cancel",
+    "login_alert.manage",
+    "user_access.decide",
+    "oauth.link",
+    "oauth.unlink",
+    "organization.delete",
+    "member.remove",
+    "member.update_role",
+    "project_definition.delete",
+    "org_project.disable",
+    "user.delete_account",
+    "managed_project.delete",
+    "managed_project.update_schema",
+    "managed_project.rotate_secret",
+    "oidc_client.rotate_secret",
+    "oidc_client.update_redirect_uris",
+    "oidc_client.disable",
+    "edge_idp.register",
+    "edge_idp.update",
+    "edge_idp.enable",
+    "edge_idp.disable",
+    "edge_idp.purge_user",
+    "consent.decide",
+    "consent.revoke",
+    "oidc_client.update_consent",
+    "mcp_connector.create",
+    "mcp_connector.update_permissions",
+    "mcp_connector.set_active",
+    "mcp_grant.revoke",
+    "mcp_device.register",
+    "mcp_device.revoke",
+    "federation.approve",
+    "federation.join",
+    "federation.set_primary",
+    "federation.remove",
+    "discord_bot.update",
+};
+struct Actor {
+	std::string id, token;
+};
+Actor actor(AuthDeps &d, const std::string &header, bool action = false) {
+	auto token = core::jwt::extract_bearer(header);
+	if (!token)
+		throw AppError(401, action ? "Missing bearer token" : "Unauthorized: missing bearer token");
+	auto claims = verify_user_token(d.db, d.config, *token, core::now_ms() / 1000);
+	return {str(claims, "sub"), *token};
+}
+core::webauthn::Context context(AuthDeps &d, const std::string &challenge) {
+	core::webauthn::Context c{challenge, d.config.rp_id, d.config.webauthn_origins, {}, d.config.legacy_frame_policy};
+	auto rows = d.db.query("SELECT key,schema_definition FROM managed_projects WHERE is_active");
+	for (const auto &row : rows.rows) {
+		auto list = declared_composite_origins(cmd::parse_jsonb(row[1]), *row[0], d.config.is_development);
+		c.frames.insert(c.frames.end(), list.begin(), list.end());
+	}
+	return c;
+}
+Json descriptors(AuthDeps &d, const std::string &user, bool transports = true) {
+	auto rows =
+	    d.db.query("SELECT credential_id,transports FROM passkeys WHERE user_id=$1 AND revoked_at IS NULL", {user});
+	auto list = Json::array();
+	for (auto &row : rows.rows) {
+		Json entry{{"id", *row[0]}, {"type", "public-key"}};
+		auto t = cmd::parse_jsonb(row[1]);
+		if (transports && t.is_array())
+			entry["transports"] = t;
+		list.push_back(entry);
+	}
+	return list;
+}
+Json options(const Config &config, Json allow) {
+	Json result{{"rpId", config.rp_id}, {"challenge", nonce()}, {"timeout", 60000}, {"userVerification", "required"}};
+	if (!allow.is_null())
+		result["allowCredentials"] = allow;
+	return result;
+}
+
+void event(io::Database &tx, const std::string &user, const std::string &kind, const Json &detail) {
+	auto id = random_uuid();
+	tx.query("INSERT INTO security_events(id,user_id,kind,severity,detail) VALUES($1,$2,$3,$4,$5::jsonb)",
+	         {id, user, kind, kind == "session.new" ? "normal" : "high", detail.dump()});
+	tx.query("INSERT INTO notification_outbox(id,event_id,channel,target_ref) VALUES($1,$2,'relay',$3)",
+	         {random_uuid(), id, user});
+	tx.query(
+	    "INSERT INTO notification_outbox(id,event_id,channel,target_ref) SELECT gen_random_uuid(),$1,channel,address "
+	    "FROM login_alert_targets WHERE user_id=$2 AND verified_at IS NOT NULL AND removed_at IS NULL",
+	    {id, user});
+}
+std::string device(const std::string &ua) {
+	auto match = [&](std::initializer_list<std::pair<const char *, const char *>> rules) -> std::string {
+		for (auto [key, name] : rules)
+			if (ua.find(key) != std::string::npos)
+				return name;
+		return "";
+	};
+	auto os = match({{"iPhone", "iPhone"},
+	                 {"iPod", "iPhone"},
+	                 {"iPad", "iPad"},
+	                 {"Android", "Android"},
+	                 {"Windows NT", "Windows"},
+	                 {"Mac OS X", "macOS"},
+	                 {"Macintosh", "macOS"},
+	                 {"CrOS", "ChromeOS"},
+	                 {"Linux", "Linux"}});
+	auto browser = match({{"Edg/", "Edge"},
+	                      {"OPR/", "Opera"},
+	                      {"Opera", "Opera"},
+	                      {"Firefox/", "Firefox"},
+	                      {"FxiOS/", "Firefox"},
+	                      {"SamsungBrowser/", "Samsung Internet"},
+	                      {"Chrome/", "Chrome"},
+	                      {"CriOS/", "Chrome"},
+	                      {"Safari/", "Safari"}});
+	if (browser.empty())
+		return os.empty() ? "Unknown device" : os;
+	return os.empty() ? browser : browser + " / " + os;
+}
+
+Json register_begin(AuthDeps &d, const Actor &a, const std::string &proof) {
+	auto user = d.db.query("SELECT coalesce(email,login),display_name FROM users WHERE id=$1", {a.id});
+	if (user.empty())
+		throw AppError(401, "Unauthorized: user not found");
+	auto existing = descriptors(d, a.id);
+	auto &redis = d.sessions.redis();
+	if (!existing.empty())
+		consume_action_proof(redis, proof, {a.id, http_action_binding(a.token), "passkey.register", a.id});
+	auto challenge = nonce();
+	Json algorithms = Json::array();
+	for (int alg : {-8, -7, -257})
+		algorithms.push_back(Json{{"alg", alg}, {"type", "public-key"}});
+	redis.set_ex("passkey:challenge:reg:" + a.id, challenge, ttl);
+	return Json{
+	    {"challenge", challenge},
+	    {"rp", {{"name", d.config.rp_name}, {"id", d.config.rp_id}}},
+	    {"user",
+	     {{"id", base64url_encode(a.id)}, {"name", *user.rows[0][0]}, {"displayName", cmd::nullable(user.rows[0][1])}}},
+	    {"pubKeyCredParams", algorithms},
+	    {"timeout", 60000},
+	    {"attestation", "none"},
+	    {"excludeCredentials", existing},
+	    {"authenticatorSelection",
+	     {{"residentKey", "required"}, {"userVerification", "required"}, {"requireResidentKey", true}}},
+	    {"extensions", {{"credProps", true}}},
+	    {"hints", Json::array()}};
+}
+Json register_finish(AuthDeps &d, const Actor &a, const Json &p) {
+	if (!p.contains("response") || !p.at("response").is_object())
+		throw AppError(400, "response is required");
+	const auto &r = p.at("response");
+	auto key = "passkey:challenge:reg:" + a.id;
+	auto &redis = d.sessions.redis();
+	auto challenge = redis.get(key);
+	if (!challenge)
+		throw std::runtime_error("Challenge expired or missing — please retry");
+	core::webauthn::Credential cred;
+	try {
+		cred = core::webauthn::registration(r, context(d, *challenge));
+	} catch (const core::webauthn::Invalid &) {
+		throw AppError(400, "Passkey registration failed verification");
+	}
+	auto transports = r.at("response").value("transports", Json::array());
+	if (!transports.is_array() || !std::ranges::all_of(transports, [](const Json &t) { return t.is_string(); }))
+		throw AppError(400, "Invalid passkey transports");
+	io::PgValue name;
+	Json detail = Json::object();
+	if (p.contains("nickname") && p.at("nickname").is_string()) {
+		name =
+		    lapilli::text::to_utf8(lapilli::text::to_utf16(lapilli::text::js_trim(str(p, "nickname"))).substr(0, 64));
+		detail["device"] = *name;
+	}
+	// Only redeem the challenge that was verified. A new begin must not be erased.
+	if (redis
+	        .eval("if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0", {key},
+	              {*challenge})
+	        .integer != 1)
+		throw std::runtime_error("Challenge expired or missing — please retry");
+	const std::string type = cred.multi ? "multiDevice" : "singleDevice";
+	d.db.transaction([&](io::Database &tx) {
+		tx.query("INSERT INTO "
+		         "passkeys(id,user_id,credential_id,public_key,counter,device_type,backed_up,transports,nickname,"
+		         "aaguid) VALUES($1,$2,$3,decode($4,'hex'),$5,$6,$7,$8::jsonb,$9,$10)",
+		         {random_uuid(), a.id, cred.id, to_hex(cred.cose), std::to_string(cred.counter), type,
+		          cred.backed_up ? "true" : "false", transports.dump(), name, cred.aaguid});
+		event(tx, a.id, "passkey.added", detail);
+	});
+	return Json{{"ok", true},
+	            {"credentialId", cred.id},
+	            {"nickname", cmd::nullable(name)},
+	            {"deviceType", type},
+	            {"backedUp", cred.backed_up}};
+}
+
+Json login_intent(const Config &c) {
+	// PasskeyLoginChallengeStore compares JSON.stringify(intent), including key order.
+	return Json{{"binding", nullptr},
+	            {"expectedOrigins", c.webauthn_origins},
+	            {"embeddingOrigins", nullptr},
+	            {"request", nullptr}};
+}
+Json login_begin(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
+	for (auto k : {"client_id", "target", "code_challenge", "code_audience"})
+		if (p.contains(k))
+			throw AppError(400, "Use composite-login-begin for a Composite ceremony");
+	auto email = lapilli::text::js_trim(str(p, "email"));
+	auto ip = core::rate_limit_subject(ctx.ip);
+	d.sessions.check_rate_limit("passkey-login:ip:" + ip, 300, 900);
+	Json allow = nullptr;
+	if (!email.empty()) {
+		auto lower = lapilli::text::ascii_lower(email);
+		d.sessions.check_rate_limit("passkey-login:account:" + lower + ":ip:" + ip, 30, 900);
+		auto user = d.db.query("SELECT id FROM users WHERE email=$1 LIMIT 1", {email});
+		if (!user.empty())
+			allow = descriptors(d, *user.rows[0][0], false);
+		if (allow.empty())
+			allow = Json::array(
+			    {Json{{"id", base64url_encode(hmac_sha256(d.config.jwt_secret, "passkey-login-decoy:" + lower))},
+			          {"type", "public-key"}}});
+	}
+	auto owner = "anon:" + random_uuid();
+	auto opts = options(d.config, allow);
+	Json record{{"version", 1}, {"challenge", opts.at("challenge")}, {"intent", login_intent(d.config)}};
+	d.sessions.redis().set_ex("passkey:challenge:login:" + owner, record.dump(), ttl);
+	return Json{{"options", opts}, {"challengeOwner", owner}};
+}
+
+struct Verified {
+	std::string user, id, previous;
+	std::uint32_t counter;
+	std::int64_t time;
+};
+Verified verify(AuthDeps &d, const Json &r, const std::string &challenge, const std::string &actor_id = {}) {
+	auto id = str(r, "id");
+	auto row = d.db.query("SELECT user_id,id,counter,encode(public_key,'hex') FROM passkeys WHERE credential_id=$1 AND "
+	                      "revoked_at IS NULL LIMIT 1",
+	                      {id});
+	if (!actor_id.empty() && (row.empty() || row.rows[0][0] != actor_id))
+		throw AppError(403, "Passkey does not belong to this user");
+	if (row.empty())
+		throw AppError(401, "Unauthorized: passkey not registered");
+	auto &fields = row.rows[0];
+	auto cose = from_hex(*fields[3]);
+	if (!cose)
+		throw AppError(403, "Passkey verification failed");
+	try {
+		auto count = core::webauthn::assertion(r, context(d, challenge), *cose, std::stoll(*fields[2]));
+		return {*fields[0], *fields[1], *fields[2], count, core::now_ms()};
+	} catch (const core::webauthn::Invalid &) {
+		if (!actor_id.empty())
+			throw AppError(403, "Passkey verification failed");
+		throw;
+	}
+}
+void advance(io::Database &db, const Verified &v) {
+	if (db.query("UPDATE passkeys SET counter=$1,last_used_at=now() WHERE id=$2 AND user_id=$3 AND revoked_at IS NULL "
+	             "AND counter=$4 RETURNING id",
+	             {std::to_string(v.counter), v.id, v.user, v.previous})
+	        .empty())
+		throw AppError(401, "Passkey authorization changed; authenticate again");
+}
+Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
+	if (!p.contains("response") || !p.at("response").is_object())
+		throw AppError(400, "response is required");
+	auto owner = cmd::require_str(p, "challengeOwner");
+	auto raw = d.sessions.redis().getdel("passkey:challenge:login:" + owner);
+	if (!raw)
+		throw std::runtime_error("Challenge expired or missing — please retry");
+	auto record = lapilli::json::try_parse(*raw);
+	if (!record)
+		throw std::runtime_error("Invalid passkey challenge");
+	if (!record->contains("version") || record->at("version") != 1 || str(*record, "challenge").empty() ||
+	    !record->contains("intent") || record->at("intent") != login_intent(d.config))
+		throw std::runtime_error("Passkey challenge purpose or destination changed");
+	auto v = verify(d, p.at("response"), str(*record, "challenge"));
+	Json out;
+	d.db.transaction([&](io::Database &tx) {
+		auto user = tx.query(
+		    "SELECT login,display_name,email,avatar_url,role,mfa_revision,auth_epoch FROM users WHERE id=$1 FOR UPDATE",
+		    {v.user});
+		if (user.empty())
+			throw AppError(401, "Passkey authorization changed; authenticate again");
+		advance(tx, v);
+		tx.query("UPDATE users SET last_login_at=now(),updated_at=now() WHERE id=$1", {v.user});
+		event(tx, v.user, "session.new", Json{{"device", device(ctx.user_agent)}});
+		const auto &u = user.rows[0];
+		Json auth{{"authTime", v.time / 1000},
+		          {"authTimeMs", v.time},
+		          {"revision", std::stoll(*u[5])},
+		          {"amr", Json::array({"pop", "mfa"})}};
+		auto pair = generate_token_pair(tx, d.config, v.user, *u[4], auth, std::stoll(*u[6]), std::nullopt);
+		tx.query("INSERT INTO refresh_sessions(auth_epoch,id,user_id,refresh_token,expires_at,authentication) "
+		         "VALUES($1,$2,$3,$4,$5,$6::jsonb)",
+		         {std::to_string(pair.auth_epoch), random_uuid(), v.user, hash_refresh_token(pair.refresh_token),
+		          core::to_iso8601(core::now_ms() + 30LL * 86400000), auth.dump()});
+		Json result{{"id", v.user},
+		            {"login", cmd::nullable(u[0])},
+		            {"displayName", cmd::nullable(u[1])},
+		            {"email", cmd::nullable(u[2])},
+		            {"role", pair.role},
+		            {"avatarUrl", cmd::nullable(u[3])}};
+		out = Json{{"user", result}, {"accessToken", pair.access_token}, {"refreshToken", pair.refresh_token}};
+	});
+	log_auth_event("user.login", Json{{"userId", v.user}, {"provider", "passkey"}}, &ctx);
+	return out;
+}
+// zod 4 z.string().uuid() also accepts the nil and max UUID.
+bool action_uuid(const std::string& s) {
+	if (!is_uuid(s)) return false;
+	return s == "00000000-0000-0000-0000-000000000000" || s == "ffffffff-ffff-ffff-ffff-ffffffffffff" ||
+	       (s[14] >= '1' && s[14] <= '8' && std::string_view("89abAB").find(s[19]) != std::string_view::npos);
+}
+Json begin_action(AuthDeps &d, const Json &p, const std::string &header) {
+	auto action = str(p, "action"), resource = lapilli::text::js_trim(str(p, "resource"));
+	bool ws = p.contains("sessionId");
+	if (!actions.contains(action) || resource.empty() || lapilli::text::to_utf16(resource).size() > 512 ||
+	    p.size() != (ws ? 3u : 2u) || (ws && !action_uuid(str(p, "sessionId"))))
+		throw AppError(400, "A supported action and resource are required");
+	auto a = actor(d, header, true);
+	d.sessions.check_rate_limit("action-auth:" + a.id, 30, ttl);
+	auto allow = descriptors(d, a.id);
+	if (allow.empty())
+		throw AppError(403, "A passkey must be registered before this action can be authorized");
+	auto opts = options(d.config, allow);
+	auto ceremony = random_uuid();
+	Json pending{{"challenge", opts.at("challenge")}, {"userId", a.id}};
+	if (ws)
+		pending["targetSessionId"] = p.at("sessionId");
+	pending["action"] = action;
+	pending["resource"] = resource;
+	d.sessions.redis().set_ex("action-auth:challenge:" + ceremony, pending.dump(), ttl);
+	return Json{{"ceremonyId", ceremony}, {"options", opts}};
+}
+Json finish_action(AuthDeps &d, const Json &p, const std::string &header) {
+	auto ceremony = str(p, "ceremonyId");
+	if (p.size() != 2 || !action_uuid(ceremony) || !p.contains("response") || str(p.at("response"), "id").empty() ||
+	    lapilli::text::to_utf16(str(p.at("response"), "id")).size() > 2048)
+		throw AppError(400, "ceremonyId and response are required");
+	auto a = actor(d, header, true);
+	auto &redis = d.sessions.redis();
+	auto raw = redis.getdel("action-auth:challenge:" + ceremony);
+	if (!raw)
+		throw AppError(403, "Action authentication challenge expired or already used");
+	auto pending = lapilli::json::try_parse(*raw);
+	if (!pending || !actions.contains(str(*pending, "action")) || str(*pending, "resource").empty() ||
+	    str(*pending, "challenge").empty() ||
+	    (pending->contains("targetSessionId") && !action_uuid(str(*pending, "targetSessionId"))))
+		throw AppError(403, "Action authentication challenge is invalid");
+	if (str(*pending, "userId") != a.id)
+		throw AppError(403, "Action authentication does not belong to this session");
+	auto v = verify(d, p.at("response"), str(*pending, "challenge"), a.id);
+	advance(d.db, v);
+	auto session = str(*pending, "targetSessionId");
+	return issue_action_proof(redis, {a.id, session.empty() ? http_action_binding(a.token) : "ws:" + session,
+	                                  str(*pending, "action"), str(*pending, "resource")});
+}
+Json remove_key(AuthDeps &d, const Actor &a, const Json &p, const std::string &proof) {
+	auto id = cmd::require_str(p, "id");
+	consume_action_proof(d.sessions.redis(), proof, {a.id, http_action_binding(a.token), "passkey.delete", id});
+	d.db.transaction([&](io::Database &tx) {
+		tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", {a.id});
+		auto active = tx.query("SELECT id FROM passkeys WHERE user_id=$1 AND revoked_at IS NULL", {a.id});
+		if (std::ranges::none_of(active.rows, [&](const auto &row) { return row[0] == id; }))
+			throw AppError(404, "Passkey not found");
+		if (active.size() <= 1)
+			throw AppError(409, "The final passkey cannot be deleted");
+		auto changed = tx.query(
+		    "UPDATE passkeys SET revoked_at=now() WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL RETURNING id",
+		    {id, a.id});
+		if (changed.empty())
+			throw AppError(404, "Passkey not found");
+		tx.query(
+		    "UPDATE device_credentials SET revoked_at=now(), revoked_reason='passkey_revoked' WHERE root_passkey_id=$1",
+		    {id});
+		event(tx, a.id, "passkey.removed", Json::object());
+	});
+	return Json{{"ok", true}, {"removed", 1}};
+}
+Json list_keys(AuthDeps &d, const Actor &a) {
+	auto rows = d.db.query("SELECT id,credential_id,nickname,device_type,backed_up,aaguid," + cmd::iso("created_at") +
+	                           "," + cmd::iso("last_used_at") +
+	                           " FROM passkeys WHERE user_id=$1 AND revoked_at IS NULL ORDER BY created_at DESC",
+	                       {a.id});
+	Json items = Json::array();
+	for (const auto &row : rows.rows)
+		items.push_back(Json{{"id", *row[0]},
+		                     {"credentialId", *row[1]},
+		                     {"nickname", cmd::nullable(row[2])},
+		                     {"deviceType", *row[3]},
+		                     {"backedUp", row[4] == "t"},
+		                     {"aaguid", cmd::nullable(row[5])},
+		                     {"createdAt", cmd::nullable(row[6])},
+		                     {"lastUsedAt", cmd::nullable(row[7])}});
+	return Json{{"items", items}};
+}
+} // namespace
+HttpReply passkey_route(AuthDeps &d, const std::string &path, const std::string &body, const std::string &header,
+                        const AuthRequestCtx &ctx) {
+	auto reply = [](Json j, int status = 200) { return HttpReply{status, std::move(j), {}, {}}; };
+	auto parsed = lapilli::json::try_parse(body.empty() ? "{}" : body);
+	if (path.starts_with("action/")) {
+		if (path != "action/begin" && path != "action/finish")
+			return reply(Json{{"error", "Unknown action auth phase: " + path.substr(7)}}, 404);
+		if (!parsed)
+			throw AppError(400, "Request body must be valid JSON");
+		return reply(path == "action/begin" ? begin_action(d, *parsed, header) : finish_action(d, *parsed, header));
+	}
+	auto p = parsed.value_or(Json::object());
+	if (path == "passkey/register-begin")
+		return reply(register_begin(d, actor(d, header), ctx.action_proof));
+	if (path == "passkey/register-finish")
+		return reply(register_finish(d, actor(d, header), p), 201);
+	if (path == "passkey/delete")
+		return reply(remove_key(d, actor(d, header), p, ctx.action_proof));
+	if (path == "passkey/list")
+		return reply(list_keys(d, actor(d, header)));
+	if (path == "passkey/login-begin")
+		return reply(login_begin(d, p, ctx));
+	if (path == "passkey/login-finish")
+		return reply(login_finish(d, p, ctx));
+	static const std::set<std::string> pending{
+	    "recovery-begin",
+	    "recovery-finish",
+	    "signup-begin",
+	    "signup-finish",
+	    "composite-login-begin",
+	    "device-proof-begin",
+	    "device-proof-finish",
+	    "composite-login-finish",
+	    "composite-signup-finish",
+	    "device-link",
+	    "device-register-begin",
+	    "device-register-finish",
+	    "device-pairing-status",
+	    "device-pairing-approve",
+	    "device-pairing-reject",
+	    "export",
+	    "recovery-code-issue",
+	    "recovery-code-status",
+	    "recovery-code-begin",
+	    "recovery-code-finish",
+	    "recovery-request-cancel",
+	    "recovery-confirm-begin",
+	    "recovery-confirm-finish",
+	};
+	auto action = path.substr(8);
+	if (pending.contains(action))
+		return reply(Json{{"error", "passkey action '" + action + "' is not available in this server build"}}, 501);
+	return reply(Json{{"error", "Unknown passkey action: " + action}}, 404);
+}
+} // namespace cr::app

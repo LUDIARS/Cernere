@@ -22,6 +22,10 @@ struct Config {
 	/** 空 = 全インターフェース (Node 版と同じ)。 */
 	std::vector<std::string> listen_hosts;
 	std::string frontend_url;
+	std::string rp_name = "Cernere";
+	std::string rp_id = "localhost";
+	std::vector<std::string> webauthn_origins{"http://localhost:5173"};
+	bool legacy_frame_policy = false;
 	std::string jwt_secret;
 	std::set<std::string> trusted_proxies;
 	bool device_sessions_enabled = false;

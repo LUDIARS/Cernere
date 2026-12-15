@@ -900,6 +900,8 @@ private:
 		if (path.rfind(prefix, 0) != 0) return std::nullopt;
 		std::string action = path.substr(prefix.size());
 		if (action.empty()) return std::nullopt;
+		if ((action.starts_with("action/") || action.starts_with("passkey/")) && action.back() != '/' &&
+		    action.find('/', action.find('/') + 1) == std::string::npos) return action;
 		if (action.find('/') != std::string::npos && action != "exchange/self" && action != "code/exchange") return std::nullopt;
 		return action;
 	}
