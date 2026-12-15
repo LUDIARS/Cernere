@@ -1735,6 +1735,21 @@ LAPILLI_TEST("account_recovery: scoped administrator grants, freeze and revoke")
 	                          {id, hash, user_b})
 	                   .empty());
 	LAPILLI_CHECK(rpc("freeze", Json{{"userId", user_b}}, user_b).at("payload").at("frozen") == false);
+	auto target=app::random_uuid(), request_id=app::random_uuid();
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status) VALUES($1,'hold','Hold','general','active')",{target});
+	w.db.query("INSERT INTO user_recovery_codes(id,user_id,secret_digest,key_id,generation) VALUES('hold-test',$1,'unused','test',1)",{target});
+	w.db.query("INSERT INTO passkey_candidates(id,user_id,purpose,credential_id,public_key) VALUES($1,$2,'recovery','hold-key','unused')",
+	           {request_id,target});
+	w.db.query("INSERT INTO recovery_requests(id,user_id,recovery_code_id,candidate_id,auth_epoch,recovery_generation,eligible_at) "
+	           "VALUES($1,$2,'hold-test',$1,0,1,now()+interval '24 hours')",{request_id,target});
+	Json hold{{"userId",target}};
+	LAPILLI_CHECK(error_of(request(admin,"account_recovery","freeze",hold))=="Action authentication required");
+	LAPILLI_CHECK(!error_of(rpc("freeze",hold,user_b)).empty());
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM recovery_requests WHERE id=$1 AND frozen_at IS NULL",{request_id}).size()==1);
+	LAPILLI_CHECK(rpc("freeze",hold,target).at("payload").at("frozen")==true);
+	LAPILLI_CHECK(rpc("freeze",hold,target).at("payload").at("frozen")==false);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM recovery_requests WHERE id=$1 AND frozen_at IS NOT NULL AND completed_at IS NULL",
+	                         {request_id}).size()==1);
 	LAPILLI_CHECK(rpc("revoke", Json{{"grantId", id}}, id).at("payload").at("revoked") == true);
 	LAPILLI_CHECK(rpc("revoke", Json{{"grantId", id}}, id).at("payload").at("revoked") == false);
 }

@@ -31,6 +31,8 @@ struct Config {
 	bool device_sessions_enabled = false;
 	struct DeviceKeys { std::string id, verify, rotate, master{}; };
 	std::optional<DeviceKeys> device_keys;
+	struct RecoveryKey { std::string id, key; };
+	std::optional<RecoveryKey> recovery_key;
 	bool is_production = false;
 	bool is_development = true;
 	std::string version = "0.2.0";

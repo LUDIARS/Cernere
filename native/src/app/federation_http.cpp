@@ -181,52 +181,65 @@ Json change(AuthDeps &d, const Actor &actor, const AuthRequestCtx &ctx, const Js
 	});
 	return describe(d.db, actor.id);
 }
-void join(AuthDeps &d, const Actor &a, const Json &request) {
+Json approval_state(io::Database &db, const std::string &id) {
+	auto principal = current_user_state(db, id);
+	auto subject = require_service_access(db, id);
+	auto rows = db.query("SELECT revision FROM account_federations WHERE id=$1", {subject.federation_id});
+	return Json{{"epoch", principal.auth_epoch},
+	            {"mfaRevision", principal.mfa_revision},
+	            {"role", principal.role},
+	            {"primary", subject.primary_user_id},
+	            {"federation", cmd::nullable(subject.federation_id)},
+	            {"revision", rows.empty() ? Json(nullptr) : Json(*rows.rows.front()[0])}};
+}
+void join_locked(AuthDeps &d, io::Database &tx, const Actor &a, const Json &request, bool fresh) {
 	auto approver = text(request, "approverUserId");
-	d.db.transaction([&](io::Database &tx) {
-		auto denied = [](const char *message) { throw AppError(409, message, "federation_join_refused"); };
-		if (a.id == approver)
-			denied("An account cannot federate with itself");
-		if (tx.query("SELECT id FROM users WHERE id IN ($1,$2) ORDER BY id FOR UPDATE", {a.id, approver}).size() != 2)
-			conflict();
+	auto denied = [](const char *message) { throw AppError(409, message, "federation_join_refused"); };
+	if (a.id == approver)
+		denied("An account cannot federate with itself");
+	if (tx.query("SELECT id FROM users WHERE id IN ($1,$2) ORDER BY id FOR UPDATE", {a.id, approver}).size() != 2)
+		conflict();
+	if (!fresh)
 		assert_user_session_current(tx, d.config, a.claims);
-		auto lock = tx.query("SELECT f.id FROM account_federations f JOIN account_federation_members m ON "
-		                     "m.federation_id=f.id WHERE m.user_id=$1 FOR UPDATE OF f",
-		                     {approver});
-		auto joiner = resolve_service_subject(tx, a.id);
-		if (joiner.federation_id)
-			denied("This account is already federated with other accounts");
-		if (joiner.detached_founder)
+	auto lock = tx.query("SELECT f.id FROM account_federations f JOIN account_federation_members m ON "
+	                     "m.federation_id=f.id WHERE m.user_id=$1 FOR UPDATE OF f",
+	                     {approver});
+	auto joiner = resolve_service_subject(tx, a.id);
+	if (joiner.federation_id)
+		denied("This account is already federated with other accounts");
+	if (joiner.detached_founder)
+		denied("This account's number is still used by a federation it left");
+	std::string id;
+	if (lock.empty()) {
+		if (resolve_service_subject(tx, approver).detached_founder)
 			denied("This account's number is still used by a federation it left");
-		std::string id;
-		if (lock.empty()) {
-			if (resolve_service_subject(tx, approver).detached_founder)
-				denied("This account's number is still used by a federation it left");
-			id = random_uuid();
-			tx.query("INSERT INTO account_federations(id,subject_id,primary_user_id,revision) VALUES($1,$2,$2,0)",
-			         {id, approver});
-			tx.query("INSERT INTO account_federation_members(federation_id,user_id,joined_via) VALUES($1,$2,'founder')",
-			         {id, approver});
-			audit(tx, id, "create", approver, approver);
-		} else
-			id = *lock.rows.front()[0];
-		auto ids = members(tx, id);
-		if (std::find(ids.begin(), ids.end(), approver) == ids.end())
-			conflict();
-		if (ids.size() >= 10)
-			denied("A federation can hold up to 10 accounts");
-		tx.query("INSERT INTO account_federation_members(federation_id,user_id,joined_via) "
-		         "VALUES($1,$2,'qr_existing_account')",
-		         {id, a.id});
-		tx.query("UPDATE account_federations SET revision=revision+1 WHERE id=$1", {id});
-		audit(tx, id, "join", approver, a.id);
-		ids.push_back(a.id);
-		Json detail = Json::object();
-		if (!text(request, "device").empty())
-			detail["device"] = request.at("device");
-		for (auto &u : ids)
-			record_security_event(tx, u, "federation.joined", detail);
-	});
+		id = random_uuid();
+		tx.query("INSERT INTO account_federations(id,subject_id,primary_user_id,revision) VALUES($1,$2,$2,0)",
+		         {id, approver});
+		tx.query("INSERT INTO account_federation_members(federation_id,user_id,joined_via) VALUES($1,$2,'founder')",
+		         {id, approver});
+		audit(tx, id, "create", approver, approver);
+	} else
+		id = *lock.rows.front()[0];
+	auto ids = members(tx, id);
+	if (std::find(ids.begin(), ids.end(), approver) == ids.end())
+		conflict();
+	if (ids.size() >= 10)
+		denied("A federation can hold up to 10 accounts");
+	tx.query("INSERT INTO account_federation_members(federation_id,user_id,joined_via) "
+	         "VALUES($1,$2,$3)",
+	         {id, a.id, fresh ? "qr_new_device" : "qr_existing_account"});
+	tx.query("UPDATE account_federations SET revision=revision+1 WHERE id=$1", {id});
+	audit(tx, id, "join", approver, a.id);
+	ids.push_back(a.id);
+	Json detail = Json::object();
+	if (!text(request, "device").empty())
+		detail["device"] = request.at("device");
+	for (auto &u : ids)
+		record_security_event(tx, u, "federation.joined", detail);
+}
+void join(AuthDeps &d, const Actor &a, const Json &request) {
+	d.db.transaction([&](io::Database &tx) { join_locked(d, tx, a, request, false); });
 }
 [[noreturn]] void expired() {
 	throw AppError(410, "This sign-in transfer has expired. Start again.", "federation_join_expired");
@@ -445,6 +458,14 @@ Json transfer(AuthDeps &d, const AuthRequestCtx &ctx, const std::string &op, con
 				throw AppError(400, "The number does not match the one on the other device",
 				               "federation_join_code_mismatch");
 			}
+			if (text(v, "kind") == "new_device") {
+				v["approvalState"] = approval_state(d.db, a.id);
+				assert_user_session_current(d.db, d.config, a.claims);
+				if (a.claims.contains("deviceId") && !a.claims.at("deviceId").is_null()) {
+					v["approvalDevice"] = Json{{"deviceId", a.claims.at("deviceId")},
+					                           {"authentication", a.claims.at("authentication")}};
+				}
+			}
 			v["state"] = "approved";
 			req.save(redis);
 		}
@@ -459,6 +480,67 @@ Json transfer(AuthDeps &d, const AuthRequestCtx &ctx, const std::string &op, con
 	throw AppError(404, "Unknown federation action: " + op);
 }
 } // namespace
+Json with_new_device(AuthDeps &d, const Json &input, const std::function<Json(const Json &)> &create_account) {
+	auto id = text(input, "requestId"), secret_value = text(input, "deviceSecret");
+	check(input.is_object() && input.size() == 2 && is_input_uuid(id) && valid_secret(secret_value),
+	      "requestId and deviceSecret are required");
+	auto &redis = d.sessions.redis();
+	auto req = load(redis, id);
+	auto &v = req.data;
+	if (!constant_time_equal(text(v, "deviceSecretDigest"), digest(secret_value)))
+		throw AppError(404, "Sign-in transfer not found");
+	if (text(v, "state") != "approved" || !is_input_uuid(text(v, "approverUserId")))
+		throw AppError(409, "This sign-in transfer is not approved yet");
+	if (text(v, "kind") != "new_device" || !v.contains("joinerUserId") || !v.at("joinerUserId").is_null())
+		throw AppError(403, "This sign-in transfer belongs to another account");
+	if (!v.contains("approvalState"))
+		throw AppError(409, "Sign-in transfer approval changed; start again");
+	auto done = "federation:join:done:" + id, owner = random_uuid();
+	if (redis
+	        .eval("if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end; "
+	              "if redis.call('SET',KEYS[2],ARGV[2],'PX',ARGV[3],'NX') then return 1 end;return 0",
+	              {request_key(id), done}, {req.raw, owner, std::to_string(req.remaining())})
+	        .integer != 1)
+		throw AppError(409, "This sign-in transfer was already used");
+	Json out;
+	try {
+		out = create_account(v);
+	} catch (...) {
+		redis.eval("if redis.call('GET',KEYS[1])==ARGV[1] then redis.call('DEL',KEYS[1]) end;return 1", {done},
+		           {owner});
+		throw;
+	}
+	v["state"] = "completed";
+	redis.eval("if redis.call('GET',KEYS[1])==ARGV[1] and redis.call('GET',KEYS[2])==ARGV[2] then "
+	           "redis.call('SET',KEYS[1],ARGV[3],'KEEPTTL'); redis.call('SET',KEYS[2],'1','KEEPTTL') end;return 1",
+	           {request_key(id), done}, {req.raw, owner, v.dump()});
+	return out;
+}
+Json join_new_device(AuthDeps &d, io::Database &tx, const Json &req, const std::string &user) {
+	auto approver = text(req, "approverUserId");
+	tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", {approver});
+	tx.query("SELECT f.id FROM account_federations f JOIN account_federation_members m ON m.federation_id=f.id "
+	         "WHERE m.user_id=$1 FOR UPDATE OF f",
+	         {approver});
+	if (approval_state(tx, approver) != req.at("approvalState"))
+		throw AppError(409, "Sign-in transfer approval changed; start again");
+	if (req.contains("approvalDevice")) {
+		const auto &approval = req.at("approvalState");
+		Json claims{{"sub", approver}, {"role", approval.at("role")}, {"authEpoch", approval.at("epoch")},
+		            {"mfaRevision", approval.at("mfaRevision")}, {"deviceId", req.at("approvalDevice").at("deviceId")},
+		            {"authentication", req.at("approvalDevice").at("authentication")}};
+		assert_user_session_current(tx, d.config, claims);
+	}
+	join_locked(d, tx, {user, {}, nullptr}, req, true);
+	auto identity = load_service_identity(tx, user);
+	if (!identity)
+		conflict();
+	tx.query("UPDATE users SET display_name=$2,display_name_source='federation',registration_origin=NULL WHERE id=$1",
+	         {user, identity->display_name});
+	if (req.at("expiresAt").get<std::int64_t>() <= core::now_ms())
+		expired();
+	return identity->display_name.empty() ? Json(nullptr) : Json(identity->display_name);
+}
 HttpReply federation_route(AuthDeps &d, const std::string &action, const std::string &body, const std::string &header,
                            const AuthRequestCtx &ctx) {
 	if (body.size() > 8192)

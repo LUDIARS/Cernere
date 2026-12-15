@@ -1,3 +1,4 @@
+#include "app/federation_http.hpp"
 #include "app/device_proof.hpp"
 #include "app/onsite.hpp"
 #include "app/device.hpp"
@@ -232,24 +233,33 @@ void venue_signup(io::Database &db, const std::string &id, const std::string &us
 	db.query("INSERT INTO access_decisions(id,target_user_id,expected_revision,before_status,after_status,reason_code) "
 	         "VALUES($1,$2,0,'pending','active','venue_registration')", {random_uuid(), user});
 }
-Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, bool composite = false) {
+Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, bool composite = false,
+                   const Json &transfer = nullptr) {
 	bool venue = p.contains("venueChallengeId");
 	if (p.contains("federation") && venue)
 		throw AppError(400, "A sign-in transfer does not take a venue check");
 	if (p.contains("vobToken") && (venue || p.contains("federation")))
 		throw AppError(400, "A V.O.B registration link does not take a venue check or a sign-in transfer");
-	if (p.contains("federation") || p.contains("vobToken"))
+	if (p.contains("vobToken"))
 		throw AppError(501, "This registration method is not available in this server build");
 	auto id = str(p, "signupId"), ticket = str(p, "venueChallengeId");
-	if (!p.is_object() || p.size() != (venue ? 3u : 2u) || !is_input_uuid(id) ||
-	    !p.contains("response") || !p.at("response").is_object() || (venue && !is_input_uuid(ticket)))
+	bool linked = p.contains("federation");
+	if (!p.is_object() || p.size() != (venue || linked ? 3u : 2u) || !is_input_uuid(id) || !p.contains("response") ||
+	    !p.at("response").is_object() || (venue && !is_input_uuid(ticket)))
 		throw AppError(400, "signupId and response are required");
-	if (venue) venue_signup(d.db, ticket);
+	if (linked && transfer.is_null())
+		return with_new_device(d, p.at("federation"),
+		                       [&](const Json &r) { return signup_finish(d, p, ctx, false, r); });
+	Json name = nullptr;
+	if (venue)
+		venue_signup(d.db, ticket);
 	auto raw = d.sessions.redis().getdel("passkey:signup:" + id);
-	if (!raw) throw AppError(400, "Challenge expired or missing - please retry");
+	if (!raw)
+		throw AppError(400, "Challenge expired or missing - please retry");
 	auto pending = lapilli::json::parse(*raw);
 	auto user = str(pending, "userId"), challenge = str(pending, "challenge");
-	if (!is_input_uuid(user) || challenge.empty()) throw AppError(400, "Invalid signup challenge");
+	if (!is_input_uuid(user) || challenge.empty())
+		throw AppError(400, "Invalid signup challenge");
 	const auto &response = p.at("response");
 	core::webauthn::Credential cred;
 	try {
@@ -263,22 +273,34 @@ Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, bool c
 	TokenPair pair;
 	d.db.transaction([&](io::Database &tx) {
 		tx.query("INSERT INTO users(id,login,display_name,display_name_source,role,access_status,registration_origin) "
-		         "VALUES($1,'','','unset','general','pending','outside_venue')", {user});
+		         "VALUES($1,'','','unset','general','pending','outside_venue')",
+		         {user});
 		tx.query("INSERT INTO passkeys(id,user_id,credential_id,public_key,counter,device_type,backed_up,transports,"
 		         "aaguid) VALUES($1,$2,$3,decode($4,'hex'),$5,$6,$7,$8::jsonb,$9)",
 		         {random_uuid(), user, cred.id, to_hex(cred.cose), std::to_string(cred.counter),
-		          cred.multi ? "multiDevice" : "singleDevice", cred.backed_up ? "true" : "false", transports.dump(), cred.aaguid});
-		if (venue) venue_signup(tx, ticket, user);
-		if (composite) return;
+		          cred.multi ? "multiDevice" : "singleDevice", cred.backed_up ? "true" : "false", transports.dump(),
+		          cred.aaguid});
+		if (venue)
+			venue_signup(tx, ticket, user);
+		if (linked)
+			name = join_new_device(d, tx, transfer, user);
+		if (composite)
+			return;
 		pair = generate_token_pair(tx, d.config, user, "general", std::nullopt, std::nullopt, std::nullopt);
 		tx.query("INSERT INTO refresh_sessions(auth_epoch,id,user_id,refresh_token,expires_at) "
 		         "VALUES($1,$2,$3,$4,now()+interval '30 days')",
 		         {std::to_string(pair.auth_epoch), random_uuid(), user, hash_refresh_token(pair.refresh_token)});
 	});
 	log_auth_event("user.register", Json{{"userId", user}, {"provider", "passkey"}}, &ctx);
-	if (composite) return Json{{"userId",user},{"authEpoch",0}};
-	Json account{{"id", user}, {"displayName", nullptr}, {"email", nullptr}, {"role", pair.role},
-	             {"needsProfile", true}, {"federated", false}, {"registrationOrigin", venue ? "venue" : "outside_venue"}};
+	if (composite)
+		return Json{{"userId", user}, {"authEpoch", 0}};
+	Json account{{"id", user},
+	             {"displayName", name},
+	             {"email", nullptr},
+	             {"role", pair.role},
+	             {"needsProfile", !linked},
+	             {"federated", linked},
+	             {"registrationOrigin", linked ? Json(nullptr) : Json(venue ? "venue" : "outside_venue")}};
 	return Json{{"user", account}, {"accessToken", pair.access_token}, {"refreshToken", pair.refresh_token}};
 }
 Json register_begin(AuthDeps &d, const Actor &a, const std::string &proof) {
@@ -799,6 +821,10 @@ void register_project_passkeys(ProjectDispatcher &dispatcher) {
 			               "login_method_retired");
 		});
 }
+Json recovery::registration_options(AuthDeps &d, const std::string &user, const std::string &label) {
+	return cr::app::registration_options(d, user, Json::array(), label, label);
+}
+Json recovery::confirmation_options(const Config &config) { return options(config, nullptr); }
 Json pairing::options(AuthDeps &d, const std::string &user, const std::string &label) {
 	return registration_options(d, user, descriptors(d, user), label, label);
 }
@@ -911,16 +937,14 @@ HttpReply passkey_route(AuthDeps &d, const std::string &path, const std::string 
 		});
 		return reply(Json{{"cancelled", true}});
 	}
-	static const std::set<std::string> pending{
-	    "export",
-	    "recovery-code-issue",
-	    "recovery-code-begin",
-	    "recovery-code-finish",
-	    "recovery-confirm-begin",
-	    "recovery-confirm-finish",
-	};
 	auto action = path.substr(8);
-	if (pending.contains(action))
+	if (action == "recovery-code-issue" || action == "recovery-code-begin" || action == "recovery-code-finish" ||
+	    action == "recovery-confirm-begin" || action == "recovery-confirm-finish") {
+		if (!parsed || !parsed->is_object())
+			throw AppError(400, "Request body must be valid JSON");
+		return recovery::self_service(d, action, p, ctx, header);
+	}
+	if (action == "export")
 		return reply(Json{{"error", "passkey action '" + action + "' is not available in this server build"}}, 501);
 	return reply(Json{{"error", "Unknown passkey action: " + action}}, 404);
 }

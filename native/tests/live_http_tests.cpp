@@ -1,3 +1,4 @@
+#include "self_recovery_samples.hpp"
 #include "device_proof_samples.hpp"
 #include "venue_signup_samples.hpp"
 #include "app/onsite.hpp"
@@ -85,6 +86,7 @@ struct World {
 		config.jwt_secret = "live-http-secret";
 		config.frontend_url = "http://localhost:5173";
 		config.is_development = false;
+		config.recovery_key = app::Config::RecoveryKey{"test",lapilli::crypto::random_bytes(32)};
 		config.device_sessions_enabled = true;
 		config.device_keys = app::Config::DeviceKeys{"fixture", lapilli::crypto::random_bytes(32),
 		                                          lapilli::crypto::random_bytes(32), lapilli::crypto::random_bytes(32)};
@@ -1792,7 +1794,7 @@ LAPILLI_TEST("recovery: inspect and cancel a pending request with an existing "
 	                          "NOT NULL AND e.kind='recovery.cancelled'",
 	                          {candidate})
 	                   .empty());
-	LAPILLI_CHECK(post(root + "code-issue", "{}", bearer).status == 501);
+	LAPILLI_CHECK(post(root + "code-issue", "{}", bearer).status == 201);
 }
 
 LAPILLI_TEST("venue: scoped Ed25519 LAN statement, purpose, binding, one-use challenge, status privacy") {
@@ -2165,4 +2167,218 @@ LAPILLI_TEST("browser composite: passkey, registered device P-256 proof, service
 	w.db.query("UPDATE passkeys SET revoked_at=now() WHERE user_id=$1", {user});
 	LAPILLI_CHECK(call("device-proof-finish", proof).status == 401);
 	LAPILLI_CHECK(post("/api/auth/service/check", session, client).status == 401);
+}
+
+LAPILLI_TEST("new device: proof, stale approval, failed registration retry and single join") {
+	auto &w = world();
+	auto owner = app::random_uuid();
+	w.db.query(
+	    "INSERT INTO users(id,login,display_name,role,access_status) VALUES($1,'newdev','Home','general','active')",
+	    {owner});
+	std::string base = "/api/federation/", signup = "/api/auth/passkey/signup-";
+	auto sample = lapilli::json::parse(self_recovery_samples).at(0);
+	auto approve = [&]() {
+		auto auth = current_token(owner);
+		auto created = post(base + "request-create", "{}").body;
+		auto url = created.at("approveUrl").get<std::string>(), id = created.at("requestId").get<std::string>();
+		LAPILLI_CHECK(
+		    post(base + "request-claim", Json{{"token", url.substr(url.find("#t=") + 3)}}.dump(), auth).status == 200);
+		auto action = Json{{"requestId", id}, {"code", created.at("code")}}.dump();
+		LAPILLI_CHECK(post(base + "request-approve", action, auth).status == 403);
+		auto proof = app::issue_action_proof(
+		    w.redis, {owner, app::http_action_binding(auth.substr(7)), "federation.approve", id});
+		LAPILLI_CHECK(
+		    request(http::verb::post, base + "request-approve", action, auth, "", proof.at("proof").get<std::string>())
+		        .status == 200);
+		return Json{{"requestId", id}, {"deviceSecret", created.at("deviceSecret")}};
+	};
+	auto transfer = approve();
+	auto attempt = [&]() {
+		auto start = post(signup + "begin", "{}").body;
+		auto sid = start.at("signupId").get<std::string>(), key = "passkey:signup:" + sid;
+		auto reg = lapilli::json::parse(w.redis.get(key).value());
+		reg["challenge"] = sample.at("create");
+		w.redis.set_ex(key, reg.dump(), 300);
+		return Json{{"signupId", sid}, {"response", sample.at("registration")}, {"federation", transfer}};
+	};
+	auto finish = [&](const Json &body) { return post(signup + "finish", body.dump()); };
+	auto first = attempt();
+	auto bad = first;
+	bad["federation"]["deviceSecret"] = std::string(43, 'x');
+	LAPILLI_CHECK(finish(bad).status == 404);
+	bad = first;
+	bad["venueChallengeId"] = app::random_uuid();
+	LAPILLI_CHECK(finish(bad).status == 400);
+	auto oldkey = "passkey:signup:" + first.at("signupId").get<std::string>();
+	LAPILLI_CHECK(w.redis.get(oldkey).has_value());
+	auto req = "federation:join:req:" + transfer.at("requestId").get<std::string>();
+	auto saved = w.redis.get(req).value();
+	auto legacy = lapilli::json::parse(saved);
+	legacy.erase("approvalState");
+	w.redis.set_ex(req, legacy.dump(), 600);
+	LAPILLI_CHECK(finish(first).status == 409 && w.redis.get(oldkey).has_value());
+	legacy["expiresAt"] = core::now_ms() - 1;
+	w.redis.set_ex(req, legacy.dump(), 600);
+	// Node app.ts omits 410 from STATUS_TEXT. Preserve the HTTP mapping and the specific error code.
+	auto expired = finish(first);
+	LAPILLI_CHECK(expired.status == 500 && expired.body.at("code") == "federation_join_expired");
+	LAPILLI_CHECK(w.redis.get(oldkey).has_value());
+	w.redis.set_ex(req, saved, 600);
+	w.db.query("UPDATE users SET auth_epoch=auth_epoch+1 WHERE id=$1", {owner});
+	LAPILLI_CHECK(finish(first).status == 409);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM account_federation_members WHERE user_id=$1", {owner}).empty());
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM passkeys WHERE credential_id=$1",
+	                         {sample.at("registration").at("id").get<std::string>()})
+	                  .empty());
+	transfer = approve();
+	auto invalid = attempt();
+	invalid["response"] = Json::object();
+	LAPILLI_CHECK(finish(invalid).status == 400);
+	auto id = transfer.at("requestId").get<std::string>();
+	LAPILLI_CHECK(!w.redis.get("federation:join:done:" + id));
+	auto valid = attempt();
+	auto result = finish(valid);
+	LAPILLI_CHECK(result.status == 201);
+	auto user = result.body.at("user");
+	LAPILLI_CHECK(user.at("displayName") == "Home" && user.at("federated") == true &&
+	              user.at("needsProfile") == false && user.at("registrationOrigin").is_null());
+	LAPILLI_CHECK(get("/api/auth/me", "Bearer " + result.body.at("accessToken").get<std::string>()).status == 200);
+	LAPILLI_CHECK(
+	    w.db.query("SELECT 1 FROM users u JOIN account_federation_members m ON u.id=m.user_id "
+	               "JOIN account_federations f ON f.id=m.federation_id WHERE u.id=$1 AND m.joined_via='qr_new_device' "
+	               "AND f.primary_user_id=$2 AND u.display_name_source='federation' AND u.registration_origin IS NULL",
+	               {user.at("id").get<std::string>(), owner})
+	        .size() == 1);
+	LAPILLI_CHECK(finish(valid).status == 409);
+	LAPILLI_CHECK(post(base + "request-status", transfer.dump()).body.at("state") == "completed");
+}
+
+LAPILLI_TEST("self recovery: issue, reissue, conflict, waiting, hold, generation, promotion and revocation") {
+	auto &w = world();
+	auto user = app::random_uuid(), prior = app::random_uuid(), device = app::random_uuid();
+	w.db.query(
+	    "INSERT INTO users(id,login,display_name,role,access_status) VALUES($1,'recoverme','Test','general','active')",
+	    {user});
+	w.db.query("INSERT INTO passkeys(id,user_id,credential_id,public_key) VALUES($1,$2,'prior-key','unused')",
+	           {prior, user});
+	w.db.query("INSERT INTO "
+	           "device_credentials(id,user_id,root_passkey_id,client_kind,token_key_id,current_secret_hash,expires_at) "
+	           "VALUES($1,$2,$3,'browser','fixture','unused',now()+interval '1 day')",
+	           {device, user, prior});
+	w.db.query("INSERT INTO refresh_sessions(id,user_id,refresh_token,expires_at) "
+	           "VALUES($1,$2,'prior-session',now()+interval '1 day')",
+	           {app::random_uuid(), user});
+	auto token = current_token(user);
+	std::string root = "/api/auth/passkey/recovery-";
+	auto issue = [&](const std::string &proof = "") {
+		return request(http::verb::post, root + "code-issue", "{}", token, "", proof);
+	};
+	auto begin = [&](const Json &code) { return post(root + "code-begin", Json{{"code", code}}.dump()); };
+	LAPILLI_CHECK(post(root + "code-issue", "{}").status == 401);
+	auto initial = issue();
+	LAPILLI_CHECK(initial.status == 201 && issue().status == 403);
+	auto proof =
+	    app::issue_action_proof(w.redis, {user, app::http_action_binding(token.substr(7)), "recovery_code.issue", user})
+	        .at("proof")
+	        .get<std::string>();
+	auto replacement = issue(proof);
+	LAPILLI_CHECK(replacement.status == 201 && issue(proof).status == 403);
+	LAPILLI_CHECK(begin(initial.body.at("code")).status == 401);
+	auto samples = lapilli::json::parse(self_recovery_samples);
+	auto start = [&](const Json &code, const Json &sample) {
+		auto b = begin(code);
+		LAPILLI_CHECK(b.status == 200);
+		auto id = b.body.at("ceremonyId").get<std::string>(), key = "passkey:recovery-code:" + id;
+		auto record = lapilli::json::parse(w.redis.get(key).value());
+		LAPILLI_CHECK(record.size() == 5 && record.at("userId") == user &&
+		              record.at("challenge") == b.body.at("options").at("challenge"));
+		record["challenge"] = sample.at("create");
+		w.redis.set_ex(key, record.dump(), 300);
+		auto body = Json{{"ceremonyId", id}, {"response", sample.at("registration")}}.dump();
+		auto done = post(root + "code-finish", body);
+		LAPILLI_CHECK(done.status == 202 && done.body.at("pending") == true && !done.body.contains("accessToken"));
+		LAPILLI_CHECK(post(root + "code-finish", body).status == 401);
+	};
+	start(replacement.body.at("code"), samples.at(1));
+	auto conflict = begin(replacement.body.at("code"));
+	LAPILLI_CHECK(conflict.status == 409 && conflict.body.at("code") == "recovery_conflict");
+	LAPILLI_CHECK(begin(replacement.body.at("code")).status == 401);
+	LAPILLI_CHECK(
+	    w.db.query(
+	            "SELECT 1 FROM recovery_requests r JOIN passkey_candidates c ON c.id=r.candidate_id WHERE r.user_id=$1 "
+	            "AND r.cancelled_at IS NOT NULL AND c.revoked_at IS NOT NULL",
+	            {user})
+	        .size() == 1);
+	auto next = issue();
+	LAPILLI_CHECK(next.status == 201);
+	start(next.body.at("code"), samples.at(2));
+	auto same = [&]() {
+		return w.db.query(
+		               "SELECT 1 FROM users u JOIN recovery_requests r ON u.id=r.user_id JOIN passkey_candidates c ON "
+		               "c.id=r.candidate_id "
+		               "JOIN passkeys p ON p.user_id=u.id JOIN device_credentials d ON d.user_id=u.id "
+		               "JOIN user_recovery_codes q ON q.id=r.recovery_code_id WHERE u.id=$1 AND r.cancelled_at IS NULL "
+		               "AND r.completed_at IS NULL AND c.promoted_at IS NULL AND c.revoked_at IS NULL AND p.revoked_at "
+		               "IS NULL "
+		               "AND d.revoked_at IS NULL AND q.used_at IS NULL AND q.revoked_at IS NULL AND u.auth_epoch=0",
+		               {user})
+		           .size() == 1;
+	};
+	auto confirmation = [&](int index = 2) {
+		auto b = post(root + "confirm-begin", "{}");
+		auto id = b.body.at("confirmId").get<std::string>(), key = "passkey:recovery-confirm:" + id;
+		LAPILLI_CHECK(w.redis.get(key) == b.body.at("options").at("challenge").get<std::string>());
+		w.redis.set_ex(key, samples.at(index).at("confirm").get<std::string>(), 300);
+		return Json{{"confirmId", id}, {"response", samples.at(index).at("assertion")}};
+	};
+	auto confirm = [&](const Json &p) { return post(root + "confirm-finish", p.dump()); };
+	LAPILLI_CHECK(confirm(confirmation(1)).status == 401 && same());
+	auto early = confirmation();
+	auto waiting = confirm(early);
+	LAPILLI_CHECK(waiting.status == 409 && waiting.body.at("code") == "recovery_waiting" && same());
+	LAPILLI_CHECK(confirm(early).status == 401 && same());
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM recovery_requests WHERE user_id=$1 AND eligible_at-created_at=interval '24 "
+	                         "hours' AND cancelled_at IS NULL",
+	                         {user})
+	                  .size() == 1);
+	w.db.query("UPDATE recovery_requests SET eligible_at=now()-interval '1 second',frozen_at=now() WHERE user_id=$1 "
+	           "AND cancelled_at IS NULL",
+	           {user});
+	LAPILLI_CHECK(confirm(confirmation()).status == 403 && same());
+	w.db.query("UPDATE recovery_requests SET frozen_at=NULL,recovery_generation=recovery_generation+1 WHERE user_id=$1 "
+	           "AND cancelled_at IS NULL",
+	           {user});
+	LAPILLI_CHECK(confirm(confirmation()).status == 401 && same());
+	w.db.query("UPDATE recovery_requests SET recovery_generation=recovery_generation-1 WHERE user_id=$1 AND "
+	           "cancelled_at IS NULL",
+	           {user});
+	auto bad = confirmation();
+	bad["response"]["response"]["signature"] = samples.at(1).at("assertion").at("response").at("signature");
+	LAPILLI_CHECK(confirm(bad).status == 401 && same());
+	auto valid = confirmation();
+	auto result = confirm(valid);
+	LAPILLI_CHECK(result.status == 200 && result.body.at("recovered") == true &&
+	              result.body.at("user").at("id") == user);
+	LAPILLI_CHECK(confirm(valid).status == 401 && confirm(confirmation()).status == 401);
+	LAPILLI_CHECK(get("/api/auth/me", token).status == 401);
+	LAPILLI_CHECK(get("/api/auth/me", "Bearer " + result.body.at("accessToken").get<std::string>()).status == 200);
+	LAPILLI_CHECK(begin(next.body.at("code")).status == 401);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users u JOIN recovery_requests r ON r.user_id=u.id JOIN passkey_candidates "
+	                         "c ON c.id=r.candidate_id "
+	                         "JOIN user_recovery_codes q ON q.id=r.recovery_code_id JOIN passkeys p ON "
+	                         "p.credential_id=c.credential_id "
+	                         "WHERE u.id=$1 AND u.auth_epoch=1 AND u.mfa_revision=1 AND r.completed_at IS NOT NULL AND "
+	                         "q.used_at IS NOT NULL "
+	                         "AND c.promoted_at IS NOT NULL AND p.revoked_at IS NULL AND p.counter=1 AND "
+	                         "u.recovery_generation=q.generation+1",
+	                         {user})
+	                  .size() == 1);
+	LAPILLI_CHECK(w.db.query("SELECT id FROM passkeys WHERE id=$1 AND revoked_at IS NOT NULL", {prior}).size() == 1);
+	LAPILLI_CHECK(
+	    w.db.query("SELECT id FROM device_credentials WHERE id=$1 AND revoked_reason='recovery'", {device}).size() ==
+	    1);
+	LAPILLI_CHECK(w.db.query("SELECT id FROM refresh_sessions WHERE user_id=$1 AND auth_epoch=1", {user}).size() == 1);
+	LAPILLI_CHECK(
+	    w.db.query("SELECT id FROM refresh_sessions WHERE user_id=$1 AND refresh_token='prior-session'", {user})
+	        .empty());
 }

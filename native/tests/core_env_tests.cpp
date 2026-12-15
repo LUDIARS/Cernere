@@ -94,3 +94,14 @@ LAPILLI_TEST("device session keys: require id and 32 bytes, separate verify and 
 	env["CERNERE_AUTH_SESSION_KEY"] = "YQ";
 	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of(env)), core::ConfigError);
 }
+
+LAPILLI_TEST("recovery key has no fallback and requires an explicit identifier and 32 bytes") {
+	auto key = lapilli::crypto::base64url_encode(lapilli::crypto::random_bytes(32));
+	LAPILLI_CHECK(!app::load_config(env_of({{"JWT_SECRET","s"}})).recovery_key);
+	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of({{"JWT_SECRET","s"},{"CERNERE_RECOVERY_CODE_KEY",key}})),core::ConfigError);
+	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of({{"JWT_SECRET","s"},{"CERNERE_RECOVERY_CODE_KEY_ID","fixture"},
+	                                                {"CERNERE_RECOVERY_CODE_KEY","short"}})),core::ConfigError);
+	auto c=app::load_config(env_of({{"JWT_SECRET","s"},{"CERNERE_RECOVERY_CODE_KEY_ID","fixture"},
+	                               {"CERNERE_RECOVERY_CODE_KEY",key}}));
+	LAPILLI_CHECK(c.recovery_key && c.recovery_key->id=="fixture" && c.recovery_key->key.size()==32);
+}

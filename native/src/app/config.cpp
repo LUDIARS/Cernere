@@ -62,6 +62,14 @@ Config load_config(const core::EnvSource& env) {
 		throw core::ConfigError(err.what());
 	}
 	if (c.is_production && c.listen_hosts.empty()) throw core::ConfigError("LISTEN_HOST must be set in production");
+	const auto recovery_id = env("CERNERE_RECOVERY_CODE_KEY_ID");
+	const auto recovery_key = env("CERNERE_RECOVERY_CODE_KEY");
+	if (recovery_id || recovery_key) {
+		auto key = lapilli::crypto::base64url_decode(recovery_key.value_or(""));
+		if (!key || key->size() != 32 || !recovery_id || recovery_id->empty())
+			throw core::ConfigError("Recovery codes require a 32-byte CERNERE_RECOVERY_CODE_KEY and CERNERE_RECOVERY_CODE_KEY_ID");
+		c.recovery_key = Config::RecoveryKey{*recovery_id, std::move(*key)};
+	}
 	if (c.device_sessions_enabled) {
 		const auto id = env("CERNERE_AUTH_SESSION_KEY_ID").value_or("");
 		const auto master = lapilli::crypto::base64url_decode(env("CERNERE_AUTH_SESSION_KEY").value_or(""));

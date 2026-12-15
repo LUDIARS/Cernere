@@ -4,7 +4,8 @@
 namespace cr::app {
 // The event and its deliveries belong to the same transaction as the state change.
 inline void record_security_event(io::Database &tx, const std::string &user, const std::string &kind, const Json &detail) {
-	const char *severity = (kind == "access.locked" || kind == "recovery.operator") ? "critical" :
+	const char *severity = (kind == "access.locked" || kind == "recovery.operator" ||
+	                       kind == "recovery.requested" || kind == "recovery.completed") ? "critical" :
 	                       kind == "session.new" || kind == "access.approved" ? "normal" : "high";
 	auto id = random_uuid();
 	tx.query("INSERT INTO security_events(id,user_id,kind,severity,detail) VALUES($1,$2,$3,$4,$5::jsonb)",

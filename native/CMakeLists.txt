@@ -114,6 +114,7 @@ add_library(cr_app STATIC
   src/app/identity.cpp
   src/app/onsite.cpp
   src/app/recovery.cpp
+  src/app/self_recovery.cpp
   src/app/federation.cpp
   src/app/consent.cpp
   src/app/consent_flow.cpp
