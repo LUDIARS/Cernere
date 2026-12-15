@@ -33,12 +33,12 @@ Json target_json(const ActionTarget &t) {
 }
 } // namespace
 std::string http_action_binding(const std::string &token) { return "http:" + digest(token); }
-Json issue_action_proof(io::Redis &redis, const ActionTarget &t) {
+Json issue_action_proof(io::Redis &redis, const ActionTarget &t, int seconds) {
 	auto proof = nonce();
 	auto record = target_json(t);
 	record["issuedAt"] = core::to_iso8601(core::now_ms());
-	redis.set_ex("action-proof:" + digest(proof), record.dump(), ttl);
-	return Json{{"proof", proof}, {"expiresIn", ttl}};
+	redis.set_ex("action-proof:" + digest(proof), record.dump(), seconds);
+	return Json{{"proof", proof}, {"expiresIn", seconds}};
 }
 void consume_action_proof(io::Redis &redis, const std::string &proof, const ActionTarget &t) {
 	if (proof.size() < 32 || proof.size() > 512)

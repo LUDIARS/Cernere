@@ -1,3 +1,4 @@
+#include "app/identity.hpp"
 // cernere-server: C++ 版の常駐サーバ (段階 1 の範囲は PORTING.md §5)。
 // 起動順は index.ts に合わせる: 設定 (足りなければ拒否) → Postgres / Redis の疎通 → 待受。
 // migration は起動時には流さない (cernere-migrate を先に。Node 版との並行稼働中に二重に適用しないため)。
@@ -31,6 +32,7 @@ int main() {
 			std::cerr << "[cernere] database is not reachable\n";
 			return 1;
 		}
+		app::identity::purge(db);
 		io::Redis redis(io::parse_redis_url(config.redis_url, config.redis_db));
 		if (!redis.ping()) {
 			std::cerr << "[cernere] redis is not reachable\n";

@@ -1541,9 +1541,41 @@ LAPILLI_TEST("composite: MFA ticket, device email, resumption, one-shot code and
 	                                                 {"mfaRevision", mu.mfa_revision},
 	                                                 {"onsite", nullptr}});
 	Json input = {{"mfaToken", token}, {"method", "totp"}, {"code", app::totp_code_at(secret, core::now_ms() / 30000)}};
-	Json binding = {{"audience", "service"}, {"projectKey", key}, {"origin", origin}, {"codeChallenge", challenge}};
-	app::MfaDeps mfa{w.db, w.redis, w.config, {}};
-	auto issued = app::composite::verify(mfa, input, binding, key, {});
+	Client project;
+	project.connect(w.port, "/ws/project", "bearer, " + w.project_token("composite-client", key, 0));
+	LAPILLI_CHECK(project.read().at("type") == "connected");
+	auto rpc = [&](const Json &payload) {
+		project.send(
+		    Json{{"type", "module_request"}, {"module", "auth"}, {"action", "mfa-verify"}, {"payload", payload}});
+		return project.read_skip_ping();
+	};
+	input["code_challenge"] = challenge;
+	input["client_id"] = "composite-client";
+	input["target"] = origin;
+	auto wrong = input;
+	wrong["target"] = "https://other.example.test";
+	LAPILLI_CHECK(rpc(wrong).at("type") == "error");
+	wrong = input;
+	wrong["userId"] = user_b;
+	LAPILLI_CHECK(rpc(wrong).at("message") == "Invalid MFA request");
+	wrong = input;
+	wrong["code_challenge"] = "invalid";
+	LAPILLI_CHECK(rpc(wrong).at("message") == "S256 code_challenge is required");
+	wrong = input;
+	wrong["code_audience"] = "kiosk";
+	LAPILLI_CHECK(rpc(wrong).at("type") == "error");
+	for (auto scope : {"other-project", ""}) {
+		wrong = input;
+		wrong["mfaToken"] = app::issue_mfa_ticket(w.redis, Json{{"userId", uid},
+		                                                        {"snapshot", app::mfa_snapshot(mu)},
+		                                                        {"purpose", "composite"},
+		                                                        {"binding", nullptr},
+		                                                        {"projectKey", *scope ? Json(scope) : Json(nullptr)},
+		                                                        {"mfaRevision", mu.mfa_revision}});
+		LAPILLI_CHECK(rpc(wrong).at("message") == "MFA challenge does not match this operation");
+	}
+	auto issued = rpc(input).at("payload");
+	LAPILLI_CHECK(rpc(input).at("type") == "error");
 	auto ticket = issued.at("ticket").get<std::string>();
 	auto path = issued.at("wsPath").get<std::string>();
 	LAPILLI_CHECK(issued.at("deviceVerificationRequired") == true && path == "/auth/composite-ws?ticket=" + ticket);

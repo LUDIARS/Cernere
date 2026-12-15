@@ -55,8 +55,7 @@ std::optional<Session> load(AuthDeps &d, const std::string &ticket) {
 	auto &auth = get(actor, "authentication");
 	if (!is_uuid(str(actor, "userId")) || str(actor, "role").empty() ||
 	    !core::jwt::is_js_safe_integer(get(actor, "authEpoch")) ||
-	    !core::jwt::is_js_safe_integer(get(actor, "mfaRevision")) ||
-	    !core::jwt::is_authentication_evidence(auth) ||
+	    !core::jwt::is_js_safe_integer(get(actor, "mfaRevision")) || !core::jwt::is_authentication_evidence(auth) ||
 	    std::find(auth.at("amr").begin(), auth.at("amr").end(), "mfa") == auth.at("amr").end() ||
 	    actor.contains("deviceId") || !binding.is_object())
 		return std::nullopt;
@@ -127,6 +126,67 @@ void mask(Json &out, const Json &actor) {
 }
 } // namespace
 bool valid_ticket(AuthDeps &d, const std::string &ticket) { return load(d, ticket).has_value(); }
+// Do not ignore extra MFA fields or let a caller supply an existing binding, subject or scope.
+Json public_action(MfaDeps &d, bool send, const Json &input, const std::optional<std::string> &project,
+                   const AuthRequestCtx &ctx) {
+	if (!input.is_object())
+		throw AppError(400, "Invalid MFA request");
+	Json mfa = Json::object(), destination = Json::object();
+	for (auto &[k, v] : input.items()) {
+		if (k == "mfaToken" || k == "method" || (!send && k == "code"))
+			mfa[k] = v;
+		else if (!send && (k == "code_challenge" || k == "target" || k == "client_id" || k == "code_audience") &&
+		         v.is_string())
+			destination[k] = v;
+		else
+			throw AppError(400, "Invalid MFA request");
+	}
+	auto deny = []() { throw AppError(401, "Invalid Composite destination"); };
+	auto frontend = lapilli::url::parse(d.config.frontend_url);
+	if (!project && (!frontend || frontend->origin() != ctx.origin))
+		deny();
+	parse_mfa_input(mfa);
+	auto method = require_mfa_method(mfa);
+	if (method == "onsite")
+		throw AppError(501, "onsite MFA is not available in this server build");
+	if (method == "email" && (!d.mail || !d.config.mfa_mail_configured))
+		throw AppError(501, "MFA email delivery is not available in this server build");
+	if (send)
+		return send_code(d, mfa, project);
+	if (str(mfa, "mfaToken").empty() || str(mfa, "code").empty())
+		throw AppError(400, "Invalid MFA request");
+	auto &challenge = get(destination, "code_challenge");
+	if (!is_pkce_s256_challenge(challenge))
+		throw AppError(400, "S256 code_challenge is required");
+	Json binding = {{"codeChallenge", challenge}};
+	if (!project) {
+		// An unscoped REST challenge is for the Cernere frontend alone.
+		if (destination.size() != 1)
+			deny();
+		binding["audience"] = "cernere";
+		binding["origin"] = ctx.origin;
+	} else {
+		auto client = str(destination, "client_id"), target = str(destination, "target");
+		if (client.empty() || target.empty())
+			throw AppError(400, "client_id and target are required");
+		if (destination.contains("code_audience") && destination.at("code_audience") != "service")
+			throw AppError(400, "Invalid authorization code audience");
+		auto url = lapilli::url::parse(target);
+		if (!url || !url->username.empty() || !url->password.empty())
+			deny();
+		auto dest = project_composite_target(d.db, d.config, client, target);
+		if (dest.key != *project)
+			deny();
+		registered_hub_url(dest.schema_definition, *project, d.config.is_development);
+		if (dest.schema_definition.contains("onsite_mfa") &&
+		    get(dest.schema_definition.at("onsite_mfa"), "required") != false)
+			throw AppError(501, "onsite MFA is not available in this server build");
+		binding["audience"] = "service";
+		binding["projectKey"] = *project;
+		binding["origin"] = url->origin();
+	}
+	return verify(d, mfa, binding, project, ctx);
+}
 Json verify(MfaDeps &mfa, const Json &input, const Json &binding, const std::optional<std::string> &project,
             const AuthRequestCtx &ctx) {
 	auto p = parse_mfa_input(input);

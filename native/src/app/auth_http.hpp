@@ -1,4 +1,5 @@
 #pragma once
+#include "app/mfa.hpp"
 // HTTP の認証 API (server/src/http/auth-handler.ts の handleAuthRoute と app.ts の classifyError / jsonResponse)。
 //
 // POST /api/auth/:action のうち、移したもの:
@@ -34,7 +35,7 @@ struct AuthRequestCtx {
 	std::string user_agent;
 	std::string action_proof;
 	std::string origin;
-	std::string hostname{}, cookie_header{}, rotation_id{};
+	std::string hostname{}, cookie_header{}, rotation_id{}, query{};
 };
 
 struct AuthDeps {
@@ -44,6 +45,7 @@ struct AuthDeps {
 	/** project-launch-credential が旧世代の /ws/project 接続を閉じるのに使う (無ければ閉じない)。 */
 	ProjectRegistry* projects = nullptr;
 	SessionRegistry* registry = nullptr;
+	MailSender mail{};
 };
 
 struct ClassifiedError {

@@ -8,6 +8,8 @@ struct Reply {
 	int close = 0;
 	std::string reason;
 };
+Json public_action(MfaDeps &, bool send, const Json &input, const std::optional<std::string> &project,
+                   const AuthRequestCtx &ctx);
 bool valid_ticket(AuthDeps &, const std::string &ticket);
 Reply process(AuthDeps &, const MailSender &, const std::string &ticket, const std::optional<std::string> &message);
 Json verify(MfaDeps &, const Json &input, const Json &binding, const std::optional<std::string> &project,

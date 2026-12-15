@@ -45,7 +45,7 @@ bool valid_declaration(const Json &d) {
 	return true;
 }
 // service-operation-policy.ts: a malformed list confers no operation capabilities.
-std::vector<std::string> operations(const Json &policies) {
+std::vector<std::string> operations(const Json &policies, bool *valid = nullptr) {
 	if (!policies.is_array() || policies.size() > 500)
 		return {};
 	static const std::regex name("[a-zA-Z][a-zA-Z0-9_.:-]{1,127}");
@@ -81,6 +81,7 @@ std::vector<std::string> operations(const Json &policies) {
 		if (risk != "read" && !explicit_key)
 			return {};
 	}
+	if (valid) *valid = true;
 	return out;
 }
 std::vector<std::string> caps(const Json &d) {
@@ -143,6 +144,15 @@ std::vector<Permission> effective(const Json &d, bool declared) {
 	return out;
 }
 } // namespace
+Json require_service_operation_policy(const Json &definition, const std::string &action) {
+	bool valid = false;
+	const auto &policies = field(definition, "service_operations");
+	operations(policies, &valid);
+	if (valid)
+		for (auto &policy : policies)
+			if (policy.at("action") == action) return policy;
+	throw AppError(403, "Service operation is not classified");
+}
 PermissionKeys denied_permission_keys(io::Database &db, const std::string &user, const std::string &service) {
 	auto rows =
 	    db.query("SELECT category_key FROM user_data_optouts WHERE user_id=$1 AND service_id=$2", {user, service});

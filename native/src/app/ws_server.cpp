@@ -836,7 +836,7 @@ private:
 				close_with(4001, "project session expired or revoked");
 				return;
 			}
-			ProjectCommandContext ctx{claims_.project_key, server_->deps.db, server_->deps.config, server_->deps.projects, server_->deps.redis};
+			ProjectCommandContext ctx{claims_.project_key, server_->deps.db, server_->deps.config, server_->deps.projects, server_->deps.redis, server_->deps.mail};
 			Json result = server_->deps.project_dispatcher.dispatch(ctx, module, action, payload);
 			Json reply = Json::object();
 			reply["type"] = "module_response";
@@ -918,6 +918,17 @@ private:
 			return handle_auth(std::move(req), "consent/ticket");
 		if (req.method() == http::verb::post && path == "/api/consent/decide")
 			return handle_auth(std::move(req), "consent/decide");
+		if (path.starts_with("/api/federation/") && path.size() > 16 && path.find('/',16) == std::string::npos && req.method() == http::verb::post)
+			return handle_auth(std::move(req), path.substr(5));
+		if (path.starts_with("/api/identity/")) {
+			const auto name = path.substr(14);
+			if ((req.method() == http::verb::get && (name == "roster" || name == "face-consent/policy" ||
+			     name == "face-consent/status" || name == "face-consents" || name == "face-revocations")) ||
+			    (req.method() == http::verb::post && (name == "face-consent" || name == "face-consent/revoke")))
+				return handle_auth(std::move(req), path.substr(5));
+			if (req.method() == http::verb::delete_ && name == "face-consent")
+				return handle_auth(std::move(req), "identity/withdraw");
+		}
 		if (auto action = auth_action(req)) return handle_auth(std::move(req), std::move(*action));
 		if (auto action = mfa_action(req)) return handle_mfa(std::move(req), std::move(*action));
 		if (req.method() == http::verb::get && std::string(req.target()).substr(0, std::string(req.target()).find('?')) == "/api/auth/me") {
@@ -966,7 +977,7 @@ private:
 		if (path.rfind(prefix, 0) != 0) return std::nullopt;
 		std::string action = path.substr(prefix.size());
 		if (action.empty()) return std::nullopt;
-		if ((action.starts_with("device/") || action.starts_with("composite/") || action.starts_with("action/") || action.starts_with("passkey/")) && action.back() != '/' &&
+		if ((action.starts_with("service/") || action.starts_with("device/") || action.starts_with("composite/") || action.starts_with("action/") || action.starts_with("passkey/")) && action.back() != '/' &&
 		    action.find('/', action.find('/') + 1) == std::string::npos) return action;
 		if (action.find('/') != std::string::npos && action != "exchange/self" && action != "code/exchange") return std::nullopt;
 		return action;
@@ -1024,6 +1035,10 @@ private:
 		if (const auto host = lapilli::url::parse("https://" + std::string(req[http::field::host]))) ctx.hostname = host->hostname;
 		ctx.cookie_header = std::string(req[http::field::cookie]);
 		ctx.rotation_id = std::string(req["x-cernere-rotation-id"]);
+		if (action.starts_with("identity/")) {
+			const std::string target(req.target());
+			if (auto pos = target.find('?'); pos != target.npos) ctx.query = target.substr(pos + 1);
+		}
 		if (action == "consent/ticket") {
 			const std::string target(req.target());
 			if (const auto pos = target.find('?'); pos != std::string::npos)
@@ -1033,7 +1048,7 @@ private:
 		auto self = shared_from_this();
 		auto request = std::make_shared<Request>(std::move(req));
 		asio::post(server_->pool(), [self, request, action = std::move(action), ctx = std::move(ctx)] {
-			AuthDeps deps{self->server_->deps.db, self->server_->deps.sessions, self->server_->deps.config, &self->server_->deps.projects, &self->server_->deps.registry};
+			AuthDeps deps{self->server_->deps.db, self->server_->deps.sessions, self->server_->deps.config, &self->server_->deps.projects, &self->server_->deps.registry, self->server_->deps.mail};
 			const std::string auth_header(request->base()[http::field::authorization]);
 			auto reply = std::make_shared<HttpReply>(action.empty() ? run_me_get(deps, auth_header)
 			                                                        : run_auth_route(deps, action, request->body(), auth_header, ctx));

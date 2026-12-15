@@ -102,7 +102,7 @@ hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない 
 | 2 | `assertRuntimeSecrets()` (JWT_SECRET 必須、端末セッションなら鍵) | 同上。`CERNERE_DEVICE_SESSIONS_ENABLED` が真なら `CERNERE_AUTH_SESSION_KEY` (base64url で 32 bytes) と `CERNERE_AUTH_SESSION_KEY_ID` を要求 |
 | 3 | workload 待受の設定検査・LISTEN_HOST (本番では必須) | LISTEN_HOST は同じ規則 (`core/client_ip`)。本番で未設定なら起動拒否 |
 | 4 | `runMigrations()` | `io/migrate` (同じ規則。§2.4) |
-| 5 | 顔の同意・失効の期限切れの削除 (起動時 1 回) | 段階 3 |
+| 5 | 顔の同意・失効の期限切れの整理 (起動時 1 回) | 段階 3 済 (365 日で失効指示、30 日を超えた指示を削除) |
 | 6 | `redis.connect()`、OIDC 鍵の読み込み | Redis は起動時に PING。OIDC は段階 3 |
 | 7 | `listen` (各 host) と workload の TLS 待受 | `app/ws_server` |
 | 8 | タイマー: 通知の outbox (5 s)、承認待ちのまとめ (15 min)、会場チャレンジの掃除 (1 h)、VOB token の掃除 (1 h) | 段階 3〜4 (Asio の steady_timer) |
@@ -129,10 +129,10 @@ hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない 
 | `ratelimit:{key}` | EVAL (INCR + 初回 EXPIRE)、GET | 1 (済: `check_rate_limit` / `is_rate_limited` / `record_rate_limit_hit`) |
 | `mfa-limit:*`・`mfa-ticket:*`・`mfa-mail:*`・`mfa-setup:*`・`mfa-onsite*:*` | SET EX (NX)、GET、EVAL (比較して DEL ほか) | 2 |
 | `oidc:req/code/at:*` | SET EX、GET、DEL、GETDEL | 3 |
-| `authcode:*`・`auth_session:*`・`composite-*:*`・`consent-ticket:*` | SET EX (NX / KEEPTTL)、GET、GETDEL、EVAL | 2 |
+| `authcode:*`・`auth_session:*`・`composite-*:*`・`consent-ticket:*` | SET EX (NX / KEEPTTL)、GET、GETDEL、EVAL | 2〜3 (grant・session・operation まで) |
 | `passkey:*`・`action-auth:challenge:*`・`action-proof:*`・`recovery-ceremony:*`・`device_challenge:*` | SET EX、GETDEL、DEL、SET KEEPTTL、EVAL | 3 |
 | `oauthlink:*`・`googleoidc:*`・`edge:identity:*`・`enterprise-session:*` | SET EX、GET、GETDEL | 3 |
-| `federation:join:*` | SET PX (NX)、GET、GETDEL、DEL | 3 |
+| `federation:join:*` | SET PX (NX)、GET、GETDEL、DEL、EVAL | 3 済 |
 | `mcp:oauth:*` | SET EX、GET、DEL、GETDEL | 3 |
 | `project_data:{user}:{project}` | GET、SET EX 300、DEL、SCAN MATCH + 複数 DEL | 2 |
 
@@ -171,19 +171,19 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `GET /health` | なし | 1 (済) |
 | 404 JSON・CORS (`FRONTEND_URL`、資格情報つき)・OPTIONS | — | 1 (済: 404 / OPTIONS) |
 | `GET /.well-known/cernere-public-key` | なし | 2 (済) |
-| `POST /api/auth/:action` (login [client/project credentials]・refresh★・logout★・verify・exchange★・me・link★/unlink★・composite-session-code・project-token・project-launch-credential★・service-token。register は 410) | 各種 | 2 (済: register・login・refresh・logout・verify・me・service-token・project-token・project-launch-credential。exchange は consent が要るので 3、残りは 501) |
+| `POST /api/auth/:action` (login [client/project credentials]・refresh★・logout★・verify・exchange★・me・link★/unlink★・composite-session-code・project-token・project-launch-credential★・service-token。register は 410) | 各種 | 2 (済: register・login・refresh・logout・verify・me・service-token・project-token・project-launch-credential。段階 3 で exchange・composite-session-code 済、link / unlink は 501) |
 | `GET /api/auth/me` | JWT | 2 (済) |
-| `POST /api/auth/service/:action` (bind・check・revoke★・authorize・consume★・upload 系・delegate 系・identity 系) | ProjTok + PASETO | 3 (exchange が作る composite grant・action proof の permit・consent の権限の上に立つので、それらと一緒に移す。今は 404) |
+| `POST /api/auth/service/:action` (bind・check・revoke★・authorize・consume★・upload 系・delegate 系・identity 系) | ProjTok + PASETO | 3 (bind / check / revoke / authorize / consume・identity 系は移植済み。upload と delegate 系は 501) |
 | `POST /api/auth/exchange/self`・`/api/auth/code/exchange` | Origin + PKCE / ExportAuth | 2 (済) |
-| `POST /api/auth/composite/:action` (mfa-verify・mfa-send-code。login/register は 410) | MFA ticket | 3 (login / register は 410、MFA は公開入口を 501 に固定。§4 参照) |
+| `POST /api/auth/composite/:action` (mfa-verify・mfa-send-code。login/register は 410) | MFA ticket | 3 (login / register は 410。MFA は本人用 Origin、project は認証済み WS。§4 参照) |
 | `/api/auth/mfa/*` (status・send-code・verify・onsite・manage・totp・email) | JWT / MFA ticket | 2 (済: status・send-code・verify・manage/begin (パスワード)・manage/verify・manage/send-code・totp/*・email/*。action proof での manage/begin は段階 3 で移植済み。onsite/start は 501) |
 | `POST /api/auth/passkey/:action` (signup・login・composite・device-register・recovery・device-proof・register・pairing・list・delete★・recovery-code) | 各種 + Proof | 3 (済: register・login の begin / finish、list、delete、device-link / register / pairing、管理者発行の recovery-begin / finish。残りは 501) |
 | `POST /api/auth/action/:phase` | JWT (パスキー) | 3 (済: begin / finish) |
 | `POST /api/auth/device/:action` | 端末 Cookie / JWT | 3 (browser の session / logout / list。revoke / revoke-all は 403 で WS を要求) |
-| `/api/identity/face-consent*`・`face-revocations`・`roster` | JWT / ToolScope / ExportAuth | 3 |
+| `/api/identity/face-consent*`・`face-revocations`・`roster` | JWT / ToolScope / ExportAuth | 3 済 |
 | `/api/admin/onsite-kiosks*`・`/api/mfa/onsite/attestations`・`/api/auth/composite-onsite/*` | Admin / ProjScope / JWT | 3 |
 | `/api/auth/venue-registration/*` | なし / ProjScope | 3 |
-| `POST /api/federation/:action` | なし / JWT + Proof | 3 |
+| `POST /api/federation/:action` | なし / JWT + Proof | 3 (既存アカウント同士の参加・招待・主変更・脱退。新規端末の登録完了は未移植) |
 | GET `/api/consent/ticket`・POST `/api/consent/decide` | 本人 JWT または browser ticket + 自社 Origin | 3 (project の入力項目付きも対応。OIDC は 501) |
 | `/auth/{github,google,discord}/callback` (login は廃止済みで常にエラー) | OAuth state | 3 |
 | OIDC: `/.well-known/openid-configuration`・`oauth-authorization-server`・`jwks.json`、`/oidc/{authorize,token,register,introspect,revoke,userinfo}`、`/oidc/mcp/refresh/challenge`、`/api/auth/oidc/{request,approve,deny}` | client 認証 / Bearer / JWT | 3 |
@@ -200,7 +200,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `/auth` ゲストの `auth.mfa-verify` / `mfa-send-code` (昇格) | MFA | 2 (済) |
 | `/auth` モジュール: `profile`・`user` (get/search/get_profile)・`organization`・`member`・`project_definition`・`org_project`・`managed_project` (読み出し)・`security_event`・`device_session`・`user_access` (本人) | 一般 | 2 (済: profile・user・security_event・user_access (decide は段階 3 で移植)・device_session.list (revoke / revoke_all は段階 3 で移植)・project_definition・org_project・managed_project の list / get。段階 3 で project_definition.delete・org_project.disable・managed_project.open_url / definition_history・organization.delete・member.remove / update_role も移植。残りは 501) |
 | `/auth` モジュール: `login_alert`・`account_recovery`・`enterprise`・`discord_bot`・`oidc_client`・`oidc_keys`・`mcp_connector`・`mcp_grant`・`mcp_device`・`edge_idp`・`consent`・`signup_fields`・`workload_authority`・`glab_membership`・破壊的な `managed_project` / `user.delete_account` | 管理・Proof | 3〜4 (project の consent.list / get / decide / revoke、signup_fields.for_return / save、user.delete_account、account_recovery.issue / revoke / freeze、managed_project.update_schema / delete / rotate_secret を移植) |
-| `/ws/project` (ProjTok、`request_id` つき要求、期限で 4001) | project 間の連携 (`managed_project.*`・`profile.*`・`auth.*`・`enterprise.*`・`voluptas_survey.*`・`managed_relay.*`) | 2 (済: 接続・認証・期限と credential 入れ替えでの 4001・ping・`managed_project.verify_token`。段階 3 で list_registrations・get_user_permissions・identity claim 正引き / 逆引き・profile.get / update・OAuth token の保存 / 取得 / 一覧 / 削除・user data の取得 / 保存 / 削除 / 一覧・managed_relay・voluptas_survey・update_schema・auth.passkey-login-begin / finish まで移した。login / register と passkey-signup は廃止応答。auth.mfa-verify / mfa-send-code・auth.edge_assertion・enterprise.* は 501) |
+| `/ws/project` (ProjTok、`request_id` つき要求、期限で 4001) | project 間の連携 (`managed_project.*`・`profile.*`・`auth.*`・`enterprise.*`・`voluptas_survey.*`・`managed_relay.*`) | 2 (済: 接続・認証・期限と credential 入れ替えでの 4001・ping・`managed_project.verify_token`。段階 3 で list_registrations・get_user_permissions・identity claim 正引き / 逆引き・profile.get / update・OAuth token の保存 / 取得 / 一覧 / 削除・user data の取得 / 保存 / 削除 / 一覧・managed_relay・voluptas_survey・update_schema・auth.passkey-login-begin / finish まで移した。login / register と passkey-signup は廃止応答。auth.mfa-verify / mfa-send-code は §4 の条件で対応。auth.edge_assertion・enterprise.* は 501) |
 | `/auth/composite-ws` (ticket、device / verify_code / resend) | 合成ログイン | 3 (既存の ticket を消費。未信頼端末はメール送信手段が必要) |
 
 ## 4. 安全の対応表 (既存の防御 → C++)
@@ -351,10 +351,28 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 - 合成ログイン (`app/composite`):
   - Node の compositeMfaVerify は宛先検証で code_challenge (project では client_id と target も) を要求し、
     同じ入力を strict な parseMfaInput が拒否する。公開 HTTP / project WS の mfa-verify と mfa-send-code は
-    501 を維持。内部では検査済みの宛先と MFA 入力を分けて ticket 発行から WS 消費まで検査する。
+    C++ で宛先と MFA 入力を分離する。旧 Node への変更は不要。送信時は mfaToken / method のみ、
+    照合時はこれに code を加え、宛先は S256 の challenge、project の場合は登録済み client_id と target、
+    任意の code_audience=service だけを許す。本人用 HTTP は FRONTEND_URL の Origin と完全一致し、
+    projectKey が無い ticket に限定。project は接続資格情報、ticket、宛先の project が一致すること。
+    kiosk・現地 MFA と配送手段が無い email は受け付けない。TOTP は同じ step を再利用できない。
+    この入口は既に発行されている composite MFA ticket を受け取る。廃止済みのパスワード入口は復活させない。
   - ticket と端末確認コードの遷移を Redis で比較して更新する。登録済み端末の判定では Node の hash に加え、
     正規化した machine_info と browser_info も一致させる。Node の JSON.stringify のキー指定では OS 等が
     hash に入らないため。確認コードはログに出さず、配信手段が無い場合は認証を完了しない。
+- サービス (`app/service`):
+  - 認可コードを利用者 JWT と分離し、登録 hub 宛ての PASETO と 900 秒の grant を発行する。
+    現在の project 世代、元の本人セッション、連携番号、role、同意日時、identity.basic を毎回確認する。
+    現地 MFA が必要な project は拒否する。セッション失効は Redis に元の有効期限まで残す。
+    操作 permit は requestId を予約し、対象と内容を含む JSON の SHA-256 に結び付けて 30 秒、GETDEL で一度だけ消費する。
+  - identity 系の 4 操作は明示同意と定義済みのリスク区分も必須。操作対象は元のアカウントに限定する。
+- 連携 (`app/federation_http`):
+  - 招待と要求は 600 秒。Redis の更新時に元のレコードを比較し、有効期限を延長しない。承認・参加の操作証明を分ける。
+    DB で参加、主の交代、脱退、監査と通知を同じトランザクションで処理する。
+    サービス利用先の表示は DB の値を直接読み、名称は UTF-8 順。Node の localeCompare と順序が異なる場合がある。
+- 顔認証の同意と施設名簿 (`app/identity`):
+  - 同意の変更と監査を同じトランザクションに含める。失効の集計には更新された行を使う。
+    失効指示の since は ISO 日時のみ。名簿は権限確認後に頭文字、番号末尾、所属 role を返す。画像や特徴量は扱わない。
 - 端末・復旧 (`app/device`・`app/pairing`・`app/recovery`):
   - browser のみ。native および proof 付きの端末行は Cookie / JWT で受け付けない。
     パスキーのカウンタ更新、端末登録、JWT 発行は同一トランザクション。更新時には利用者、端末の順にロックする。
@@ -376,7 +394,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | 0 | 調査・棚卸し (この文書)・ビルド基盤 (CMake・Lapilli・Lorica)・テスト枠 | ✅ |
 | 1 | 設定・JWT HS256・Redis (RESP2)・libpq プール・migration ランナー (`cernere-migrate`)・`/auth` WS の接続 / ping・pong / ゲスト枠 / relay / dispatch の骨組み・`operation_logs`・`/health`・404 | ✅ (このコミット) |
 | 2 | ✅ PASETO v4.public (署名 + 検証 + 鍵の読み込み・入れ替え)・✅ bcrypt・`/api/auth/*` (✅ register・✅ login・✅ refresh・✅ logout・✅ verify・✅ me・✅ `/.well-known/cernere-public-key`・✅ service-token・✅ project-token (onsite MFA の project を除く)・✅ project-launch-credential・✅ exchange/self・✅ code/exchange)・✅ secret-box・MFA (✅ TOTP・✅ メールの照合 (送信は 3)・✅ REST・✅ ゲストの昇格。composite は composite-ws と一緒に 3)・`/ws/project` (✅ 接続・認証・4001・verify_token)・一般の `/auth` モジュール (✅ profile・✅ user (delete_account を除く)・✅ security_event・✅ user_access (decide を除く)・✅ device_session.list・✅ project_definition・✅ org_project・✅ managed_project の読み出し) | ✅ (consent・federation・passkey を土台にする部分は 3 へ移した: `/ws/project` の残りのコマンド・composite の MFA・端末セッション) |
-| 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・端末セッション (`/api/auth/device/*` と `deviceId` つきのトークン)・`/ws/project` の残りのコマンド・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent (と、その上に立つ `/api/auth/exchange`・`/api/auth/service/*`)・identity / face・onsite / venue・composite-ws・メール (SES / SMTP)・OAuth 連携・管理モジュール | 進行中 (WebAuthn 基盤・通常の登録 / ログイン・一覧 / 削除・action proof・MFA 管理済み。browser 端末・ペアリング・管理者復旧・composite-ws・project の同意と連携の主の解決・project WS は §3 と §4 の範囲まで) |
+| 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・端末セッション (`/api/auth/device/*` と `deviceId` つきのトークン)・`/ws/project` の残りのコマンド・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent (と、その上に立つ `/api/auth/exchange`・`/api/auth/service/*`)・identity / face・onsite / venue・composite-ws・メール (SES / SMTP)・OAuth 連携・管理モジュール | 進行中 (WebAuthn 基盤・通常の登録 / ログイン・一覧 / 削除・action proof・MFA 管理済み。browser 端末・ペアリング・管理者復旧・composite-ws と公開 MFA・service・連携・顔の同意・project WS は §3 と §4 の範囲まで) |
 | 4 | VOB (Discord)・GLab (GitHub App / webhook)・workload の TLS 待受・enterprise (Cloudflare Access)・通知の outbox と定期処理・Vestigium C++・切り替えと Node 版の撤去 | 未着手 |
 
 各段階で、対応する vitest のテストを ctest に移す (段階 1 で移したものは §5.1)。
@@ -431,14 +449,19 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `tests/project/update-schema-partial-meta.test.ts`・`credentials.test.ts`・`tests/signup-fields/declaration.test.ts` (一部) | `app_consent_tests`・`live_ws_tests` | Node 生成の既定値 15 例・管理者所有項目、列追加と論理削除、版・共有許可・履歴・秘密値更新 |
 | `tests/auth/action-policy.test.ts`・`tests/org/role-policy.test.ts` (一部) と device-command / deleteUserAccount | `live_ws_tests` | 組織の役割、端末と全端末の失効、組織所有者の拒否、退会・連携解散と施設への失効指示 |
 | `tests/ws/project-dispatch-passkey.test.ts`・`tests/auth/passkey-public-error.test.ts` (一部) | `live_ws_tests` | project に固定した login challenge、公開エラー、パスワードと埋め込み登録の終了応答 |
-| `tests/auth/composite-ws-url.test.ts` と auth-session / identity-verification | `live_ws_tests` | URL・指紋の Node 生成値、TOTP から内部発行、WS 再接続・再送・回数制限・同意・失効・code 消費 |
+| `tests/auth/composite-ws-url.test.ts` と auth-session / identity-verification | `live_ws_tests` | URL・指紋の Node 生成値、公開 project WS で TOTP を照合して発行、WS 再接続・再送・回数制限・同意・失効・code 消費 |
 | `tests/auth/session-keys.test.ts`・`device-rotation.test.ts`・`device-token.test.ts`・`tests/http/device-handler.test.ts` (一部) | `core_env_tests`・`live_http_tests` | 鍵の必須条件、HKDF、Origin、Cookie 発行と更新、再送、競合、失効 |
 | device-pairing / registration-grant / account_recovery (専用 vitest なし) | `live_http_tests`・`live_ws_tests` | 候補の承認・拒否、証明、復旧許可の発行・撤回、復旧後の旧セッション失効 |
+| `tests/http/composite-exchange.test.ts`・`composite-service-handler.test.ts`・`tests/auth/composite-session-store.test.ts` (一部) | `live_http_tests` | PKCE、世代、紐付け、許可の一回性、同意変更、epoch と失効 |
+| `tests/http/composite-identity-handler.test.ts` (一部) | `live_http_tests` | 利用者を指定する入力の拒否、本人の組織一覧と permit 再利用拒否 |
+| `tests/federation/join-request.test.ts`・`policy.test.ts` (一部) | `live_http_tests` | 既存アカウントの申請・参加、二者の証明、版競合、主変更、解散 |
+| `tests/http/face-consent-handler.test.ts`・`face-revocation-handler.test.ts`・`tests/identity/face-consent-guard.test.ts` (一部) | `live_http_tests` | 規約、所属、本人、代理人、現在の scope、失効と監査、名簿の最小表示 |
+| composite MFA の C++ 公開経路 | `live_http_tests`・`live_ws_tests` | 模擬メール、TOTP、出所、用途、別利用者、別 project、宛先、期限切れと再送 |
 
 段階 2 の結果: 外部に繋がない 14 本 + 実際の Redis / Postgres を使う 4 本、計 18 本が通常のビルドと
 `-DCR_SANITIZE=address,undefined` の両方ですべて通る (警告 0)。
 
-段階 3 の途中結果: 外部に繋がない 16 本 + live 4 本、計 20 本 (内部 167 件)。通常と `-DCR_SANITIZE=address,undefined` の両方で全件通過、スキップ 0、警告 0。
+段階 3 の途中結果: 外部に繋がない 16 本 + live 4 本、計 20 本 (内部 171 件)。通常と `-DCR_SANITIZE=address,undefined` の両方で全件通過、スキップ 0、警告 0。
 `tests/webauthn_samples.mjs` は Node 側の依存を置いた作業ディレクトリにコピーして実行し、
 公開情報だけの `webauthn_samples.hpp` を生成する。通常の CTest に Node は不要。
 `node native/tests/signup_samples.mjs` (Node 24、server の zod が必要) は GLab の宣言を使い、表示と入力 8 例の
@@ -458,6 +481,11 @@ Node 24 の `native/tests/composite_samples.mjs` と `session_key_sample.mjs` �
 隔離 Redis で C++ 内部発行 → Node getAuthSession、Node createAuthSession → C++ WS → Node AuthCodeStore を確認。
 Node の認証状態読み出しには隔離 PostgreSQL 用アダプターを使用。Node の署名と操作証明で C++ のペアリングを承認し、
 C++ の Cookie と DB の hash を Node session-keys で照合した。Node の導出値で DB を更新し、C++ の再送と logout も確認した。
+`node native/tests/face_policy_sample.mjs > native/src/app/face_policy.hpp` で Node の規約データを再生成する。
+隔離環境で Node の issueMfaTicket と TOTP から、本人用の公開 HTTP → /auth/composite-ws → exchange/self と
+認証済み /ws/project → /auth/composite-ws → service 交換を確認した。Node の AuthCodeStore から
+C++ の service 交換・bind → Node の grant 読み取り・失効、操作 permit の双方向消費を確認した。
+連携も Node の JoinRequestStore と C++ で招待・要求を相互に読み取った。観測用 augur-inject は試験用コピーからのみ除いた。
 相互確認は Node の該当モジュール単位で、CTest の本数には含めない。
 
 ## 6. 切り替え方 (並行稼働)

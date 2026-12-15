@@ -1,4 +1,5 @@
 #pragma once
+#include "app/mfa.hpp"
 // /ws/project の要求の分配 (server/src/ws/project-dispatch.ts) と、project トークンの検証
 // (ws/project-handler.ts resolveProjectWsAuth・project/project-credential-state.ts)。
 //
@@ -26,6 +27,7 @@ struct ProjectCommandContext {
 	const Config& config;
 	ProjectRegistry& projects;
 	io::Redis& redis;
+	MailSender mail{};
 };
 
 using ProjectHandler = std::function<Json(ProjectCommandContext& ctx, const Json& payload)>;

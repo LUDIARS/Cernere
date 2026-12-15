@@ -5,7 +5,7 @@ struct ActionTarget {
 	std::string user, binding, action, resource;
 };
 std::string http_action_binding(const std::string &token);
-Json issue_action_proof(io::Redis &, const ActionTarget &);
+Json issue_action_proof(io::Redis &, const ActionTarget &, int seconds = 300);
 void consume_action_proof(io::Redis &, const std::string &proof, const ActionTarget &);
 HttpReply passkey_route(AuthDeps &, const std::string &path, const std::string &body, const std::string &header,
                         const AuthRequestCtx &);

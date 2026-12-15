@@ -4,6 +4,7 @@
 
 namespace cr::app {
 using PermissionKeys = std::set<std::string>;
+Json require_service_operation_policy(const Json &definition, const std::string &action);
 PermissionKeys denied_permission_keys(io::Database &, const std::string &user, const std::string &service);
 Json project_permissions(const Json &definition, const PermissionKeys &granted, const PermissionKeys &denied,
                          const PermissionKeys &optouts);

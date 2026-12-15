@@ -1,3 +1,7 @@
+#include "app/identity.hpp"
+#include "app/composite.hpp"
+#include "app/service.hpp"
+#include "app/federation_http.hpp"
 #include "app/device.hpp"
 #include "app/consent_flow.hpp"
 #include "app/auth_http.hpp"
@@ -735,7 +739,7 @@ HttpReply logout(AuthDeps& d, const Json& p) {
 
 // Node 版にあって、この版でまだ移していない action。
 const std::vector<std::string> unported_actions = {
-    "exchange", "link", "unlink", "composite-session-code",
+    "link", "unlink",
 };
 
 } // namespace
@@ -818,11 +822,18 @@ ClassifiedError classify_error(const std::exception& err, bool is_development) {
 HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std::string& body,
                             const std::string& auth_header, const AuthRequestCtx& ctx) {
 	if (action == "consent/ticket" || action == "consent/decide") return consent_route(deps, action, body, auth_header, ctx);
+	if (action == "exchange") return service::exchange(deps, parse_body(body), auth_header);
+	if (action == "composite-session-code") return service::session_code(deps, parse_body(body), auth_header);
+	if (action.starts_with("service/")) return service::authority(deps, action.substr(8), body, auth_header);
+	if (action.starts_with("identity/")) return identity::route(deps, action.substr(9), body, auth_header, ctx.query);
+	if (action.starts_with("federation/")) return federation_route(deps, action.substr(11), body, auth_header, ctx);
 	if (action.starts_with("device/")) return browser_device::route(deps, action.substr(7), auth_header, ctx);
 	if (action.starts_with("composite/")) {
 		if (action == "composite/login" || action == "composite/register") return retired_login_result("password");
-		if (action == "composite/mfa-verify" || action == "composite/mfa-send-code")
-			throw AppError(501, "auth action '" + action + "' is not available in this server build");
+		if (action == "composite/mfa-verify" || action == "composite/mfa-send-code") {
+			MfaDeps mfa{deps.db, deps.sessions.redis(), deps.config, deps.mail};
+			return ok(composite::public_action(mfa, action == "composite/mfa-send-code", parse_body(body), std::nullopt, ctx));
+		}
 		throw AppError(404, "Unknown composite action: " + action.substr(10));
 	}
 	if (action.starts_with("action/") || action.starts_with("passkey/")) return passkey_route(deps, action, body, auth_header, ctx);
