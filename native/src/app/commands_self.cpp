@@ -1,3 +1,4 @@
+#include "lapilli/crypto.hpp"
 #include "app/device.hpp"
 #include "app/recovery.hpp"
 #include "app/signup_fields.hpp"
@@ -566,6 +567,64 @@ Json revoke_all(CommandContext &ctx, const Json &) {
 	return Json{{"revoked", count}};
 }
 
+// notify/alert-targets.ts. Delivery is unavailable, but existing pending targets
+// from the shared database can be verified while the linked address still matches.
+Json alert_list(CommandContext &ctx, const Json &) {
+	auto links = ctx.db.query("SELECT discord_id,google_verified_email FROM users WHERE id=$1", {ctx.user_id});
+	if (links.empty()) throw AppError(401, "User not found");
+	const auto &u = links.rows.front();
+	auto targets = Json::array();
+	auto rows = ctx.db.query("SELECT channel,verified_at,degraded_at FROM login_alert_targets "
+	                         "WHERE user_id=$1 AND removed_at IS NULL", {ctx.user_id});
+	for (const auto &r : rows.rows)
+		targets.push_back(Json{{"channel", *r[0]}, {"verified", bool(r[1])}, {"degraded", bool(r[2])}});
+	return Json{{"targets", targets}, {"linked", {{"discord", !u[0].value_or("").empty()},
+	                                             {"google", !u[1].value_or("").empty()}}}};
+}
+Json alert_change(CommandContext &ctx, const Json &p, bool remove) {
+	if (!p.is_object() || p.size() != (remove ? 1u : 2u) || !p.contains("channel") ||
+	    (p.at("channel") != "discord" && p.at("channel") != "google") ||
+	    (!remove && (!p.contains("code") || !p.at("code").is_string() || p.at("code").get<std::string>().size() > 16)))
+		throw AppError(400, remove ? "channel must be discord or google" : "channel and code are required");
+	auto channel = p.at("channel").get<std::string>();
+	auto code = remove ? std::string{} : p.at("code").get<std::string>();
+	if (!remove && (code.size() != 6 || code.find_first_not_of("0123456789") != std::string::npos))
+		throw AppError(400, "Enter the 6-digit code");
+	bool changed = false, mismatch = false;
+	ctx.db.transaction([&](io::Database &tx) {
+		auto user = tx.query("SELECT discord_id,google_verified_email FROM users WHERE id=$1 FOR UPDATE", {ctx.user_id});
+		if (user.empty()) throw AppError(401, "User not found");
+		auto rows = tx.query("SELECT id,verified_at,verification_digest,address,"
+		                     "(verification_expires_at>clock_timestamp() AND verification_attempts<5) "
+		                     "FROM login_alert_targets WHERE user_id=$1 AND channel=$2 AND removed_at IS NULL FOR UPDATE",
+		                     {ctx.user_id, channel});
+		if (remove && rows.empty()) return;
+		if (rows.size() != 1) throw AppError(401, "The code has expired; send a new one");
+		const auto &r = rows.rows.front();
+		Json detail{{"channel", channel}};
+		if (remove) {
+			if (r[1]) record_security_event(tx, ctx.user_id, "alert_target.removed", detail);
+			tx.query("UPDATE login_alert_targets SET removed_at=now() WHERE id=$1", {r[0]});
+		} else {
+			const auto &address = user.rows.front()[channel == "discord" ? 0 : 1];
+			if (r[1] || !r[2] || address.value_or("").empty() || address != r[3] || r[4] != "t")
+				throw AppError(401, "The code has expired; send a new one");
+			auto digest = lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw(*r[0] + ":" + code));
+			if (!lapilli::crypto::constant_time_equal(*r[2], digest)) {
+				tx.query("UPDATE login_alert_targets SET verification_attempts=verification_attempts+1 WHERE id=$1", {r[0]});
+				mismatch = true;
+				return; // Commit the failed attempt before returning an error.
+			}
+			record_security_event(tx, ctx.user_id, "alert_target.added", detail);
+			tx.query("UPDATE login_alert_targets SET verified_at=now(),verification_digest=NULL,"
+			         "verification_expires_at=NULL,degraded_at=NULL WHERE id=$1", {r[0]});
+		}
+		changed = true;
+	});
+	if (mismatch) throw AppError(401, "The code does not match");
+	return Json{{remove ? "removed" : "verified", changed}};
+}
+
 Json device_session_list(CommandContext &ctx, const Json &) {
 	Json out = Json::object();
 	out["enabled"] = ctx.config.device_sessions_enabled;
@@ -647,6 +706,10 @@ void register_commands(Dispatcher& d) {
 	d.add("user_access", "withdraw", user_access_withdraw);
 	d.add("user_access", "list", user_access_list);
 
+	d.declare_module("login_alert", "Unknown login_alert action", false, {"start"});
+	d.add("login_alert", "list", alert_list);
+	d.add("login_alert", "remove", [](CommandContext &ctx, const Json &p) { return alert_change(ctx, p, true); });
+	d.add("login_alert", "verify", [](CommandContext &ctx, const Json &p) { return alert_change(ctx, p, false); });
 	d.declare_module("device_session", "Unknown device session action", false, {});
 	d.add("device_session", "revoke", revoke_device);
 	d.add("device_session", "revoke_all", revoke_all);

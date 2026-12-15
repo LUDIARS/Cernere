@@ -129,6 +129,7 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
                           const std::string& action, const Json& payload, const std::string& proof) {
 	const std::string method = method_name(module, action);
 	Json params = payload.is_null() ? Json::object() : payload;
+	if (module == "login_alert" && params.contains("code")) params["code"] = "[REDACTED]";
 	if ((module == "consent" || module == "signup_fields") && params.contains("fields")) params["fields"] = "[REDACTED]";
 	if (module == "signup_fields" && params.contains("returnTo")) params["returnTo"] = "[REDACTED]";
 	try {
@@ -145,6 +146,8 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
 		}
 		// Only consume proofs for commands implemented by this build. Never put the proof into audit params.
 		std::string resource;
+		const bool alert_remove = module == "login_alert" && action == "remove";
+		if (alert_remove) resource = cmd::require_str(payload, "channel");
 		if (module == "account_recovery" && (action == "issue" || action == "freeze" || action == "revoke"))
 			resource = cmd::require_str(payload, action == "revoke" ? "grantId" : "userId");
 		if (module == "organization" && action == "delete") resource = cmd::require_str(payload, "organizationId");
@@ -167,10 +170,10 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
 			resource = cmd::require_str(payload, "subjectKind");
 			resource += ":" + cmd::require_str(payload, "subjectKey");
 		}
-		if (!resource.empty() || (module == "device_session" && action == "revoke_all") ||
+		if (alert_remove || !resource.empty() || (module == "device_session" && action == "revoke_all") ||
 		    (module == "user" && action == "delete_account")) {
 			if (user_id.empty() || session_id.empty()) throw AppError(403, "Action authentication required");
-			consume_action_proof(sessions_.redis(), proof, {user_id, "ws:" + session_id, module + "." + action, resource});
+			consume_action_proof(sessions_.redis(), proof, {user_id, "ws:" + session_id, alert_remove ? "login_alert.manage" : module + "." + action, resource});
 		}
 		CommandContext ctx{user_id, session_id, db_, sessions_, config_, projects_};
 		Json result = execute(ctx, module, action, payload);

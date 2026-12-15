@@ -1768,3 +1768,42 @@ LAPILLI_TEST("/auth managed_project: admin registration, atomic validation, coll
 	w.db.query("UPDATE managed_projects SET is_active=false WHERE key='Livews-proj'");
 	LAPILLI_CHECK(error_of(run()).find("reactivation") != std::string::npos);
 }
+
+LAPILLI_TEST("login_alert: Node digest, persistent attempts, linked address, scoped removal and outbox") {
+	auto &w = world();
+	Client c;
+	c.connect(w.port, "/auth?token=" + w.live_token(user_admin, "admin"));
+	auto sid = c.read().at("session_id").get<std::string>();
+	Json channel{{"channel", "google"}};
+	LAPILLI_CHECK(error_of(request(c, "login_alert", "start", channel)).find("not available") != std::string::npos);
+	w.db.query("UPDATE users SET google_verified_email='linked@example.test' WHERE id=$1", {user_admin});
+	// Node crypto SHA-256(targetId + ':' + '012345').digest('base64url')
+	w.db.query("INSERT INTO login_alert_targets(id,user_id,channel,address,verification_digest,verification_expires_at) "
+	           "VALUES('33333333-0000-4000-8000-000000000001',$1,'google','old@example.test',"
+	           "'Bg-hAYrYNT6hD-elIvPTktIAr3yvQquQ3naqLXIvV4Y',now()+interval '10 minutes')", {user_admin});
+	auto verify = [&](const char *code) { return request(c, "login_alert", "verify", Json{{"channel","google"},{"code",code}}); };
+	LAPILLI_CHECK(error_of(verify("012345")) == "The code has expired; send a new one");
+	w.db.query("UPDATE login_alert_targets SET address='linked@example.test' WHERE user_id=$1", {user_admin});
+	for (int i=0; i<5; ++i) LAPILLI_CHECK(error_of(verify("987654")) == "The code does not match");
+	LAPILLI_CHECK(error_of(verify("012345")) == "The code has expired; send a new one");
+	LAPILLI_CHECK(w.db.query("UPDATE login_alert_targets SET verification_attempts=0 WHERE user_id=$1 "
+	                         "AND verification_attempts=5 RETURNING id", {user_admin}).size()==1);
+	LAPILLI_CHECK(verify("012345").at("payload").at("verified")==true);
+	LAPILLI_CHECK(error_of(verify("012345")) == "The code has expired; send a new one");
+	auto view = request(c, "login_alert", "list").at("payload");
+	LAPILLI_CHECK(view.at("linked").at("google")==true && view.at("targets").at(0).at("verified")==true);
+	LAPILLI_CHECK(view.dump().find("example.test")==std::string::npos);
+	LAPILLI_CHECK(error_of(request(c, "login_alert", "remove", channel))=="Action authentication required");
+	auto proof = [&](const std::string &resource) {
+		return app::issue_action_proof(w.redis, {user_admin,"ws:"+sid,"login_alert.manage",resource}).at("proof").get<std::string>();
+	};
+	LAPILLI_CHECK(!error_of(request(c,"login_alert","remove",channel,proof("discord"))).empty());
+	auto valid = proof("google");
+	LAPILLI_CHECK(request(c,"login_alert","remove",channel,valid).at("payload").at("removed")==true);
+	LAPILLI_CHECK(!error_of(request(c,"login_alert","remove",channel,valid)).empty());
+	LAPILLI_CHECK(request(c,"login_alert","list").at("payload").at("targets").empty());
+	LAPILLI_CHECK(w.db.query("SELECT e.kind FROM notification_outbox o JOIN security_events e ON e.id=o.event_id "
+	                         "WHERE e.user_id=$1 AND e.kind='alert_target.removed' AND o.target_ref='linked@example.test'",
+	                         {user_admin}).size()==1);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM operation_logs WHERE method LIKE '%login_alert%' AND params::text ~ '012345|987654'").empty());
+}
