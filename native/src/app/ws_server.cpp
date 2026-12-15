@@ -926,6 +926,8 @@ private:
 			return handle_auth(std::move(req), "venue/start");
 		if (req.method() == http::verb::post && path == "/api/auth/venue-registration/attestations")
 			return handle_auth(std::move(req), "venue/attestations");
+		if (req.method() == http::verb::get && path == "/api/admin/projects/schema-export")
+			return handle_auth(std::move(req), "admin/schema-export");
 		constexpr std::string_view kiosks = "/api/admin/onsite-kiosks";
 		if (path == kiosks && (req.method() == http::verb::get || req.method() == http::verb::post)) {
 			bool list = req.method() == http::verb::get;
@@ -1052,7 +1054,7 @@ private:
 		if (const auto host = lapilli::url::parse("https://" + std::string(req[http::field::host]))) ctx.hostname = host->hostname;
 		ctx.cookie_header = std::string(req[http::field::cookie]);
 		ctx.rotation_id = std::string(req["x-cernere-rotation-id"]);
-		if (action.starts_with("identity/") || action == "venue/status") {
+		if (action.starts_with("identity/") || action == "venue/status" || action == "admin/schema-export") {
 			const std::string target(req.target());
 			if (auto pos = target.find('?'); pos != target.npos) ctx.query = target.substr(pos + 1);
 		}

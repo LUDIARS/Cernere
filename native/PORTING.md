@@ -187,7 +187,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | GET `/api/consent/ticket`・POST `/api/consent/decide` | 本人 JWT または browser ticket + 自社 Origin | 3 (project の入力項目付きも対応。OIDC は 501) |
 | `/auth/{github,google,discord}/callback` (login は廃止済みで常にエラー) | OAuth state | 3 |
 | OIDC: `/.well-known/openid-configuration`・`oauth-authorization-server`・`jwks.json`、`/oidc/{authorize,token,register,introspect,revoke,userinfo}`、`/oidc/mcp/refresh/challenge`、`/api/auth/oidc/{request,approve,deny}` | client 認証 / Bearer / JWT | 3 |
-| `/api/admin/projects/schema-export`・`/api/auth/passkey/export` | ExportAuth | 3 |
+| `/api/admin/projects/schema-export`・`/api/auth/passkey/export` | ExportAuth | 3 (schema-export 済。passkey/export は未移植) |
 | `POST /api/discord/vob/interactions`・`GET /api/vob/shared-members` | Ed25519 署名 / ExportAuth | 4 |
 | `POST /api/glab/github/webhook` | GitHub HMAC | 4 |
 | `POST /api/workload/{token,introspect}` (TLS 待受だけ) | workload authority | 4 |
@@ -205,6 +205,8 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 
 ## 4. 安全の対応表 (既存の防御 → C++)
 
+- `GET /api/admin/projects/schema-export` は実効管理者または現行世代の `project-schema:read` だけに許可。
+  一覧は有効なもの、key 指定時は停止済みも対象。managed_projects の定義 4 項目に限定し、利用者のデータ行を読まない。
 - `login_alert` の list は連携の有無と宛先の状態だけを返す。start は外部配送が未接続なので 501。
   verify は共有 DB の未確認宛先について、利用者行をロックし連携先の一致と期限を再確認する。
   Node の誤入力時は試行回数更新と同じトランザクション内で例外を送出している。
@@ -486,6 +488,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `tests/ws/project-dispatch-passkey.test.ts`・`tests/auth/passkey-public-error.test.ts` (一部) | `live_ws_tests` | project に固定した login challenge、公開エラー、パスワードと埋め込み登録の終了応答 |
 | `tests/auth/composite-ws-url.test.ts` と auth-session / identity-verification | `live_ws_tests` | URL・指紋の Node 生成値、公開 project WS で TOTP を照合して発行、WS 再接続・再送・回数制限・同意・失効・code 消費 |
 | `tests/auth/session-keys.test.ts`・`device-rotation.test.ts`・`device-token.test.ts`・`tests/http/device-handler.test.ts` (一部) | `core_env_tests`・`live_http_tests` | 鍵の必須条件、HKDF、Origin、Cookie 発行と更新、再送、競合、失効 |
+| `tests/http/project-schema-export.test.ts`・`export-auth.test.ts` (一部) | `live_http_tests` | 実効権限、scope・世代、一覧と停止済みの単一取得、4 項目、未登録 |
 | login_alert (専用 vitest なし) | `live_ws_tests` | Node 生成の照合値、連携先の変更、5 回上限、再使用、宛先別 proof、削除前の outbox、監査ログ |
 | device-pairing / registration-grant / account_recovery (専用 vitest なし) | `live_http_tests`・`live_ws_tests` | 候補の承認・拒否、証明、復旧許可の発行・撤回、復旧後の旧セッション失効 |
 | `tests/http/composite-exchange.test.ts`・`composite-service-handler.test.ts`・`tests/auth/composite-session-store.test.ts` (一部) | `live_http_tests` | PKCE、世代、紐付け、許可の一回性、同意変更、epoch と失効 |
@@ -503,7 +506,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 段階 2 の結果: 外部に繋がない 14 本 + 実際の Redis / Postgres を使う 4 本、計 18 本が通常のビルドと
 `-DCR_SANITIZE=address,undefined` の両方ですべて通る (警告 0)。
 
-段階 3 の途中結果: 外部に繋がない 16 本 + live 4 本、計 20 本 (内部 177 件)。通常と `-DCR_SANITIZE=address,undefined` の両方で全件通過、スキップ 0、警告 0。
+段階 3 の途中結果: 外部に繋がない 16 本 + live 4 本、計 20 本 (内部 178 件)。通常と `-DCR_SANITIZE=address,undefined` の両方で全件通過、スキップ 0、警告 0。
 `tests/webauthn_samples.mjs` は Node 側の依存を置いた作業ディレクトリにコピーして実行し、
 公開情報だけの `webauthn_samples.hpp` を生成する。通常の CTest に Node は不要。
 `node native/tests/signup_samples.mjs` (Node 24、server の zod が必要) は GLab の宣言を使い、表示と入力 8 例の

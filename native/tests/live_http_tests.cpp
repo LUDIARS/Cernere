@@ -1932,3 +1932,32 @@ LAPILLI_TEST("venue: scoped Ed25519 LAN statement, purpose, binding, one-use cha
  LAPILLI_CHECK(w.db.query("SELECT id FROM venue_registration_challenges WHERE id=$1", {id}).empty());
  LAPILLI_CHECK(submit().status == 401);
 }
+
+LAPILLI_TEST("schema-export: scoped metadata only, active list and explicit inactive key") {
+	auto &w = world();
+	auto admin = app::random_uuid(), uid = app::random_uuid();
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status) VALUES"
+	           "($1,'expadmin','Owner','admin','active'),($2,'expuser','Reader','general','active')", {admin, uid});
+	w.db.query(R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition,is_active)
+	              VALUES('exptest','exptest','Export','exptest-client','unused','{}',true),
+	                    ('oldexport','oldexport','Archived','oldexport-client','unused','{"modules":[]}',false))");
+	std::string path = "/api/admin/projects/schema-export";
+	auto project = "Bearer " + w.project_token("exptest-client", "exptest", 0);
+	LAPILLI_CHECK(get(path).status == 401 && get(path, current_token(uid)).status == 403);
+	LAPILLI_CHECK(get(path, project).status == 403);
+	w.db.query(R"(UPDATE managed_projects SET schema_definition='{"service_scopes":["project-schema:read"]}' WHERE key='exptest')");
+	auto all = get(path, project);
+	LAPILLI_CHECK(all.status == 200 && all.body.dump().find("oldexport") == std::string::npos);
+	bool found = false;
+	for (auto &entry : all.body.at("projects")) {
+		if (entry.at("key") == "exptest") found = true;
+		LAPILLI_CHECK(entry.size() == 4 && entry.contains("schemaDefinition") && entry.contains("name") && entry.contains("description"));
+	}
+	LAPILLI_CHECK(found);
+	auto detail = get(path + "?key=old%65xport", current_token(admin));
+	auto expected = lapilli::json::parse(R"({"projects":[{"key":"oldexport","name":"Archived","description":"","schemaDefinition":{"modules":[]}}]})");
+	LAPILLI_CHECK(detail.status == 200 && detail.body == expected);
+	LAPILLI_CHECK(get(path + "?key=absent-project", project).status == 404);
+	w.db.query("UPDATE managed_projects SET credential_generation=1 WHERE key='exptest'");
+	LAPILLI_CHECK(get(path, project).status == 401);
+}

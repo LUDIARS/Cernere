@@ -1,3 +1,4 @@
+#include "lapilli/url.hpp"
 #include "app/onsite.hpp"
 #include "app/identity.hpp"
 #include "app/composite.hpp"
@@ -807,6 +808,20 @@ ClassifiedError classify_error(const std::exception& err, bool is_development) {
 
 HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std::string& body,
                             const std::string& auth_header, const AuthRequestCtx& ctx) {
+	if (action == "admin/schema-export") {
+		require_export_auth(deps.db, deps.config, auth_header, "project-schema:read");
+		auto key = lapilli::url::query_get(lapilli::url::parse_query(ctx.query), "key").value_or("");
+		if (key.contains('\0')) throw AppError(404, "Project not found");
+		// Only definition metadata. Never query any project_data_* table.
+		const std::string select = "SELECT key,name,description,schema_definition FROM managed_projects WHERE ";
+		auto rows = key.empty() ? deps.db.query(select + "is_active") : deps.db.query(select + "key=$1", {key});
+		if (!key.empty() && rows.empty()) throw AppError(404, "Project not found");
+		auto projects = Json::array();
+		for (const auto &r : rows.rows)
+			projects.push_back(Json{{"key", *r[0]}, {"name", *r[1]}, {"description", *r[2]},
+			                        {"schemaDefinition", cmd::parse_jsonb(r[3])}});
+		return ok(Json{{"projects", projects}});
+	}
 	if (action == "consent/ticket" || action == "consent/decide") return consent_route(deps, action, body, auth_header, ctx);
 	if (action == "exchange") return service::exchange(deps, parse_body(body), auth_header);
 	if (action == "composite-session-code") return service::session_code(deps, parse_body(body), auth_header);
