@@ -1,3 +1,5 @@
+#include "app/device_proof.hpp"
+#include "app/onsite.hpp"
 #include "app/device.hpp"
 #include "app/recovery.hpp"
 #include "app/pairing.hpp"
@@ -230,7 +232,7 @@ void venue_signup(io::Database &db, const std::string &id, const std::string &us
 	db.query("INSERT INTO access_decisions(id,target_user_id,expected_revision,before_status,after_status,reason_code) "
 	         "VALUES($1,$2,0,'pending','active','venue_registration')", {random_uuid(), user});
 }
-Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
+Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, bool composite = false) {
 	bool venue = p.contains("venueChallengeId");
 	if (p.contains("federation") && venue)
 		throw AppError(400, "A sign-in transfer does not take a venue check");
@@ -267,12 +269,14 @@ Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
 		         {random_uuid(), user, cred.id, to_hex(cred.cose), std::to_string(cred.counter),
 		          cred.multi ? "multiDevice" : "singleDevice", cred.backed_up ? "true" : "false", transports.dump(), cred.aaguid});
 		if (venue) venue_signup(tx, ticket, user);
+		if (composite) return;
 		pair = generate_token_pair(tx, d.config, user, "general", std::nullopt, std::nullopt, std::nullopt);
 		tx.query("INSERT INTO refresh_sessions(auth_epoch,id,user_id,refresh_token,expires_at) "
 		         "VALUES($1,$2,$3,$4,now()+interval '30 days')",
 		         {std::to_string(pair.auth_epoch), random_uuid(), user, hash_refresh_token(pair.refresh_token)});
 	});
 	log_auth_event("user.register", Json{{"userId", user}, {"provider", "passkey"}}, &ctx);
+	if (composite) return Json{{"userId",user},{"authEpoch",0}};
 	Json account{{"id", user}, {"displayName", nullptr}, {"email", nullptr}, {"role", pair.role},
 	             {"needsProfile", true}, {"federated", false}, {"registrationOrigin", venue ? "venue" : "outside_venue"}};
 	return Json{{"user", account}, {"accessToken", pair.access_token}, {"refreshToken", pair.refresh_token}};
@@ -343,19 +347,19 @@ Json login_intent(const Config &c) {
 	            {"embeddingOrigins", nullptr},
 	            {"request", nullptr}};
 }
-Json login_begin(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const Json &intent = nullptr) {
+Json login_begin(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const Json &intent = nullptr, bool browser = false) {
 	if (intent.is_null())
 		for (auto k : {"client_id", "target", "code_challenge", "code_audience"})
 			if (p.contains(k))
 				throw AppError(400, "Use composite-login-begin for a Composite ceremony");
 	auto email = lapilli::text::js_trim(str(p, "email"));
 	auto ip = core::rate_limit_subject(ctx.ip);
-	if (intent.is_null())
+	if (intent.is_null() || browser)
 		d.sessions.check_rate_limit("passkey-login:ip:" + ip, 300, 900);
 	Json allow = nullptr;
 	if (!email.empty()) {
 		auto lower = lapilli::text::ascii_lower(email);
-		if (intent.is_null())
+		if (intent.is_null() || browser)
 			d.sessions.check_rate_limit("passkey-login:account:" + lower + ":ip:" + ip, 30, 900);
 		auto user = d.db.query("SELECT id FROM users WHERE email=$1 LIMIT 1", {email});
 		if (!user.empty())
@@ -398,7 +402,9 @@ Verified verify(AuthDeps &d, const Json &r, const std::string &challenge, const 
 		                  ? context(d, challenge)
 		                  : core::webauthn::Context{challenge, d.config.rp_id,
 		                                            intent.at("expectedOrigins").get<std::vector<std::string>>(),
-		                                            intent.at("embeddingOrigins").get<std::vector<std::string>>(),
+		                                            intent.at("embeddingOrigins").is_null()
+		                                                ? std::vector<std::string>{}
+		                                                : intent.at("embeddingOrigins").get<std::vector<std::string>>(),
 		                                            d.config.legacy_frame_policy};
 		auto count = core::webauthn::assertion(r, policy, *cose, std::stoll(*fields[2]));
 		return {*fields[0], *fields[1], *fields[2], count, core::now_ms()};
@@ -446,7 +452,7 @@ Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const J
 		          {"revision", std::stoll(*u[5])},
 		          {"amr", Json::array({"pop", "mfa"})}};
 		if (!intent.is_null()) {
-			out = Json{{"userId", v.user},
+			out = Json{{"userId", v.user}, {"rootPasskeyId",v.id},
 			           {"displayName", cmd::nullable(u[1])},
 			           {"email", cmd::nullable(u[2])},
 			           {"role", *u[4]},
@@ -603,6 +609,126 @@ Json project_intent(AuthDeps &d, const std::string &project, const Json &p) {
 	            {"embeddingOrigins", Json::array({origin})},
 	            {"request", request}};
 }
+Json browser_intent(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
+	if (!p.contains("code_challenge") || !is_pkce_s256_challenge(p.at("code_challenge")))
+		throw AppError(400, "S256 code_challenge is required");
+	auto target = str(p, "target"), client = str(p, "client_id");
+	auto mode = str(p, "targetMode"), state = str(p, "state");
+	if ((p.contains("target") && !p.at("target").is_string()) || target.size() > 2048 || client.size() > 512 ||
+	    target.contains('\0') || client.contains('\0') ||
+	    (p.contains("targetMode") && mode != "post_message" && mode != "redirect") ||
+	    (p.contains("state") && (!p.at("state").is_string() || state.size() > 512)))
+		throw AppError(400, "Invalid Composite request");
+	auto request = Json{{"target", target},
+	                    {"targetMode", mode == "redirect" ? mode : "post_message"},
+	                    {"state", state},
+	                    {"codeChallenge", p.at("code_challenge")}};
+	if (target.empty()) {
+		if (p.contains("client_id") || p.contains("devicePublicKey") || p.contains("code_audience") ||
+		    !is_cernere_frontend_origin(d.config, ctx.origin) ||
+		    lapilli::url::parse(ctx.origin)->origin() != ctx.origin)
+			throw AppError(401, "Invalid Composite destination");
+		Json intent = login_intent(d.config);
+		intent["binding"] =
+		    Json{{"audience", "cernere"}, {"origin", ctx.origin}, {"codeChallenge", p.at("code_challenge")}};
+		intent["request"] = request;
+		return intent;
+	}
+	if (client.empty())
+		throw AppError(400, "client_id and target are required");
+	if (p.contains("code_audience") && p.at("code_audience") != "service")
+		throw AppError(400, "Invalid authorization code audience");
+	auto dest = project_composite_target(d.db, d.config, client, target);
+	if (onsite_requirement(dest.schema_definition))
+		throw AppError(501, "Use the onsite login for this service");
+	registered_hub_url(dest.schema_definition, dest.key, d.config.is_development);
+	auto origin = lapilli::url::parse(target)->origin();
+	if (ctx.origin != origin && std::find(d.config.webauthn_origins.begin(), d.config.webauthn_origins.end(),
+	                                      ctx.origin) == d.config.webauthn_origins.end())
+		throw AppError(403, "Passkey ceremony origin does not match the destination");
+	Json binding{{"audience", "service"},
+	             {"projectKey", dest.key},
+	             {"origin", origin},
+	             {"codeChallenge", p.at("code_challenge")}};
+	// Node compares JSON.stringify(intent), including insertion order.
+	Json intent{{"binding", binding}, {"expectedOrigins", Json::array({ctx.origin})}};
+	if (p.contains("devicePublicKey"))
+		intent["devicePublicKey"] = p.at("devicePublicKey");
+	intent["embeddingOrigins"] = Json::array({origin});
+	intent["request"] = request;
+	return intent;
+}
+HttpReply browser_login(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, bool begin, bool proof, bool signup) {
+	auto intent = browser_intent(d, p, ctx);
+	const auto &binding = intent.at("binding");
+	auto project = str(binding, "projectKey");
+	Json account;
+	std::string tag;
+	if (proof) {
+		if (project.empty() || p.contains("devicePublicKey"))
+			throw AppError(400, "Service request required");
+		tag = device_proof::tag(d.config, ctx);
+		account = device_proof::verify(d, p, binding, tag, begin);
+		if (begin)
+			return {200, account, {}, {}};
+	} else if (signup) {
+		if (p.contains("federation"))
+			throw AppError(400, "Finish the sign-in transfer in Cernere");
+		if (!is_cernere_frontend_origin(d.config, ctx.origin))
+			throw AppError(403, "Origin is not allowed");
+		auto registration = p;
+		for (auto k : {"target", "targetMode", "client_id", "code_challenge", "state", "code_audience"})
+			registration.erase(k);
+		account = signup_finish(d, registration, ctx, true);
+	} else {
+		if (p.contains("devicePublicKey")) {
+			tag = device_proof::tag(d.config, ctx);
+			device_proof::validate_key(str(p, "devicePublicKey"));
+		}
+		if (begin)
+			return {200, login_begin(d, p, ctx, intent, true), {}, {}};
+		account = login_finish(d, p, ctx, intent);
+	}
+	try {
+		auto user = str(account, "userId");
+		auto state = current_user_state(d.db, user);
+		Json subject{{"sub", user},
+		             {"role", state.role},
+		             {"mfaRevision", state.mfa_revision},
+		             {"authEpoch", account.at("authEpoch")}};
+		for (auto k : {"authentication", "deviceId"})
+			if (account.contains(k))
+				subject[k] = account.at(k);
+		assert_user_session_current(d.db, d.config, subject, project);
+		if (!project.empty()) {
+			require_service_access(d.db, user);
+			auto identity = load_service_identity(d.db, user);
+			if (!identity)
+				throw AppError(401, "User not found");
+			account["role"] = state.role;
+			account["displayName"] = identity->display_name;
+			account["email"] = cmd::nullable(identity->email);
+			auto cont =
+			    str(p, "targetMode") == "redirect"
+			        ? Json{{"kind", "redirect"}, {"url", p.at("target")}}
+			        : Json{{"kind", "post_message"}, {"origin", binding.at("origin")}, {"state", str(p, "state")}};
+			if (auto denied = service_consent_gate(d, account, binding, "browser", cont))
+				return {403, *denied, {}, {}};
+		}
+		Json out = Json::object();
+		if (intent.contains("devicePublicKey"))
+			out["deviceId"] = device_proof::enroll(d, intent, account, tag);
+		assert_user_session_current(d.db, d.config, subject, project);
+		out["authCode"] = issue_auth_code(d.sessions.redis(), binding, subject);
+		return {signup ? 201 : 200, out, {}, {}};
+	} catch (const std::exception &) {
+		if (!signup)
+			throw;
+		throw AppError(
+		    409,
+		    "Account creation completed, but sign-in completion failed. Return to login and use your new passkey.");
+	}
+}
 Json project_login(ProjectCommandContext &ctx, const Json &p, bool finish) {
 	SessionStore sessions(ctx.redis, ctx.db, ctx.config);
 	AuthDeps deps{ctx.db, sessions, ctx.config, &ctx.projects};
@@ -687,6 +813,13 @@ HttpReply passkey_route(AuthDeps &d, const std::string &path, const std::string 
 		if (!parsed)
 			throw AppError(400, "Request body must be valid JSON");
 		return reply(path == "action/begin" ? begin_action(d, *parsed, header) : finish_action(d, *parsed, header));
+	}
+	if (path == "passkey/composite-login-begin" || path == "passkey/composite-login-finish" ||
+	    path == "passkey/device-proof-begin" || path == "passkey/device-proof-finish" ||
+	    path == "passkey/composite-signup-finish") {
+		if (!parsed || !parsed->is_object()) throw AppError(400, "Request body must be valid JSON");
+		return browser_login(d, *parsed, ctx, path.ends_with("-begin"), path.starts_with("passkey/device-proof-"),
+		                     path == "passkey/composite-signup-finish");
 	}
 	if (path == "passkey/signup-begin" || path == "passkey/signup-finish") {
 		if (!parsed) throw AppError(400, "Request body must be valid JSON");
@@ -779,13 +912,6 @@ HttpReply passkey_route(AuthDeps &d, const std::string &path, const std::string 
 		return reply(Json{{"cancelled", true}});
 	}
 	static const std::set<std::string> pending{
-	    "signup-begin",
-	    "signup-finish",
-	    "composite-login-begin",
-	    "device-proof-begin",
-	    "device-proof-finish",
-	    "composite-login-finish",
-	    "composite-signup-finish",
 	    "export",
 	    "recovery-code-issue",
 	    "recovery-code-begin",

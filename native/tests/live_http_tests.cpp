@@ -1,3 +1,4 @@
+#include "device_proof_samples.hpp"
 #include "venue_signup_samples.hpp"
 #include "app/onsite.hpp"
 #include <openssl/evp.h>
@@ -85,7 +86,9 @@ struct World {
 		config.frontend_url = "http://localhost:5173";
 		config.is_development = false;
 		config.device_sessions_enabled = true;
-		config.device_keys = app::Config::DeviceKeys{"fixture", lapilli::crypto::random_bytes(32), lapilli::crypto::random_bytes(32)};
+		config.device_keys = app::Config::DeviceKeys{"fixture", lapilli::crypto::random_bytes(32),
+		                                          lapilli::crypto::random_bytes(32), lapilli::crypto::random_bytes(32)};
+		config.trusted_proxies.insert("127.0.0.1");
 		config.paseto = core::paseto::Keyset{"v1", seed_bytes(), core::paseto::ed25519_public_from_seed(seed_bytes()), {}};
 		config.paseto->verify_keys.push_back({"v1", config.paseto->public_key, true});
 		redis.command({"FLUSHDB"});
@@ -210,7 +213,8 @@ struct Reply {
 
 Reply request(http::verb verb, const std::string& target, const std::string& body, const std::string& authorization,
               const std::string& origin = {}, const std::string& action_proof = {},
-              const std::string& cookie = {}, const std::string& rotation = {}) {
+              const std::string& cookie = {}, const std::string& rotation = {},
+              const std::string& forwarded = {}) {
 	asio::io_context ioc;
 	tcp::socket s(ioc);
 	s.connect(tcp::endpoint(asio::ip::make_address("127.0.0.1"), world().port));
@@ -223,6 +227,7 @@ Reply request(http::verb verb, const std::string& target, const std::string& bod
 	if (!action_proof.empty()) req.set("x-cernere-action-proof", action_proof);
 	if (!cookie.empty()) req.set(http::field::cookie, cookie);
 	if (!rotation.empty()) req.set("x-cernere-rotation-id", rotation);
+	if (!forwarded.empty()) req.set("cf-connecting-ip", forwarded);
 	req.body() = body;
 	req.prepare_payload();
 	http::write(s, req);
@@ -2042,4 +2047,122 @@ LAPILLI_TEST("schema-export: scoped metadata only, active list and explicit inac
 	LAPILLI_CHECK(get(path + "?key=absent-project", project).status == 404);
 	w.db.query("UPDATE managed_projects SET credential_generation=1 WHERE key='exptest'");
 	LAPILLI_CHECK(get(path, project).status == 401);
+}
+
+LAPILLI_TEST("browser composite: passkey, registered device P-256 proof, service grant and root revocation") {
+	auto &w = world();
+	auto sample = lapilli::json::parse(device_proof_samples);
+	const std::string root = "/api/auth/passkey/", origin = "http://localhost:5173", ip = "192.0.2.31";
+	auto call = [&](const std::string &op, const Json &p, std::string address = "192.0.2.31") {
+		return request(http::verb::post, root + op, p.dump(), "", origin, "", "", "", address);
+	};
+	auto enroll = call("signup-begin", Json::object()).body;
+	auto sid = enroll.at("signupId").get<std::string>();
+	auto key = "passkey:signup:" + sid;
+	auto pending = lapilli::json::parse(w.redis.get(key).value());
+	auto user = pending.at("userId").get<std::string>();
+	pending["challenge"] = sample.at("registration");
+	w.redis.set_ex(key, pending.dump(), 300);
+	auto challenge = pkce_challenge(pkce_verifier);
+	auto signup = call("composite-signup-finish",
+	                   Json{{"signupId", sid}, {"response", sample.at("create")}, {"code_challenge", challenge}});
+	LAPILLI_CHECK(signup.status == 201 && signup.body.size() == 1 && signup.body.contains("authCode"));
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM refresh_sessions WHERE user_id=$1", {user}).empty());
+	auto exchange = [&](const Json &result) {
+		return Json{{"code", result.at("authCode")}, {"code_verifier", pkce_verifier}}.dump();
+	};
+	auto self = request(http::verb::post, "/api/auth/exchange/self", exchange(signup.body), "", origin);
+	LAPILLI_CHECK(self.status == 200 && self.body.contains("refreshToken"));
+	w.db.query("UPDATE users SET access_status='active' WHERE id=$1", {user});
+	w.db.query(R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition)
+	    VALUES('pop','pop','Proof','pop-client','unused',
+	    '{"hub_url":"https://hub.example.test","composite_origins":["https://pop.example.test"]}'))");
+	w.db.query(R"(INSERT INTO user_service_consents(user_id,subject_kind,subject_key,declaration_version,granted,denied)
+	    VALUES($1,'project','pop',1,'["identity.basic"]','[]'))",
+	           {user});
+	Json input{{"client_id", "pop-client"},    {"target", "https://pop.example.test"},
+	           {"targetMode", "post_message"}, {"state", std::string(32, 's')},
+	           {"code_challenge", challenge},  {"devicePublicKey", sample.at("devicePublicKey")}};
+	LAPILLI_CHECK(call("composite-login-begin", input, "").status == 403);
+	LAPILLI_CHECK(call("composite-login-begin", input, "127.0.0.1").status == 403);
+	auto bad = input;
+	bad["devicePublicKey"] = std::string(122, 'a');
+	LAPILLI_CHECK(call("composite-login-begin", bad).status == 400);
+	auto start = call("composite-login-begin", input);
+	LAPILLI_CHECK(start.status == 200);
+	auto owner = start.body.at("challengeOwner").get<std::string>();
+	key = "passkey:challenge:login:" + owner;
+	auto login = lapilli::json::parse(w.redis.get(key).value());
+	LAPILLI_CHECK(login.at("intent").at("devicePublicKey") == input.at("devicePublicKey"));
+	login["challenge"] = sample.at("login");
+	w.redis.set_ex(key, login.dump(), 300);
+	auto finish = input;
+	finish["challengeOwner"] = owner;
+	finish["response"] = sample.at("assertion");
+	auto result = call("composite-login-finish", finish);
+	LAPILLI_CHECK(result.status == 200 && result.body.contains("deviceId") && result.body.contains("authCode"));
+	LAPILLI_CHECK(!result.body.contains("accessToken") && result.raw[http::field::set_cookie].empty());
+	input.erase("devicePublicKey");
+	input["deviceId"] = result.body.at("deviceId");
+	auto nonce = sample.at("nonce").get<std::string>();
+	auto issue = [&]() {
+		auto b = call("device-proof-begin", input);
+		LAPILLI_CHECK(b.status == 200);
+		std::string prefix = "composite:device:proof:";
+		auto intent = w.redis.getdel(prefix + b.body.at("challenge").get<std::string>()).value();
+		auto tag = lapilli::crypto::base64url_encode(
+		    lapilli::crypto::hmac_sha256(w.config.device_keys->master, std::string("composite-device-ip") + '\0' + ip));
+		auto expected = Json::array({input.at("deviceId"), tag, "pop", input.at("target"), challenge,
+		                             input.at("target"), "post_message", input.at("state")});
+		LAPILLI_CHECK(lapilli::json::parse(intent) == expected);
+		w.redis.set_ex(prefix + nonce, intent, 60);
+		auto proof = input;
+		proof["challenge"] = nonce;
+		proof["signature"] = sample.at("signature");
+		return proof;
+	};
+	// A proof-backed row is only valid for its service. It never authorizes an ordinary user JWT.
+	auto deviceId = input.at("deviceId").get<std::string>();
+	auto authRow = w.db.query("SELECT authentication FROM device_credentials WHERE id=$1", {deviceId});
+	Json claims{{"sub", user},
+	            {"role", "general"},
+	            {"tokenType", "user_access"},
+	            {"authEpoch", 0},
+	            {"mfaRevision", 0},
+	            {"deviceId", deviceId},
+	            {"authentication", lapilli::json::parse(*authRow.rows.front()[0])}};
+	auto userJwt = core::jwt::sign_hs256(claims, w.config.jwt_secret, core::now_ms() / 1000, 900);
+	LAPILLI_CHECK(get("/api/auth/me", "Bearer " + userJwt).status == 401);
+	w.db.query("INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) "
+	           "SELECT 'pop-other','pop_other','Other','pop-other-client','unused',schema_definition "
+	           "FROM managed_projects WHERE key='pop'");
+	auto wrongProject = issue();
+	wrongProject["client_id"] = "pop-other-client";
+	LAPILLI_CHECK(call("device-proof-finish", wrongProject).status == 401);
+	auto expired = issue();
+	w.redis.del({"composite:device:proof:" + nonce});
+	LAPILLI_CHECK(call("device-proof-finish", expired).status == 401);
+	auto proof = issue();
+	LAPILLI_CHECK(call("device-proof-finish", proof, "192.0.2.32").status == 401);
+	LAPILLI_CHECK(call("device-proof-finish", proof).status == 401);
+	proof = issue();
+	proof["state"] = std::string(32, 't');
+	LAPILLI_CHECK(call("device-proof-finish", proof).status == 401);
+	proof = issue();
+	proof["signature"] = std::string(86, 'A');
+	LAPILLI_CHECK(call("device-proof-finish", proof).status == 401);
+	proof = issue();
+	auto verified = call("device-proof-finish", proof);
+	LAPILLI_CHECK(verified.status == 200 && verified.body.contains("authCode"));
+	LAPILLI_CHECK(call("device-proof-finish", proof).status == 401);
+	auto client = "Bearer " + w.project_token("pop-client", "pop", 0);
+	auto service = post("/api/auth/exchange", exchange(verified.body), client);
+	LAPILLI_CHECK(service.status == 200 && service.body.at("user").at("id") == user);
+	auto session =
+	    Json{{"projectToken", service.body.at("projectToken")}, {"sessionBinding", std::string(43, 'd')}}.dump();
+	LAPILLI_CHECK(post("/api/auth/service/bind", session, client).status == 200);
+	proof = issue();
+	w.db.query("UPDATE passkeys SET revoked_at=now() WHERE user_id=$1", {user});
+	LAPILLI_CHECK(call("device-proof-finish", proof).status == 401);
+	LAPILLI_CHECK(post("/api/auth/service/check", session, client).status == 401);
 }

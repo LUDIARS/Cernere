@@ -317,7 +317,7 @@ Json code_subject(io::Database &db, const Config &config, const Json &actor, con
 			subject[k] = actor.at(k);
 	if (!core::jwt::is_js_safe_integer(subject.at("authEpoch")))
 		throw Revoked("User session was revoked");
-	assert_user_session_current(db, config, subject);
+	assert_user_session_current(db, config, subject, p.key);
 	require_service_access(db, user);
 	auto origin = str(binding, "origin");
 	if (str(binding, "audience") != "service" || str(binding, "projectKey") != p.key ||

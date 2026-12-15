@@ -148,7 +148,7 @@ Context checked_session(AuthDeps &d, const ProjectClaims &project, const Json &d
 		invalid();
 	if (bound && redis.get("composite-session:" + id) != "active:" + binding)
 		throw AppError(401, "Service session is not active");
-	assert_user_session_current(d.db, d.config, source);
+	assert_user_session_current(d.db, d.config, source, project.project_key);
 	require_service_access(d.db, user);
 	auto identity = load_service_identity(d.db, user);
 	if (!identity || identity->subject != str(g, "subjectId") || identity->role != str(g, "role"))
@@ -755,7 +755,7 @@ HttpReply exchange(AuthDeps &d, const Json &p, const std::string &header) {
 		throw AppError(401, "Invalid or expired auth code");
 	auto audience = registered_hub_url(project.schema_definition, project.key, d.config.is_development);
 	check_onsite(project.schema_definition, c, audience, source, binding);
-	assert_user_session_current(d.db, d.config, source);
+	assert_user_session_current(d.db, d.config, source, c.project_key);
 	auto user = str(source, "sub");
 	require_service_access(d.db, user);
 	auto identity = load_service_identity(d.db, user);

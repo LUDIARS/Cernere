@@ -29,7 +29,7 @@ struct Config {
 	std::string jwt_secret;
 	std::set<std::string> trusted_proxies;
 	bool device_sessions_enabled = false;
-	struct DeviceKeys { std::string id, verify, rotate; };
+	struct DeviceKeys { std::string id, verify, rotate, master{}; };
 	std::optional<DeviceKeys> device_keys;
 	bool is_production = false;
 	bool is_development = true;

@@ -61,7 +61,8 @@ std::optional<EffectiveRole> load_effective_role(io::Database& db, const std::st
 bool is_effective_admin(io::Database& db, const std::string& user_id);
 
 /** assertUserSessionCurrent。claims は user_access の claims (check_user_access_claims 済み)。 */
-void assert_user_session_current(io::Database& db, const Config& config, const Json& claims);
+void assert_user_session_current(io::Database& db, const Config& config, const Json& claims,
+                                 const std::string& service_project = {});
 
 /** verifyToken: 署名・形 (DB に触れない) → 失効の確認。前者の失敗は Revoked("Invalid or expired token")。 */
 Json verify_user_token(io::Database& db, const Config& config, std::string_view token, std::int64_t now_secs);

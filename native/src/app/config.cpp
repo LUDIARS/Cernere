@@ -70,7 +70,7 @@ Config load_config(const core::EnvSource& env) {
 		// HKDF-SHA256, L=32 (session-keys.ts)
 		using lapilli::crypto::hmac_sha256;
 		const auto prk = hmac_sha256("cernere/session/v1", *master);
-		c.device_keys = Config::DeviceKeys{id, hmac_sha256(prk, "device/verify\x01"), hmac_sha256(prk, "device/rotate\x01")};
+		c.device_keys = Config::DeviceKeys{id, hmac_sha256(prk, "device/verify\x01"), hmac_sha256(prk, "device/rotate\x01"), *master};
 	}
 	if (auto v = env("CERNERE_VERSION")) c.version = *v;
 	try {

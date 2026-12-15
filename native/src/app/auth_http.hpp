@@ -36,6 +36,7 @@ struct AuthRequestCtx {
 	std::string action_proof;
 	std::string origin;
 	std::string hostname{}, cookie_header{}, rotation_id{}, query{};
+	std::optional<std::string> device_ip{};
 };
 
 struct AuthDeps {

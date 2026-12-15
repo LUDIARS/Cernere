@@ -1052,6 +1052,9 @@ private:
 		const std::string cf(req["cf-connecting-ip"]);
 		ctx.ip = core::resolve_client_ip(peer_address(stream_.socket()),
 		                                 cf.empty() ? std::nullopt : std::optional<std::string_view>(cf), config.trusted_proxies);
+		if (req.count("cf-connecting-ip") <= 1)
+			ctx.device_ip = core::resolve_client_ip(peer_address(stream_.socket()),
+			    cf.empty() ? std::nullopt : std::optional<std::string_view>(cf), config.trusted_proxies, true);
 		ctx.user_agent = std::string(req[http::field::user_agent]);
 		ctx.action_proof = std::string(req["x-cernere-action-proof"]);
 		ctx.origin = std::string(req[http::field::origin]);
