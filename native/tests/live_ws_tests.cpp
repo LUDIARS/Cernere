@@ -14,6 +14,7 @@
 #include <boost/beast/websocket.hpp>
 
 #include "app/config.hpp"
+#include "app/federation.hpp"
 #include "app/dispatch.hpp"
 #include "app/mfa.hpp"
 #include "app/session_registry.hpp"
@@ -773,6 +774,25 @@ LAPILLI_TEST("/ws/project: token checks, connected, request_id, verify_token, er
 	LAPILLI_CHECK(hello["connection_id"].get<std::string>().rfind("proj_", 0) == 0);
 	LAPILLI_CHECK_EQ(p.read()["type"].get<std::string>(), std::string("ping"));
 
+	LAPILLI_CHECK(app::primary_user_id_for_subject(w.db, user_c) == user_d);
+	LAPILLI_CHECK(app::primary_user_id_for_subject(w.db, user_b) == user_b);
+	const auto permissions = [&](const std::string& target) {
+		p.send(Json{{"type", "module_request"}, {"module", "managed_project"}, {"action", "get_user_permissions"},
+		            {"payload", Json{{"userId", user_a}, {"targetProjectKey", target}}}});
+		return p.read_skip_ping();
+	};
+	LAPILLI_CHECK(permissions("other").at("message") == "Cross-project permission access is not allowed");
+	LAPILLI_CHECK(permissions("livews-proj").at("payload").at("permissions").at(1).at("state") == "undecided");
+	w.db.query("INSERT INTO user_service_consents(user_id,subject_kind,subject_key,declaration_version,granted,denied) "
+	           "VALUES ($1,'project','livews-proj',1,'[\"identity.basic\",\"user_data.module:core\"]','[]')", {user_a});
+	LAPILLI_CHECK(permissions("livews-proj").at("payload").at("permissions").at(1).at("state") == "granted");
+	w.db.query("INSERT INTO user_data_optouts(user_id,service_id,category_key) VALUES ($1,'livews-proj','module:core')", {user_a});
+	auto denied = permissions("livews-proj").at("payload");
+	LAPILLI_CHECK(denied.at("permissions").at(1).at("state") == "denied");
+	LAPILLI_CHECK(denied.at("optedOutModules") == Json::array({"core"}));
+	w.db.query("UPDATE user_service_consents SET revoked_at=now() WHERE user_id=$1 AND subject_key='livews-proj'", {user_a});
+	LAPILLI_CHECK(permissions("livews-proj").at("payload").at("permissions").at(0).at("allowed") == false);
+
 	p.send(Json{{"type", "module_request"}, {"request_id", "r1"}, {"module", "managed_project"}, {"action", "verify_token"},
 	            {"payload", Json{{"token", token}}}});
 	Json r = p.read_skip_ping();
@@ -828,6 +848,79 @@ LAPILLI_TEST("/ws/project: token checks, connected, request_id, verify_token, er
 	LAPILLI_CHECK_EQ(error_of(request(b, "managed_project", "get", Json{{"key", "none"}})), std::string("Project not found"));
 	LAPILLI_CHECK(error_of(request(b, "managed_project", "templates")).find("not available") != std::string::npos);
 	LAPILLI_CHECK_EQ(error_of(request(b, "managed_project", "zzz")), std::string("Unknown managed_project action: zzz"));
+}
+
+LAPILLI_TEST("/ws/project: profile and identity claims use primary data, subject grants and denials") {
+	auto& w = world();
+	Client client;
+	client.connect(w.port, "/ws/project", "bearer, " + w.project_token("proj-ws", "livews-proj", 2));
+	(void)client.read();
+	(void)client.read();
+	auto rpc = [&](const std::string& module, const std::string& action, const Json& payload) {
+		client.send(Json{{"type", "module_request"}, {"module", module}, {"action", action}, {"payload", payload}});
+		return client.read_skip_ping();
+	};
+	w.db.query("CREATE TABLE project_data_livews_proj (user_id uuid PRIMARY KEY, created_at timestamptz DEFAULT now())");
+	w.db.query("INSERT INTO project_data_livews_proj(user_id) SELECT gen_random_uuid() FROM generate_series(1,101)");
+	auto registrations = [&](const Json& cursor) { return rpc("managed_project", "list_registrations", cursor); };
+	LAPILLI_CHECK(registrations(Json{{"targetProjectKey","other"}}).at("message") == "Invalid registration cursor");
+	auto first = registrations(Json::object()).at("payload");
+	LAPILLI_CHECK(first.at("registrations").size() == 100 && first.at("registrations").front().size() == 2);
+	auto last = registrations(Json{{"after",first.at("next")}}).at("payload");
+	LAPILLI_CHECK(last.at("registrations").size() == 1 && last.at("next").is_null());
+	Json who{{"userId", user_c}};
+	Json oauth{{"userId", user_c}, {"provider", "local-test"}};
+	auto store = oauth;
+	store["accessToken"] = app::random_uuid();
+	store["refreshToken"] = app::random_uuid();
+	store["expiresAt"] = "2030-01-02T03:04:05.000Z";
+	LAPILLI_CHECK(rpc("managed_project", "store_oauth_token", store).at("payload").at("ok") == true);
+	const auto cipher = [&] {
+		return w.db.query("SELECT refresh_token FROM project_oauth_tokens WHERE project_key='livews-proj' AND user_id=$1 "
+		                  "AND provider='local-test'", {user_c}).rows.at(0).at(0).value();
+	};
+	auto saved = cipher();
+	LAPILLI_CHECK(saved.starts_with("v1:"));
+	auto update = oauth;
+	update["accessToken"] = app::random_uuid();
+	LAPILLI_CHECK(rpc("managed_project", "store_oauth_token", update).at("payload").at("ok") == true);
+	LAPILLI_CHECK(cipher() == saved);
+	auto token = rpc("managed_project", "get_oauth_token", oauth).at("payload");
+	LAPILLI_CHECK(token.at("accessToken") == update.at("accessToken") && token.at("refreshToken") == store.at("refreshToken"));
+	LAPILLI_CHECK(token.at("expiresAt") == store.at("expiresAt"));
+	LAPILLI_CHECK(rpc("managed_project", "list_oauth_tokens", who).at("payload").size() == 1);
+	LAPILLI_CHECK(rpc("managed_project", "delete_oauth_token", oauth).at("payload").at("deleted") == true);
+	LAPILLI_CHECK(rpc("managed_project", "get_oauth_token", oauth).at("payload").is_null());
+	LAPILLI_CHECK(rpc("profile", "get", who).at("message") == "Service profile_access grant is missing or invalid");
+	LAPILLI_CHECK(rpc("managed_project", "get_identity_claims", who).at("type") == "error");
+	Json patch{{"profile_access", {{"users", Json::array({user_c})}, {"read", Json::array({"displayName","bio","login"})},
+	                               {"write", Json::array({"displayName","bio","avatarUrl"})}}},
+	           {"identity_claims", Json::array({"discord_username"})}};
+	w.db.query("UPDATE managed_projects SET schema_definition=schema_definition || $1::jsonb WHERE key='livews-proj'", {patch.dump()});
+	w.db.query("UPDATE users SET discord_username='profile_test' WHERE id=$1", {user_d});
+	LAPILLI_CHECK(rpc("profile", "get", Json{{"userId",user_b}}).at("message") == "User is outside the service profile_access grant");
+	LAPILLI_CHECK(rpc("profile", "update", Json{{"userId",user_c},{"role","general"}}).at("message") == "Invalid profile request");
+	auto written = rpc("profile","update",Json{{"userId",user_c},{"displayName"," Name "},{"avatarUrl",nullptr},{"bio","About"}}).at("payload");
+	LAPILLI_CHECK(written.at("updated") == Json::array({"displayName","avatarUrl","bio"}));
+	LAPILLI_CHECK(w.db.query("SELECT display_name_source FROM users WHERE id=$1",{user_d}).rows[0][0] == "user");
+	// Explicitly set the privacy state for this test. Other cases share this account.
+	w.db.query("UPDATE user_profiles SET privacy=jsonb_build_object('bio',true) WHERE user_id=$1", {user_d});
+	auto read = rpc("profile","get",who).at("payload");
+	LAPILLI_CHECK(read.at("login") == "dave" && read.at("bio") == "About" && read.at("displayName") == "Name");
+	LAPILLI_CHECK(read.at("id").get<std::string>() == user_c && !read.contains("avatarUrl"));
+	auto claim = rpc("managed_project","get_identity_claims",who).at("payload");
+	LAPILLI_CHECK(claim.at("discord_username") == "profile_test" && !claim.contains("discord_id"));
+	Json reverse{{"claim","discord_username"},{"value","profile_test"}};
+	LAPILLI_CHECK(rpc("managed_project","resolve_user_by_claim",reverse).at("payload").at("userId").get<std::string>() == user_c);
+	w.db.query("UPDATE user_profiles SET privacy='{}' WHERE user_id=$1",{user_d});
+	w.db.query("INSERT INTO user_data_optouts(user_id,service_id,category_key) VALUES "
+	           "($1,'livews-proj','consent:profile.displayName'),($1,'livews-proj','consent:identity_claim.discord_username')",{user_c});
+	read = rpc("profile","get",who).at("payload");
+	LAPILLI_CHECK(!read.contains("displayName") && !read.contains("bio"));
+	LAPILLI_CHECK(rpc("profile","update",Json{{"userId",user_c},{"displayName","Next"}}).at("type") == "error");
+	LAPILLI_CHECK(rpc("managed_project","get_identity_claims",who).at("payload").at("discord_username").is_null());
+	LAPILLI_CHECK(rpc("managed_project","resolve_user_by_claim",reverse).at("payload").is_null());
+	client.ws.close(websocket::close_code::normal);
 }
 
 LAPILLI_TEST("/ws/project: rotation and revocation close with 4001; token expiry closes with 4001") {

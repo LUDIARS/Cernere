@@ -27,6 +27,11 @@ ServiceSubject resolve_service_subject(io::Database& db, const std::string& user
 	return s;
 }
 
+std::string primary_user_id_for_subject(io::Database& db, const std::string& subject) {
+	const auto rows = db.query("SELECT primary_user_id FROM account_federations WHERE subject_id = $1 LIMIT 1", {subject});
+	return rows.empty() ? subject : rows.at(0, "primary_user_id").value_or(subject);
+}
+
 std::string get_access_status(io::Database& db, const std::string& user_id) {
 	const auto rows = db.query("SELECT access_status FROM users WHERE id = $1 LIMIT 1", {user_id});
 	if (rows.empty()) throw AppError(401, "User not found");

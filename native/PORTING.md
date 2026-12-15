@@ -200,7 +200,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `/auth` ゲストの `auth.mfa-verify` / `mfa-send-code` (昇格) | MFA | 2 (済) |
 | `/auth` モジュール: `profile`・`user` (get/search/get_profile)・`organization`・`member`・`project_definition`・`org_project`・`managed_project` (読み出し)・`security_event`・`device_session`・`user_access` (本人) | 一般 | 2 (済: profile・user・security_event・user_access (decide は proof が要るので 3)・device_session.list (revoke は 3)・project_definition (delete は 3)・org_project (disable は 3)・managed_project の list / get (接続状態は `/ws/project` の登録簿から)。破壊的な操作は 3、それ以外は 501) |
 | `/auth` モジュール: `login_alert`・`account_recovery`・`enterprise`・`discord_bot`・`oidc_client`・`oidc_keys`・`mcp_connector`・`mcp_grant`・`mcp_device`・`edge_idp`・`consent`・`signup_fields`・`workload_authority`・`glab_membership`・破壊的な `managed_project` / `user.delete_account` | 管理・Proof | 3〜4 |
-| `/ws/project` (ProjTok、`request_id` つき要求、期限で 4001) | project 間の連携 (`managed_project.*`・`profile.*`・`auth.*`・`enterprise.*`・`voluptas_survey.*`・`managed_relay.*`) | 2 (済: 接続・認証・期限と credential 入れ替えでの 4001・ping・`managed_project.verify_token`。残りのコマンドは 3 で、今は 501: user data・identity claim・list_user_data・profile・get_user_permissions・managed_relay.request_peer は consent の拒否 / 連携の subject を、update_schema は schema migrator と consent の宣言を、`auth.*` は composite-ws と passkey を、edge_assertion は enterprise (4) を土台にするので、それらと一緒に移す) |
+| `/ws/project` (ProjTok、`request_id` つき要求、期限で 4001) | project 間の連携 (`managed_project.*`・`profile.*`・`auth.*`・`enterprise.*`・`voluptas_survey.*`・`managed_relay.*`) | 2 (済: 接続・認証・期限と credential 入れ替えでの 4001・ping・`managed_project.verify_token`。段階 3 で list_registrations・get_user_permissions・identity claim 正引き / 逆引き・profile.get / update・OAuth token の保存 / 取得 / 一覧 / 削除まで移した。user data・list_user_data・update_schema・managed_relay・voluptas_survey・auth.* は引き続き 501) |
 | `/auth/composite-ws` (ticket、device / verify_code / resend) | 合成ログイン | 3 |
 
 ## 4. 安全の対応表 (既存の防御 → C++)
@@ -271,6 +271,11 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   - Node 版にあって未移植のコマンドは 501 (`... is not available in this server build`)。知らないコマンドは Node 版と同じ
     `Unknown command: <m>.<a> (project: <key>)`。
   - 接続の登録簿はプロセスの中だけ (Node 版と同じ)。複数台で動かすときの見え方も Node 版と同じく台ごと。
+  - `get_user_permissions` は管理者の上限・同意宣言・保存済みの判断・後からの拒否を読み取る。認証の関門、
+    宣言の書き換え・同意の決定は未移植。profile の公開範囲と identity claim の拒否は連携番号で評価し、値は主から読む。
+    アバター URL は Lapilli が解釈できる HTTP(S) に限る。識別子に不正な値がある場合は DB 文言を公開しない。
+  - `store_oauth_token` は project・user・provider の一意制約で UPSERT し、省略したトークンの暗号文をそのまま残す。
+    日時は `core::parse_iso8601` の形式に限定し、metadata はオブジェクトだけを受け付ける。
 - authCode の交換 (`app/auth_code`):
   - `exchange/self`・`code/exchange` の文言・status・順番は Node 版と同じ。`code/exchange` は Node 版と同じく
     `Cache-Control: no-store` と `Pragma: no-cache` を付ける。本文の上限は全体の HTTP 上限 (Node 版は 4 KiB)。
@@ -312,7 +317,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | 0 | 調査・棚卸し (この文書)・ビルド基盤 (CMake・Lapilli・Lorica)・テスト枠 | ✅ |
 | 1 | 設定・JWT HS256・Redis (RESP2)・libpq プール・migration ランナー (`cernere-migrate`)・`/auth` WS の接続 / ping・pong / ゲスト枠 / relay / dispatch の骨組み・`operation_logs`・`/health`・404 | ✅ (このコミット) |
 | 2 | ✅ PASETO v4.public (署名 + 検証 + 鍵の読み込み・入れ替え)・✅ bcrypt・`/api/auth/*` (✅ register・✅ login・✅ refresh・✅ logout・✅ verify・✅ me・✅ `/.well-known/cernere-public-key`・✅ service-token・✅ project-token (onsite MFA の project を除く)・✅ project-launch-credential・✅ exchange/self・✅ code/exchange)・✅ secret-box・MFA (✅ TOTP・✅ メールの照合 (送信は 3)・✅ REST・✅ ゲストの昇格。composite は composite-ws と一緒に 3)・`/ws/project` (✅ 接続・認証・4001・verify_token)・一般の `/auth` モジュール (✅ profile・✅ user (delete_account を除く)・✅ security_event・✅ user_access (decide を除く)・✅ device_session.list・✅ project_definition・✅ org_project・✅ managed_project の読み出し) | ✅ (consent・federation・passkey を土台にする部分は 3 へ移した: `/ws/project` の残りのコマンド・composite の MFA・端末セッション) |
-| 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・端末セッション (`/api/auth/device/*` と `deviceId` つきのトークン)・`/ws/project` の残りのコマンド・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent (と、その上に立つ `/api/auth/exchange`・`/api/auth/service/*`)・identity / face・onsite / venue・composite-ws・メール (SES / SMTP)・OAuth 連携・管理モジュール | 進行中 (WebAuthn 基盤・通常の登録 / ログイン・一覧 / 削除・action proof・MFA 管理済み) |
+| 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・端末セッション (`/api/auth/device/*` と `deviceId` つきのトークン)・`/ws/project` の残りのコマンド・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent (と、その上に立つ `/api/auth/exchange`・`/api/auth/service/*`)・identity / face・onsite / venue・composite-ws・メール (SES / SMTP)・OAuth 連携・管理モジュール | 進行中 (WebAuthn 基盤・通常の登録 / ログイン・一覧 / 削除・action proof・MFA 管理済み。consent の読み取り・連携の主の解決・project WS は §3.2 まで) |
 | 4 | VOB (Discord)・GLab (GitHub App / webhook)・workload の TLS 待受・enterprise (Cloudflare Access)・通知の outbox と定期処理・Vestigium C++・切り替えと Node 版の撤去 | 未着手 |
 
 各段階で、対応する vitest のテストを ctest に移す (段階 1 で移したものは §5.1)。
@@ -353,11 +358,13 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | (TS 側に相当なし: bcryptjs をそのまま使う) | `core_bcrypt_tests` | bcryptjs 3.0.3 の hashSync と 48 本の golden (空・UTF-8・71/72/73/200 バイト・`$2a$`/`$2b$`/`$2y$`・非正準な salt) が一致、並行に呼べる |
 | `tests/auth/webauthn-frame-policy.test.ts`・`webauthn-assertion-audience.test.ts` (Cernere 分) | `core_webauthn_tests` | Node 24 + @simplewebauthn/server 13.3.3 で生成・検証した 3 アルゴリズムの登録と署名、RP・origin・topOrigin・counter、未対応形式の拒否 |
 | `tests/auth/action-proof.test.ts`・`passkey-login-challenge.test.ts`・`passkey-login-decoy.test.ts`・`passkey-rate-limit.test.ts` (REST 分) | `live_http_tests` | TTL・一回性・操作との一致、用途の照合、登録 201 / 未対応 400、一覧、論理失効・最後の 1 本の保護、ログイン、action → MFA 管理、メールと IP の枠 |
+| `tests/project/user-permissions.test.ts`・`tests/consent/requirement.test.ts`・`service-operation-caps.test.ts` (権限照会分) | `app_consent_tests`・`live_ws_tests` | 必須・推奨の判断、上限、後からの拒否、未判断、失効、別 project の拒否 |
+| `tests/project/registrations.test.ts`・`identity-claims.test.ts`・`oauth-token-crypto.test.ts`・`tests/ws/profile-display-name-source.test.ts` (一部) | `live_ws_tests` | 101 件の登録を 100 件ずつ取得、連携の主と番号、許可した項目だけの読み書き、公開範囲、claim の両方向の拒否、暗号文の保持・復号・削除 |
 
 段階 2 の結果: 外部に繋がない 14 本 + 実際の Redis / Postgres を使う 4 本、計 18 本が通常のビルドと
 `-DCR_SANITIZE=address,undefined` の両方ですべて通る (警告 0)。
 
-段階 3 の途中結果: 外部に繋がない 15 本 + live 4 本、計 19 本。通常と `-DCR_SANITIZE=address,undefined` の両方で全件通過、スキップ 0、警告 0。
+段階 3 の途中結果: 外部に繋がない 16 本 + live 4 本、計 20 本。通常と `-DCR_SANITIZE=address,undefined` の両方で全件通過、スキップ 0、警告 0。
 `tests/webauthn_samples.mjs` は Node 側の依存を置いた作業ディレクトリにコピーして実行し、
 公開情報だけの `webauthn_samples.hpp` を生成する。通常の CTest に Node は不要。
 別途、隔離 Redis DB 15 で Node の `PasskeyLoginChallengeStore` と `ActionProofStore` から C++ HTTP へ、

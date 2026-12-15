@@ -67,6 +67,7 @@ std::optional<ProjectClaims> resolve_project_auth(io::Database& db, const Config
 std::string public_project_command_error(const std::string& module, const std::exception& error);
 
 /** 移植済みの project コマンドを登録する。 */
+void register_project_profile(ProjectDispatcher& d);
 void register_project_ws_commands(ProjectDispatcher& dispatcher);
 
 } // namespace cr::app

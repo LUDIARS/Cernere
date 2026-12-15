@@ -1,4 +1,5 @@
 #include "app/passkey.hpp"
+#include "app/input_uuid.hpp"
 #include "app/auth_code.hpp"
 #include "app/command_util.hpp"
 #include "core/client_ip.hpp"
@@ -365,17 +366,11 @@ Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
 	log_auth_event("user.login", Json{{"userId", v.user}, {"provider", "passkey"}}, &ctx);
 	return out;
 }
-// zod 4 z.string().uuid() also accepts the nil and max UUID.
-bool action_uuid(const std::string& s) {
-	if (!is_uuid(s)) return false;
-	return s == "00000000-0000-0000-0000-000000000000" || s == "ffffffff-ffff-ffff-ffff-ffffffffffff" ||
-	       (s[14] >= '1' && s[14] <= '8' && std::string_view("89abAB").find(s[19]) != std::string_view::npos);
-}
 Json begin_action(AuthDeps &d, const Json &p, const std::string &header) {
 	auto action = str(p, "action"), resource = lapilli::text::js_trim(str(p, "resource"));
 	bool ws = p.contains("sessionId");
 	if (!actions.contains(action) || resource.empty() || lapilli::text::to_utf16(resource).size() > 512 ||
-	    p.size() != (ws ? 3u : 2u) || (ws && !action_uuid(str(p, "sessionId"))))
+	    p.size() != (ws ? 3u : 2u) || (ws && !is_input_uuid(str(p, "sessionId"))))
 		throw AppError(400, "A supported action and resource are required");
 	auto a = actor(d, header, true);
 	d.sessions.check_rate_limit("action-auth:" + a.id, 30, ttl);
@@ -394,7 +389,7 @@ Json begin_action(AuthDeps &d, const Json &p, const std::string &header) {
 }
 Json finish_action(AuthDeps &d, const Json &p, const std::string &header) {
 	auto ceremony = str(p, "ceremonyId");
-	if (p.size() != 2 || !action_uuid(ceremony) || !p.contains("response") || str(p.at("response"), "id").empty() ||
+	if (p.size() != 2 || !is_input_uuid(ceremony) || !p.contains("response") || str(p.at("response"), "id").empty() ||
 	    lapilli::text::to_utf16(str(p.at("response"), "id")).size() > 2048)
 		throw AppError(400, "ceremonyId and response are required");
 	auto a = actor(d, header, true);
@@ -405,7 +400,7 @@ Json finish_action(AuthDeps &d, const Json &p, const std::string &header) {
 	auto pending = lapilli::json::try_parse(*raw);
 	if (!pending || !actions.contains(str(*pending, "action")) || str(*pending, "resource").empty() ||
 	    str(*pending, "challenge").empty() ||
-	    (pending->contains("targetSessionId") && !action_uuid(str(*pending, "targetSessionId"))))
+	    (pending->contains("targetSessionId") && !is_input_uuid(str(*pending, "targetSessionId"))))
 		throw AppError(403, "Action authentication challenge is invalid");
 	if (str(*pending, "userId") != a.id)
 		throw AppError(403, "Action authentication does not belong to this session");
