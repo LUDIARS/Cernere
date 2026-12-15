@@ -47,6 +47,7 @@ int main() {
 		app::Dispatcher dispatcher(db, sessions, config);
 		app::ProjectRegistry projects;
 		dispatcher.set_project_registry(&projects);
+		dispatcher.set_presence(&registry);
 		app::register_commands(dispatcher);
 		app::ProjectDispatcher project_dispatcher;
 		app::register_project_ws_commands(project_dispatcher);

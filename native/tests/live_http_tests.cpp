@@ -216,10 +216,10 @@ struct Reply {
 Reply request(http::verb verb, const std::string& target, const std::string& body, const std::string& authorization,
               const std::string& origin = {}, const std::string& action_proof = {},
               const std::string& cookie = {}, const std::string& rotation = {},
-              const std::string& forwarded = {}) {
+              const std::string& forwarded = {}, unsigned short port = 0) {
 	asio::io_context ioc;
 	tcp::socket s(ioc);
-	s.connect(tcp::endpoint(asio::ip::make_address("127.0.0.1"), world().port));
+	s.connect(tcp::endpoint(asio::ip::make_address("127.0.0.1"), port ? port : world().port));
 	http::request<http::string_body> req{verb, target, 11};
 	req.set(http::field::host, "127.0.0.1");
 	req.set(http::field::content_type, "application/json");
@@ -2217,6 +2217,9 @@ LAPILLI_TEST("new device: proof, stale approval, failed registration retry and s
 	legacy.erase("approvalState");
 	w.redis.set_ex(req, legacy.dump(), 600);
 	LAPILLI_CHECK(finish(first).status == 409 && w.redis.get(oldkey).has_value());
+	LAPILLI_CHECK(w.redis.get(req) == legacy.dump());
+	LAPILLI_CHECK(!w.redis.get("federation:join:done:" + transfer.at("requestId").get<std::string>()));
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM account_federation_members WHERE user_id=$1", {owner}).empty());
 	legacy["expiresAt"] = core::now_ms() - 1;
 	w.redis.set_ex(req, legacy.dump(), 600);
 	// Node app.ts omits 410 from STATUS_TEXT. Preserve the HTTP mapping and the specific error code.
@@ -2253,6 +2256,83 @@ LAPILLI_TEST("new device: proof, stale approval, failed registration retry and s
 	LAPILLI_CHECK(post(base + "request-status", transfer.dump()).body.at("state") == "completed");
 }
 
+LAPILLI_TEST("unlink: provider and bearer proof, revoked credential, one final alert and no replay") {
+	auto &w = world();
+	auto user = app::random_uuid();
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status,github_id,google_id,google_verified_email,"
+	           "google_scopes,discord_id,discord_username) VALUES($1,'unlink','Local','general','active',"
+	           "42420,'local-google','local@example.test','[]','local-discord','local')", {user});
+	w.db.query("INSERT INTO login_alert_targets(id,user_id,channel,address,verified_at) "
+	           "VALUES(gen_random_uuid(),$1,'google','local@example.test',now()),"
+	           "(gen_random_uuid(),$1,'discord','local-discord',NULL)", {user});
+	auto add_key = [&]() {
+		w.db.query("INSERT INTO passkeys(id,user_id,credential_id,public_key) VALUES(gen_random_uuid(),$1,$2,"
+		           "decode('00','hex'))", {user, app::random_uuid()});
+	};
+	add_key();
+	auto token = current_token(user);
+	auto proof = [&](const std::string &provider) {
+		return app::issue_action_proof(w.redis, {user, app::http_action_binding(token.substr(7)), "oauth.unlink", provider})
+		    .at("proof").get<std::string>();
+	};
+	auto unlink = [&](const std::string &provider, const std::string &ticket) {
+		return request(http::verb::post, "/api/auth/unlink", Json{{"provider", provider}}.dump(), token, "", ticket);
+	};
+	LAPILLI_CHECK(post("/api/auth/unlink", "{}").status == 401);
+	LAPILLI_CHECK(unlink("unsupported", "").status == 400);
+	LAPILLI_CHECK(unlink("google", "").status == 403);
+	LAPILLI_CHECK(unlink("google", proof("discord")).status == 403);
+	auto stale = proof("google");
+	w.db.query("UPDATE passkeys SET revoked_at=now() WHERE user_id=$1", {user});
+	LAPILLI_CHECK(unlink("google", stale).status == 403);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users u JOIN login_alert_targets t ON t.user_id=u.id WHERE u.id=$1 "
+	                         "AND u.google_id IS NOT NULL AND t.removed_at IS NULL", {user}).size() == 2);
+	add_key();
+	LAPILLI_CHECK(unlink("google", stale).status == 403);
+	auto valid = proof("google");
+	LAPILLI_CHECK(unlink("google", valid).status == 200 && unlink("google", valid).status == 403);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users WHERE id=$1 AND google_id IS NULL AND google_verified_email IS NULL "
+	                         "AND google_scopes IS NULL AND github_id IS NOT NULL AND discord_id IS NOT NULL", {user}).size() == 1);
+	LAPILLI_CHECK(unlink("github", proof("github")).status == 200);
+	LAPILLI_CHECK(unlink("discord", proof("discord")).status == 200);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users WHERE id=$1 AND github_id IS NULL AND discord_id IS NULL "
+	                         "AND discord_username IS NULL", {user}).size() == 1);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM login_alert_targets WHERE user_id=$1 AND removed_at IS NULL", {user}).empty());
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM security_events e JOIN notification_outbox o ON o.event_id=e.id "
+	                         "WHERE e.user_id=$1 AND e.kind='alert_target.removed' AND o.channel='google'", {user}).size() == 1);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM security_events WHERE user_id=$1 AND kind='alert_target.removed'",
+	                         {user}).size() == 1);
+}
+
+LAPILLI_TEST("recovery without a dedicated key: no issuance, registration, confirmation or state changes") {
+	auto &w = world();
+	auto config = w.config;
+	config.recovery_key.reset();
+	app::SessionStore sessions(w.redis, w.db, config);
+	app::Dispatcher dispatcher(w.db, sessions, config);
+	app::SessionRegistry registry;
+	app::ProjectRegistry projects;
+	app::ProjectDispatcher project_dispatcher;
+	app::WsServer server({config, w.db, w.redis, sessions, dispatcher, registry, projects, project_dispatcher});
+	auto port = server.listen("127.0.0.1", 0);
+	server.start();
+	auto user = app::random_uuid();
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status) VALUES($1,'nokey','Test','general','active')",
+	           {user});
+	auto auth = current_token(user);
+	auto send = [&](const std::string &op) {
+		return request(http::verb::post, "/api/auth/passkey/recovery-" + op, "{}", auth, "", "", "", "", "", port);
+	};
+	for (auto op : {"code-issue", "code-begin", "code-finish", "confirm-begin", "confirm-finish"}) {
+		auto reply = send(op);
+		LAPILLI_CHECK(reply.status == 501 && !reply.body.contains("options") && !reply.body.contains("accessToken"));
+	}
+	LAPILLI_CHECK(send("code-status").status == 200);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users WHERE id=$1 AND auth_epoch=0 AND recovery_generation=0 "
+	                         "AND NOT EXISTS(SELECT 1 FROM user_recovery_codes WHERE user_id=$1) "
+	                         "AND NOT EXISTS(SELECT 1 FROM recovery_requests WHERE user_id=$1)", {user}).size() == 1);
+}
+
 LAPILLI_TEST("self recovery: issue, reissue, conflict, waiting, hold, generation, promotion and revocation") {
 	auto &w = world();
 	auto user = app::random_uuid(), prior = app::random_uuid(), device = app::random_uuid();
@@ -2281,9 +2361,21 @@ LAPILLI_TEST("self recovery: issue, reissue, conflict, waiting, hold, generation
 	    app::issue_action_proof(w.redis, {user, app::http_action_binding(token.substr(7)), "recovery_code.issue", user})
 	        .at("proof")
 	        .get<std::string>();
+	// A valid ceremony cached before rotation cannot create a candidate after rotation.
+	auto pending = begin(initial.body.at("code"));
+	auto stale_id = pending.body.at("ceremonyId").get<std::string>();
+	auto stale_key = "passkey:recovery-code:" + stale_id;
+	auto stale = lapilli::json::parse(w.redis.get(stale_key).value());
+	auto fixture = lapilli::json::parse(self_recovery_samples).at(1);
+	stale["challenge"] = fixture.at("create");
+	w.redis.set_ex(stale_key, stale.dump(), 300);
 	auto replacement = issue(proof);
 	LAPILLI_CHECK(replacement.status == 201 && issue(proof).status == 403);
 	LAPILLI_CHECK(begin(initial.body.at("code")).status == 401);
+	Json old{{"ceremonyId", stale_id}, {"response", fixture.at("registration")}};
+	LAPILLI_CHECK(post(root + "code-finish", old.dump()).status == 401 && !w.redis.get(stale_key));
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM passkey_candidates WHERE user_id=$1", {user}).empty());
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM recovery_requests WHERE user_id=$1", {user}).empty());
 	auto samples = lapilli::json::parse(self_recovery_samples);
 	auto start = [&](const Json &code, const Json &sample) {
 		auto b = begin(code);
@@ -2356,7 +2448,12 @@ LAPILLI_TEST("self recovery: issue, reissue, conflict, waiting, hold, generation
 	bad["response"]["response"]["signature"] = samples.at(1).at("assertion").at("response").at("signature");
 	LAPILLI_CHECK(confirm(bad).status == 401 && same());
 	auto valid = confirmation();
+	auto cached = app::random_uuid();
+	w.sessions->put_session(cached, user, core::now_ms() + 60000, token.substr(7));
+	LAPILLI_CHECK(w.sessions->resolve_ws_auth(std::nullopt, cached).has_value());
 	auto result = confirm(valid);
+	LAPILLI_CHECK(w.redis.get("session:" + cached).has_value());
+	LAPILLI_CHECK(!w.sessions->resolve_ws_auth(std::nullopt, cached));
 	LAPILLI_CHECK(result.status == 200 && result.body.at("recovered") == true &&
 	              result.body.at("user").at("id") == user);
 	LAPILLI_CHECK(confirm(valid).status == 401 && confirm(confirmation()).status == 401);

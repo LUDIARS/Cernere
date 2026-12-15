@@ -1,3 +1,4 @@
+#include "app/session_registry.hpp"
 #include "app/service_templates.hpp"
 #include "app/federation.hpp"
 #include "app/project_dispatch.hpp"
@@ -339,6 +340,135 @@ int rank_of(const std::string &role) {
 		return 1;
 	return 0;
 }
+const std::string org_columns =
+    "o.id,o.name,o.slug,o.description,o.created_by," + iso("o.created_at") + "," + iso("o.updated_at");
+
+Json org_json(const std::vector<io::PgValue> &r) {
+	return Json{{"id", *r[0]}, {"name", *r[1]}, {"slug", *r[2]}, {"description", *r[3]},
+	            {"createdBy", *r[4]}, {"createdAt", *r[5]}, {"updatedAt", *r[6]}};
+}
+
+Json org_list(CommandContext &ctx, const Json &) {
+	auto rows = ctx.db.query("SELECT " + org_columns + ",m.role FROM organizations o JOIN organization_members m "
+	                         "ON m.organization_id=o.id WHERE m.user_id=$1", {ctx.user_id});
+	auto out = Json::array();
+	for (const auto &r : rows.rows) {
+		if (!rank_of(*r[7]))
+			continue;
+		auto org = org_json(r);
+		org["myRole"] = *r[7];
+		out.push_back(std::move(org));
+	}
+	return out;
+}
+
+Json org_write(CommandContext &ctx, const Json &p, bool create) {
+	require_system_admin(ctx);
+	auto id = create ? random_uuid() : require_str(p, "organizationId");
+	auto name = require_str(p, "name");
+	auto desc = field(p, "description");
+	io::PgValue description;
+	if (desc && desc->is_string())
+		description = desc->get<std::string>();
+	if (!create) {
+		if (!is_uuid(id))
+			throw AppError(404, "Organization not found");
+		ctx.db.query("UPDATE organizations SET name=$2,description=coalesce($3,description),updated_at=now() "
+		             "WHERE id=$1", {id, name, description});
+		return Json{{"ok", true}};
+	}
+	auto slug = require_str(p, "slug");
+	Json out;
+	ctx.db.transaction([&](io::Database &tx) {
+		auto rows = tx.query("INSERT INTO organizations AS o(id,name,slug,description,created_by) "
+		                     "VALUES($1,$2,$3,$4,$5) RETURNING " + org_columns,
+		                     {id, name, slug, description.value_or(""), ctx.user_id});
+		tx.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,'owner')",
+		         {id, ctx.user_id});
+		out = org_json(rows.rows.at(0));
+		out.erase("updatedAt");
+	});
+	return out;
+}
+
+// Serialize visibility checks with role changes. A local membership takes precedence over system admin.
+int org_rank(io::Database &tx, const std::string &id, const std::string &user, bool write) {
+	auto row = tx.query("SELECT role FROM organization_members WHERE organization_id=$1 AND user_id=$2 FOR SHARE",
+	                    {id, user});
+	if (!row.empty()) {
+		int rank = rank_of(*row.rows.front()[0]);
+		if (rank || write)
+			return rank;
+		throw AppError(404, "Organization not found");
+	}
+	if (is_effective_admin(tx, user))
+		return 5;
+	if (write)
+		throw AppError(403, "Insufficient organization permissions");
+	throw AppError(404, "Organization not found");
+}
+
+Json org_view(CommandContext &ctx, const Json &p, std::string_view action) {
+	auto id = require_str(p, "organizationId");
+	if (!is_uuid(id))
+		throw AppError(404, "Organization not found");
+	Json out = Json::array();
+	ctx.db.transaction([&](io::Database &tx) {
+		// Also serialize the non-member administrator case with member.add.
+		tx.query("SELECT id FROM organizations WHERE id=$1 FOR SHARE", {id});
+		auto rank = org_rank(tx, id, ctx.user_id, false);
+		if (action == "get") {
+			auto rows = tx.query("SELECT " + org_columns + " FROM organizations o WHERE o.id=$1", {id});
+			if (rows.empty())
+				throw AppError(404, "Organization not found");
+			out = org_json(rows.rows.front());
+			return;
+		}
+		if (action == "presence") {
+			if (!ctx.presence)
+				throw AppError(501, "Organization presence is not available in this server build");
+			auto rows = tx.query("SELECT user_id FROM organization_members WHERE organization_id=$1", {id});
+			for (const auto &r : rows.rows)
+				out.push_back(Json{{"userId", *r[0]}, {"online", ctx.presence->is_online(*r[0])}});
+			return;
+		}
+		std::string columns = "m.user_id,m.role," + iso("m.joined_at") + ",u.login,u.display_name,u.avatar_url";
+		if (rank >= 2)
+			columns += ",u.email";
+		auto rows = tx.query("SELECT " + columns + " FROM organization_members m JOIN users u ON u.id=m.user_id "
+		                     "WHERE m.organization_id=$1", {id});
+		for (const auto &r : rows.rows) {
+			Json item{{"userId", *r[0]}, {"role", *r[1]}, {"joinedAt", *r[2]}, {"login", nullable(r[3])},
+			          {"displayName", nullable(r[4])}, {"avatarUrl", nullable(r[5])}};
+			if (rank >= 2)
+				item["email"] = nullable(r[6]);
+			out.push_back(std::move(item));
+		}
+	});
+	return out;
+}
+
+Json add_member(CommandContext &ctx, const Json &p) {
+	auto org = require_str(p, "organizationId"), target = require_str(p, "userId");
+	auto value = field(p, "role");
+	auto role = value && value->is_string() ? value->get<std::string>() : "member";
+	if (!is_uuid(org) || !is_uuid(target))
+		throw AppError(403, "Insufficient organization permissions");
+	ctx.db.transaction([&](io::Database &tx) {
+		tx.query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE", {org});
+		int rank = org_rank(tx, org, ctx.user_id, true);
+		if (rank < 2)
+			throw AppError(403, "Insufficient organization permissions");
+		if (!rank_of(role))
+			throw AppError(403, "Unknown organization role: " + role);
+		if (rank_of(role) > rank)
+			throw AppError(403, "Cannot assign a role above your own");
+		tx.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,$3)",
+		         {org, target, role});
+	});
+	return Json{{"ok", true}};
+}
+
 void revoke_facility(io::Database &tx, const std::string &user, const std::string &org) {
 	tx.query("SELECT pg_advisory_xact_lock(hashtextextended('face-consent:'||$1::uuid::text,0))", {user});
 	tx.query("UPDATE face_consents SET revoked_at=now() WHERE user_id=$1 AND facility_id=$2 AND revoked_at IS NULL",
@@ -406,10 +536,16 @@ Json change_member(CommandContext &ctx, const Json &p, bool remove) {
 } // namespace
 
 void register_project_commands(Dispatcher &d) {
-	d.declare_module("organization", "Unknown organization action", true,
-	                 {"list", "get", "create", "update", "presence"});
+	d.declare_module("organization", "Unknown organization action", true, {});
+	d.add("organization", "list", org_list);
+	for (const auto *op : {"get", "presence"})
+		d.add("organization", op, [op](CommandContext &ctx, const Json &p) { return org_view(ctx, p, op); });
+	d.add("organization", "create", [](CommandContext &ctx, const Json &p) { return org_write(ctx, p, true); });
+	d.add("organization", "update", [](CommandContext &ctx, const Json &p) { return org_write(ctx, p, false); });
 	d.add("organization", "delete", delete_organization);
-	d.declare_module("member", "Unknown member action", true, {"list", "add"});
+	d.declare_module("member", "Unknown member action", true, {});
+	d.add("member", "list", [](CommandContext &ctx, const Json &p) { return org_view(ctx, p, "members"); });
+	d.add("member", "add", add_member);
 	d.add("member", "remove", [](CommandContext &ctx, const Json &p) { return change_member(ctx, p, true); });
 	d.add("member", "update_role", [](CommandContext &ctx, const Json &p) { return change_member(ctx, p, false); });
 	d.declare_module("managed_project", "Unknown managed_project action", true, {});

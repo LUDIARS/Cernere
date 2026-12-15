@@ -175,7 +175,7 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
 			if (user_id.empty() || session_id.empty()) throw AppError(403, "Action authentication required");
 			consume_action_proof(sessions_.redis(), proof, {user_id, "ws:" + session_id, alert_remove ? "login_alert.manage" : module + "." + action, resource});
 		}
-		CommandContext ctx{user_id, session_id, db_, sessions_, config_, projects_};
+		CommandContext ctx{user_id, session_id, db_, sessions_, config_, projects_, presence_};
 		Json result = execute(ctx, module, action, payload);
 		write_operation_log(user_id, session_id, method,
 		                    module == "workload_authority" || module == "mcp_device" ? Json{{"redacted", true}} : redact_sensitive(params),

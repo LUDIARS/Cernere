@@ -35,6 +35,7 @@
 #include "io/redis.hpp"
 #include "lapilli/test/check.hpp"
 #include "live_env.hpp"
+#include "org_samples.hpp"
 
 using namespace cr;
 namespace asio = boost::asio;
@@ -113,6 +114,7 @@ struct World {
 		sessions = std::make_unique<app::SessionStore>(redis, db, config);
 		dispatcher = std::make_unique<app::Dispatcher>(db, *sessions, config);
 		dispatcher->set_project_registry(&projects);
+		dispatcher->set_presence(&registry);
 		app::register_commands(*dispatcher);
 		app::register_project_ws_commands(project_dispatcher);
 		app::ServerLimits limits;
@@ -324,7 +326,7 @@ LAPILLI_TEST("module_request: profile.get default, set_display_name validation, 
 	const Json strict = c.read_skip_ping();
 	LAPILLI_CHECK_EQ(strict["code"].get<std::string>(), std::string("command_error"));
 	LAPILLI_CHECK_EQ(strict["message"].get<std::string>(), std::string("displayName must be 1-80 characters"));
-	c.send(Json{{"type", "module_request"}, {"module", "organization"}, {"action", "list"}, {"payload", Json{{"accessToken", "secret-value"}}}});
+	c.send(Json{{"type", "module_request"}, {"module", "enterprise"}, {"action", "list"}, {"payload", Json{{"accessToken", "secret-value"}}}});
 	const Json unported = c.read_skip_ping();
 	LAPILLI_CHECK(unported["message"].get<std::string>().find("not available in this server build") != std::string::npos);
 	c.send(Json{{"type", "module_request"}, {"module", "nonsense"}, {"action", "x"}});
@@ -339,7 +341,7 @@ LAPILLI_TEST("module_request: profile.get default, set_display_name validation, 
 	LAPILLI_CHECK(logs.at(1, "method") == std::optional<std::string>("Profile.Set_display_name"));
 	bool redacted = false;
 	for (std::size_t i = 0; i < logs.size(); ++i) {
-		if (logs.at(i, "method") == std::optional<std::string>("Organization.List")) {
+		if (logs.at(i, "method") == std::optional<std::string>("Enterprise.List")) {
 			LAPILLI_CHECK(logs.at(i, "status") == std::optional<std::string>("error"));
 			LAPILLI_CHECK(logs.at(i, "params")->find("[REDACTED]") != std::string::npos);
 			LAPILLI_CHECK(logs.at(i, "params")->find("secret-value") == std::string::npos);
@@ -400,6 +402,10 @@ LAPILLI_TEST("reconnect with session id, and revocation closes with 1008") {
 	again.connect(w.port, "/auth", "session, " + sid);
 	LAPILLI_CHECK_EQ(again.accepted_protocol, std::string("session"));
 	LAPILLI_CHECK_EQ(again.read()["session_id"].get<std::string>(), sid);
+	// A different connection's session may still have a positive TTL after revocation.
+	auto cached = app::random_uuid();
+	w.sessions->put_session(cached, user_b, core::now_ms() + 60000, w.token_for(user_b));
+	LAPILLI_CHECK(w.sessions->get_session(cached).has_value());
 	// 全セッションの失効 (auth_epoch を進める) → 次の ping の再検証で 1008。
 	w.db.query("UPDATE users SET auth_epoch = auth_epoch + 1 WHERE id = $1", {user_b});
 	bool closed = false;
@@ -411,6 +417,11 @@ LAPILLI_TEST("reconnect with session id, and revocation closes with 1008") {
 	LAPILLI_CHECK(closed);
 	LAPILLI_CHECK(again.ws.reason().code == 1008);
 	LAPILLI_CHECK(!w.redis.get("session:" + sid));
+	LAPILLI_CHECK(w.redis.get("session:" + cached).has_value());
+	Client resumed;
+	resumed.connect(w.port, "/auth", "session, " + cached);
+	LAPILLI_CHECK(resumed.read().at("type") == "guest_connected");
+	LAPILLI_CHECK(!w.sessions->get_session(cached));
 	// 古いトークン (auth_epoch 0) では入れず、ゲストになる。
 	Client stale;
 	stale.connect(w.port, "/auth", "bearer, " + w.token_for(user_b, 0));
@@ -1524,6 +1535,119 @@ LAPILLI_TEST("proof: revoke devices and delete an isolated account with federati
 	    !w.db.query("SELECT 1 FROM face_revocations WHERE user_id=$1 AND reason='account_deleted'", {id}).empty());
 	LAPILLI_CHECK(
 	    !w.db.query("SELECT 1 FROM security_events WHERE user_id=$1 AND kind='federation.left'", {other}).empty());
+}
+
+LAPILLI_TEST("organization and member: scoped reads, atomic creation, rank limits and immediate revocation") {
+	auto &w = world();
+	Client root, leader, regular;
+	root.connect(w.port, "/auth?token=" + w.live_token(user_admin, "admin"));
+	auto sid = root.read().at("session_id").get<std::string>();
+	leader.connect(w.port, "/auth?token=" + w.live_token(user_b));
+	leader.read();
+	regular.connect(w.port, "/auth?token=" + w.live_token(user_d));
+	regular.read();
+	Json data{{"name", "Local"}, {"slug", "local-ws"}, {"description", "Fixture"}};
+	LAPILLI_CHECK(error_of(request(regular, "organization", "create", data)) == "System admin required");
+	auto made = request(root, "organization", "create", data).at("payload");
+	auto id = made.at("id").get<std::string>();
+	Json org{{"organizationId", id}};
+	LAPILLI_CHECK(made.size() == 6 && made.at("createdBy") == user_admin && !made.contains("updatedAt"));
+	auto list = request(root, "organization", "list").at("payload");
+	bool found = false;
+	for (auto &row : list)
+		if (row.at("id") == id)
+			found = row.at("myRole") == "owner" && row.at("createdAt") == made.at("createdAt");
+	LAPILLI_CHECK(found);
+	auto hidden = [&]() {
+		for (auto op : {"get", "presence"})
+			LAPILLI_CHECK(error_of(request(regular, "organization", op, org)) == "Organization not found");
+		LAPILLI_CHECK(error_of(request(regular, "member", "list", org)) == "Organization not found");
+	};
+	hidden();
+	Json edit{{"organizationId", id}, {"name", "Renamed"}};
+	LAPILLI_CHECK(request(root, "organization", "update", edit).at("payload").at("ok") == true);
+	Json promote{{"organizationId", id}, {"userId", user_b}, {"role", "leader"}};
+	LAPILLI_CHECK(request(root, "member", "add", promote).at("payload").at("ok") == true);
+	LAPILLI_CHECK(error_of(request(leader, "organization", "update", edit)) == "System admin required");
+	auto view = request(leader, "organization", "get", org).at("payload");
+	LAPILLI_CHECK(view.size() == 7 && view.at("name") == "Renamed" && view.at("description") == "Fixture");
+	Json add{{"organizationId", id}, {"userId", user_d}, {"role", "owner"}};
+	LAPILLI_CHECK(error_of(request(leader, "member", "add", add)) == "Cannot assign a role above your own");
+	add["role"] = "unknown";
+	LAPILLI_CHECK(error_of(request(leader, "member", "add", add)) == "Unknown organization role: unknown");
+	hidden();
+	add.erase("role");
+	LAPILLI_CHECK(request(leader, "member", "add", add).at("payload").at("ok") == true);
+	LAPILLI_CHECK(error_of(request(regular, "member", "add", promote)) == "Insufficient organization permissions");
+	auto verify_mail = [&](Client &viewer, bool manager, std::size_t expected = 3) {
+		auto rows = request(viewer, "member", "list", org).at("payload");
+		LAPILLI_CHECK(rows.size() == expected);
+		for (auto &row : rows)
+			LAPILLI_CHECK(row.contains("email") == manager && row.contains("joinedAt"));
+	};
+	verify_mail(regular, false);
+	verify_mail(leader, true);
+	auto online = request(regular, "organization", "presence", org).at("payload");
+	LAPILLI_CHECK(online.size() == 3);
+	for (auto &row : online)
+		LAPILLI_CHECK(row.size() == 2 && row.at("online") == true && row.contains("userId"));
+	auto change = [&](const std::string &op, const std::string &user) {
+		auto proof = app::issue_action_proof(w.redis, {user_admin, "ws:" + sid, "member." + op, id + ":" + user});
+		Json p{{"organizationId", id}, {"userId", user}};
+		if (op == "update_role")
+			p["role"] = "member";
+		LAPILLI_CHECK(request(root, "member", op, p, proof.at("proof").get<std::string>()).at("payload").at("ok") == true);
+	};
+	change("update_role", user_b);
+	verify_mail(leader, false);
+	change("remove", user_d);
+	hidden();
+	w.db.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,'unknown')",
+	           {id, user_d});
+	hidden();
+	w.db.query("DELETE FROM organization_members WHERE organization_id=$1 AND user_id=$2", {id, user_d});
+	change("update_role", user_admin);
+	verify_mail(root, false, 2);
+	LAPILLI_CHECK(error_of(request(root, "member", "add", add)) == "Insufficient organization permissions");
+	auto proof = app::issue_action_proof(w.redis, {user_admin, "ws:" + sid, "organization.delete", id});
+	LAPILLI_CHECK(request(root, "organization", "delete", org, proof.at("proof").get<std::string>()).at("payload").at("ok") == true);
+}
+
+LAPILLI_TEST("organization: Node role policy for all membership ranks and the non-member administrator") {
+	auto &w = world();
+	Client root;
+	root.connect(w.port, "/auth?token=" + w.live_token(user_admin, "admin"));
+	root.read();
+	const auto rows = lapilli::json::parse(org_samples);
+	for (const auto &row : rows) {
+		auto id = app::random_uuid();
+		auto role = row.at("actor").get<std::string>();
+		w.db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'Roles',$2,$3)",
+		           {id, "roles-" + role, user_admin});
+		if (role != "system_admin")
+			w.db.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,$3)",
+			           {id, user_admin, role});
+		w.db.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,'member')",
+		           {id, user_d});
+		auto list = request(root, "member", "list", Json{{"organizationId", id}}).at("payload");
+		LAPILLI_CHECK(!list.empty() && list.at(0).contains("email") == row.at("email").get<bool>());
+		for (const auto &item : row.at("additions")) {
+			Json p{{"organizationId", id}, {"userId", user_b}, {"role", item.at("role")}};
+			auto res = request(root, "member", "add", p);
+			auto expected = item.at("error").get<std::string>();
+			if (expected.empty())
+				LAPILLI_CHECK(res.at("payload").at("ok") == true);
+			else
+				LAPILLI_CHECK(error_of(res) == expected);
+			auto inserted = w.db.query("DELETE FROM organization_members WHERE organization_id=$1 AND user_id=$2 "
+			                           "RETURNING role", {id, user_b});
+			if (expected.empty())
+				LAPILLI_CHECK(inserted.size() == 1 && *inserted.rows.front()[0] == item.at("role").get<std::string>());
+			else
+				LAPILLI_CHECK(inserted.empty());
+		}
+		w.db.query("DELETE FROM organizations WHERE id=$1", {id});
+	}
 }
 
 LAPILLI_TEST("organization proofs: actor rank, role change, member and facility revocations") {

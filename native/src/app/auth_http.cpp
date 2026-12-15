@@ -8,6 +8,7 @@
 #include "app/consent_flow.hpp"
 #include "app/auth_http.hpp"
 #include "app/passkey.hpp"
+#include "app/security_event.hpp"
 
 #include <iostream>
 #include <map>
@@ -338,6 +339,44 @@ HttpReply verify(AuthDeps& d, const Json& p, const AuthRequestCtx& ctx) {
 	body["tokenType"] = "user";
 	body["user"] = std::move(user);
 	return ok(std::move(body));
+}
+
+HttpReply unlink_provider(AuthDeps &d, const Json &body, const std::string &header, const AuthRequestCtx &ctx) {
+	const auto token = core::jwt::extract_bearer(header);
+	if (!token)
+		throw unauthorized("Unauthorized: No token provided");
+	auto provider = string_field(body, "provider").value_or("");
+	if (provider != "github" && provider != "google" && provider != "discord")
+		throw AppError(400, "Unsupported OAuth provider");
+	auto claims = verify_user_token(d.db, d.config, *token, core::now_ms() / 1000);
+	auto user = claims.at("sub").get<std::string>();
+	consume_action_proof(d.sessions.redis(), ctx.action_proof, {user, http_action_binding(*token), "oauth.unlink", provider});
+	d.db.transaction([&](io::Database &tx) {
+		tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", {user});
+		assert_user_session_current(tx, d.config, claims);
+		if (tx.query("SELECT id FROM passkeys WHERE user_id=$1 AND revoked_at IS NULL LIMIT 1 FOR SHARE", {user}).empty())
+			throw AppError(403, "Action authentication required");
+		if (provider == "github") {
+			tx.query("UPDATE users SET github_id=NULL,updated_at=now() WHERE id=$1", {user});
+			return;
+		}
+		// Queue the last alert before removing the verified destination. No provider credentials are read.
+		auto targets = tx.query("SELECT id,verified_at FROM login_alert_targets WHERE user_id=$1 AND channel=$2 "
+		                        "AND removed_at IS NULL FOR UPDATE", {user, provider});
+		for (const auto &row : targets.rows) {
+			if (row[1])
+				record_security_event(tx, user, "alert_target.removed", Json{{"channel", provider}});
+			tx.query("UPDATE login_alert_targets SET removed_at=now() WHERE id=$1", {row[0]});
+		}
+		if (provider == "google")
+			tx.query("UPDATE users SET google_id=NULL,google_verified_email=NULL,google_access_token=NULL,"
+			         "google_refresh_token=NULL,google_token_expires_at=NULL,google_scopes=NULL,updated_at=now() WHERE id=$1",
+			         {user});
+		else
+			tx.query("UPDATE users SET discord_id=NULL,discord_username=NULL,updated_at=now() WHERE id=$1", {user});
+	});
+	log_auth_event("user.oauth", Json{{"userId", user}, {"provider", provider}, {"linked", false}}, &ctx);
+	return ok(Json{{"ok", true}});
 }
 
 HttpReply me(AuthDeps& d, const std::string& auth_header) {
@@ -726,7 +765,7 @@ HttpReply logout(AuthDeps& d, const Json& p) {
 
 // Node 版にあって、この版でまだ移していない action。
 const std::vector<std::string> unported_actions = {
-    "link", "unlink",
+    "link",
 };
 
 } // namespace
@@ -832,6 +871,7 @@ HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std
 		return ok(Json{{"projects", projects}});
 	}
 	if (action == "consent/ticket" || action == "consent/decide") return consent_route(deps, action, body, auth_header, ctx);
+	if (action == "unlink") return unlink_provider(deps, parse_body(body), auth_header, ctx);
 	if (action == "exchange") return service::exchange(deps, parse_body(body), auth_header);
 	if (action == "composite-session-code") return service::session_code(deps, parse_body(body), auth_header);
 	if (action.starts_with("service/")) return service::authority(deps, action.substr(8), body, auth_header);

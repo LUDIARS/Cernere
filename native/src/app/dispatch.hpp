@@ -16,6 +16,8 @@
 
 namespace cr::app {
 
+class SessionRegistry;
+
 struct CommandContext {
 	const std::string& user_id;
 	const std::string& session_id;
@@ -23,6 +25,7 @@ struct CommandContext {
 	SessionStore& sessions;
 	const Config& config;
 	ProjectRegistry* projects; // /ws/project の接続状態 (managed_project.list)。無ければ接続 0 として扱う
+	const SessionRegistry* presence = nullptr;
 };
 
 using CommandHandler = std::function<Json(CommandContext& ctx, const Json& payload)>;
@@ -39,6 +42,7 @@ public:
 	 */
 	void declare_module(const std::string& module, std::string unknown_message, bool append_action,
 	                    std::vector<std::string> unported);
+	void set_presence(const SessionRegistry* registry) { presence_ = registry; }
 	void set_project_registry(ProjectRegistry* projects) { projects_ = projects; }
 	[[nodiscard]] bool has_module(const std::string& module) const;
 
@@ -55,6 +59,7 @@ private:
 	SessionStore& sessions_;
 	const Config& config_;
 	ProjectRegistry* projects_ = nullptr;
+	const SessionRegistry* presence_ = nullptr;
 	struct ModuleSpec {
 		std::string unknown_message;
 		bool append_action = false;
