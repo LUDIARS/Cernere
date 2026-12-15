@@ -1,3 +1,4 @@
+#include "app/passkey.hpp"
 // /auth WebSocket を端から端まで (実際の Postgres / Redis、127.0.0.1 の C++ サーバ、Beast のクライアント):
 // JWT で接続 → connected、ping/pong、module_request (profile)、operation_logs、relay の範囲、session_id での再接続、
 // 失効 (auth_epoch の変更) で 1008、ゲストの制限と 429、/health・404、
@@ -216,9 +217,10 @@ int read_until_closed(Client& c) {
 }
 
 /** module_request を送り、ping 以外の次の応答を返す。 */
-Json request(Client& c, const std::string& module, const std::string& action, const Json& payload = Json::object()) {
+Json request(Client& c, const std::string& module, const std::string& action, const Json& payload = Json::object(), const std::string& proof = {}) {
 	Json m{{"type", "module_request"}, {"module", module}, {"action", action}};
 	if (!payload.is_null()) m["payload"] = payload;
+	if (!proof.empty()) m["action_proof"] = proof;
 	c.send(m);
 	return c.read_skip_ping();
 }
@@ -663,12 +665,69 @@ LAPILLI_TEST("user_access: pending user applies and withdraws; admins list reque
 	LAPILLI_CHECK(r["payload"]["items"].size() >= 6);
 	LAPILLI_CHECK_EQ(error_of(request(root, "user_access", "list", Json::object())),
 	                 std::string("status must be requests, pending, active or locked"));
-	LAPILLI_CHECK(error_of(request(root, "user_access", "decide", Json{{"userId", user_pending}})).find("not available") != std::string::npos);
+	LAPILLI_CHECK(error_of(request(root, "user_access", "decide", Json{{"userId", user_pending}})) == "Action authentication required");
 	LAPILLI_CHECK_EQ(error_of(request(root, "user_access", "zzz")), std::string("Unknown user_access action"));
 
 	LAPILLI_CHECK(request(p, "user_access", "withdraw")["payload"]["withdrawn"] == true);
 	LAPILLI_CHECK(request(p, "user_access", "withdraw")["payload"]["withdrawn"] == false);
 	LAPILLI_CHECK(request(root, "user_access", "list", nullptr)["payload"]["items"] == Json::array());
+}
+
+LAPILLI_TEST("user_access.decide: proof, approval, lock, revision, session close and outbox") {
+	auto &w = world();
+	const std::string org = "44444444-0000-4000-8000-000000000008";
+	const auto target = app::random_uuid();
+	w.db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'Live access','org-live-access',$2)",
+	           {org, user_admin});
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status,registration_origin,registration_place_id) "
+	           "VALUES($1,'new-access','Applicant','general','pending','discord_vob',$2)",
+	           {target, org});
+	Client applicant, root, nonadmin;
+	applicant.connect(w.port, "/auth?token=" + w.live_token(target));
+	applicant.read();
+	root.connect(w.port, "/auth?token=" + w.live_token(user_admin, "admin"));
+	auto sid = root.read().at("session_id").get<std::string>();
+	nonadmin.connect(w.port, "/auth?token=" + w.live_token(user_b));
+	auto sid_b = nonadmin.read().at("session_id").get<std::string>();
+	auto apply = request(applicant, "user_access", "apply", Json{{"purpose", "test"}});
+	LAPILLI_CHECK(apply.at("payload").contains("requestId"));
+	auto decide = [&](const std::string &choice, int revision, const std::string &id, bool admin = true) {
+		auto proof = app::issue_action_proof(
+		    w.redis, {admin ? user_admin : user_b, "ws:" + (admin ? sid : sid_b), "user_access.decide", id});
+		return request(
+		    admin ? root : nonadmin, "user_access", "decide",
+		    Json{{"userId", id}, {"decision", choice}, {"expectedRevision", revision}, {"reasonCode", " review "}},
+		    proof.at("proof").get<std::string>());
+	};
+	LAPILLI_CHECK(error_of(decide("approve", 0, target, false)) == "An active administrator is required");
+	LAPILLI_CHECK(error_of(decide("lock", 0, user_admin)) == "You cannot decide your own access");
+	LAPILLI_CHECK(error_of(decide("approve", 1, target)) ==
+	              "This account changed since you loaded it; reload and try again");
+	LAPILLI_CHECK(decide("approve", 0, target)["payload"]["revision"] == 1);
+	LAPILLI_CHECK(read_until_closed(applicant) == 1008);
+	LAPILLI_CHECK(
+	    !w.db.query("SELECT 1 FROM organization_members WHERE organization_id=$1 AND user_id=$2 AND role='member'",
+	                {org, target})
+	         .empty());
+	LAPILLI_CHECK(
+	    !w.db.query("SELECT 1 FROM registration_requests WHERE user_id=$1 AND state='approved'", {target}).empty());
+	w.db.query("INSERT INTO device_pairings(id,user_id,token_digest,auth_epoch,expires_at) "
+	           "VALUES(gen_random_uuid(),$1,'test-digest',1,now()+interval '1 day')",
+	           {target});
+	LAPILLI_CHECK(error_of(decide("reject", 1, target)) == "Cannot reject an account that is active");
+	LAPILLI_CHECK(decide("lock", 1, target)["payload"]["status"] == "locked");
+	LAPILLI_CHECK(
+	    !w.db.query("SELECT 1 FROM device_pairings WHERE user_id=$1 AND revoked_at IS NOT NULL", {target}).empty());
+	LAPILLI_CHECK(decide("unlock", 2, target)["payload"]["status"] == "active");
+	LAPILLI_CHECK(
+	    w.db.query("SELECT 1 FROM access_decisions WHERE target_user_id=$1 AND reason_code='review'", {target})
+	        .size() == 3);
+	LAPILLI_CHECK(
+	    !w.db.query("SELECT 1 FROM users WHERE id=$1 AND auth_epoch=3 AND access_revision=3", {target}).empty());
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM notification_outbox n JOIN security_events e ON e.id=n.event_id WHERE "
+	                         "e.user_id=$1 AND n.channel='relay'",
+	                         {target})
+	                  .size() == 3);
 }
 
 LAPILLI_TEST("security_event.list and device_session.list") {
@@ -707,9 +766,9 @@ LAPILLI_TEST("project_definition and org_project: admin writes, member visibilit
 	           {org, user_c, user_d});
 	Client root, c, d, b;
 	root.connect(w.port, "/auth?token=" + w.live_token(user_admin, "admin"));
-	root.read();
+	const auto root_sid = root.read().at("session_id").get<std::string>();
 	c.connect(w.port, "/auth?token=" + w.live_token(user_c));
-	c.read();
+	const auto sid = c.read().at("session_id").get<std::string>();
 	d.connect(w.port, "/auth?token=" + w.live_token(user_d));
 	d.read();
 	b.connect(w.port, "/auth?token=" + w.live_token(user_b));
@@ -737,7 +796,7 @@ LAPILLI_TEST("project_definition and org_project: admin writes, member visibilit
 	for (const auto& item : all["payload"]) listed = listed || item["id"] == def;
 	LAPILLI_CHECK(listed);
 	LAPILLI_CHECK_EQ(error_of(request(b, "project_definition", "get", Json{{"id", "x"}})), std::string("Project definition not found"));
-	LAPILLI_CHECK(error_of(request(root, "project_definition", "delete", Json{{"id", def}})).find("not available") != std::string::npos);
+	LAPILLI_CHECK(error_of(request(root, "project_definition", "delete", Json{{"id", def}})) == "Action authentication required");
 	LAPILLI_CHECK_EQ(error_of(request(root, "project_definition", "zzz")), std::string("Unknown project_definition action: zzz"));
 
 	// org_project: member は見られるが有効化できない。leader は有効化できる。非メンバーには組織が無いのと同じ 404。
@@ -754,7 +813,61 @@ LAPILLI_TEST("project_definition and org_project: admin writes, member visibilit
 	LAPILLI_CHECK_EQ(request(root, "org_project", "list", Json{{"organizationId", org}})["payload"].size(), std::size_t(1));
 	LAPILLI_CHECK_EQ(error_of(request(b, "org_project", "list", Json{{"organizationId", org}})), std::string("Organization not found"));
 	LAPILLI_CHECK_EQ(error_of(request(b, "org_project", "list", Json{{"organizationId", "nope"}})), std::string("Organization not found"));
-	LAPILLI_CHECK(error_of(request(c, "org_project", "disable", Json{{"organizationId", org}})).find("not available") != std::string::npos);
+	const Json target{{"organizationId", org}, {"projectDefinitionId", def}};
+	LAPILLI_CHECK(error_of(request(c, "org_project", "disable", target)) == "Action authentication required");
+	const auto disable = app::issue_action_proof(w.redis, {user_c, "ws:" + sid, "org_project.disable", org + ":" + def})
+	                         .at("proof")
+	                         .get<std::string>();
+	LAPILLI_CHECK(request(c, "org_project", "disable", target, disable)["payload"]["ok"] == true);
+	LAPILLI_CHECK(error_of(request(c, "org_project", "disable", target, disable)) ==
+	              "Action proof is missing, expired, or already used");
+	LAPILLI_CHECK(request(c, "org_project", "list", Json{{"organizationId", org}})["payload"].empty());
+	auto erase = [&](Client &client, const std::string &user, const std::string &session, const std::string &resource) {
+		auto proof = app::issue_action_proof(w.redis, {user, "ws:" + session, "project_definition.delete", resource});
+		return request(client, "project_definition", "delete", Json{{"id", def}}, proof.at("proof").get<std::string>());
+	};
+	LAPILLI_CHECK(error_of(erase(c, user_c, sid, def)) == "System admin required");
+	LAPILLI_CHECK(error_of(erase(root, user_admin, root_sid, org)) == "Action proof does not match this operation");
+	LAPILLI_CHECK(erase(root, user_admin, root_sid, def)["payload"]["ok"] == true);
+	LAPILLI_CHECK(error_of(request(root, "project_definition", "get", Json{{"id", def}})) ==
+	              "Project definition not found");
+}
+
+LAPILLI_TEST("consent WS: bound proof, opt-out backup, update and revoke") {
+	auto &w = world();
+	w.db.query(R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition)
+	 VALUES ('ws-consent','ws_consent','Consent','ws-consent-client','x',
+	 '{"profile_access":{"read":["bio"]},"user_data":{"columns":{"nick":{"module":"home"}}}}'))");
+	w.db.query("CREATE TABLE project_data_ws_consent(user_id uuid PRIMARY KEY, nick text, _deleted_columns jsonb, "
+	           "updated_at timestamptz)");
+	w.db.query("INSERT INTO project_data_ws_consent VALUES($1,'Ada','{}',now())", {user_c});
+	Client c;
+	c.connect(w.port, "/auth?token=" + w.live_token(user_d));
+	auto sid = c.read().at("session_id").get<std::string>();
+	Json p{{"subjectKind", "project"}, {"subjectKey", "ws-consent"}};
+	auto run = [&](const std::string &action, const Json &payload) {
+		auto proof = app::issue_action_proof(w.redis, {user_d, "ws:" + sid, "consent." + action, "project:ws-consent"});
+		return request(c, "consent", action, payload, proof.at("proof").get<std::string>());
+	};
+	LAPILLI_CHECK(request(c, "consent", "get", p)["payload"]["satisfied"] == false);
+	LAPILLI_CHECK(error_of(request(c, "consent", "decide", p)) == "Action authentication required");
+	auto grant = p;
+	grant["recommended"] = Json::array({"profile.bio", "profile.email"});
+	auto r = run("decide", grant);
+	LAPILLI_CHECK(r["payload"]["satisfied"] == true);
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM project_data_ws_consent WHERE user_id=$1 AND nick IS NULL AND "
+	                          "_deleted_columns->>'nick'='Ada'",
+	                          {user_c})
+	                   .empty());
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM user_service_consents WHERE subject_key='ws-consent' AND "
+	                          "granted='[\"identity.basic\",\"profile.bio\"]'")
+	                   .empty());
+	grant["recommended"] = Json::array({"user_data.module:home"});
+	LAPILLI_CHECK(run("decide", grant)["payload"]["satisfied"] == true);
+	LAPILLI_CHECK(!request(c, "consent", "list")["payload"].empty());
+	LAPILLI_CHECK(run("revoke", p)["payload"]["satisfied"] == false);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM consent_decisions WHERE subject_key='ws-consent'").size() == 3);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM user_data_optouts WHERE service_id='ws-consent'").size() == 2);
 }
 
 LAPILLI_TEST("/ws/project: token checks, connected, request_id, verify_token, errors, ping") {
@@ -841,6 +954,12 @@ LAPILLI_TEST("/ws/project: token checks, connected, request_id, verify_token, er
 		LAPILLI_CHECK(item["isActive"] == true);
 	}
 	LAPILLI_CHECK(seen);
+	const Json launch{{"projectKey", "livews-proj"}};
+	LAPILLI_CHECK(error_of(request(b, "managed_project", "open_url", launch)) == "Invalid Composite destination");
+	w.db.query(R"(UPDATE managed_projects SET schema_definition=schema_definition||
+		'{"composite_origins":["https://app.example.test"]}' WHERE key='livews-proj')");
+	auto target_url = request(b, "managed_project", "open_url", launch).at("payload");
+	LAPILLI_CHECK(target_url.size() == 1 && target_url.at("url") == "https://app.example.test");
 	r = request(b, "managed_project", "get", Json{{"key", "livews-proj"}});
 	LAPILLI_CHECK_EQ(r["payload"]["clientId"].get<std::string>(), std::string("proj-ws"));
 	LAPILLI_CHECK(r["payload"]["columnsByModule"]["core"] == Json::array({Json{{"name", "nick"}, {"type", "text"}}}));

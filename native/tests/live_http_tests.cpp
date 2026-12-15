@@ -17,6 +17,7 @@
 #include "app/auth_http.hpp"
 #include "app/mfa.hpp"
 #include "app/config.hpp"
+#include "app/consent_flow.hpp"
 #include "app/dispatch.hpp"
 #include "app/session_registry.hpp"
 #include "app/session_store.hpp"
@@ -1038,4 +1039,68 @@ LAPILLI_TEST("passkey login: per-account and source limits, stable decoy and use
 		}
 	}
 	LAPILLI_CHECK(post("/api/auth/passkey/login-begin", "{}").status == 200);
+}
+
+LAPILLI_TEST("consent: service viewer, browser origin, one-shot decisions and PKCE code") {
+	auto &w = world();
+	w.db.query(R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition)
+		VALUES('http-consent','http_consent','Consent service','http-consent-client','unused',
+		'{"consent_mode":"off","composite_origins":["https://consent.example.test"],"profile_access":{"read":["bio"]}}'))");
+	app::AuthDeps deps{w.db, *w.sessions, w.config};
+	const std::string origin = "https://consent.example.test",
+	                  path = "/api/consent/ticket?ticket=", decide = "/api/consent/decide";
+	Json actor{{"userId", user_b}, {"displayName", "Bob"}, {"role", "general"}, {"email", nullptr}};
+	Json binding{{"audience", "service"},
+	             {"projectKey", "http-consent"},
+	             {"origin", origin},
+	             {"codeChallenge", pkce_challenge(pkce_verifier)}};
+	auto ticket = [&](const std::string &channel, const Json &cont) {
+		auto r = app::service_consent_gate(deps, actor, binding, channel, cont);
+		LAPILLI_CHECK(r && r->at("consentRequired") == true);
+		auto url = r->at("consentUrl").get<std::string>();
+		auto id = url.substr(url.find("ticket=") + 7);
+		auto key = "consent-ticket:" + pkce_challenge(id);
+		auto ttl = w.redis.command({"TTL", key}).integer;
+		LAPILLI_CHECK(ttl > 590 && ttl <= 600);
+		return id;
+	};
+	auto token = current_token(user_b);
+	auto id = ticket("browser", Json{{"kind", "redirect"}, {"url", origin + "/next?a=b#frag"}});
+	LAPILLI_CHECK(get(path).status == 400);
+	LAPILLI_CHECK(get(path + id).status == 401);
+	LAPILLI_CHECK(request(http::verb::get, path + id, "", "", w.config.frontend_url).status == 200);
+	auto denied =
+	    request(http::verb::post, decide, Json{{"ticket", id}, {"decision", "deny"}}.dump(), "", w.config.frontend_url);
+	LAPILLI_CHECK(denied.body.at("url") == origin + "/next?a=b&error=consent_denied");
+	LAPILLI_CHECK(get(path + id, token).status == 404);
+	id = ticket("service", nullptr);
+	LAPILLI_CHECK(request(http::verb::get, path + id, "", "", w.config.frontend_url).status == 401);
+	LAPILLI_CHECK(get(path + id, current_token(user_m)).status == 403);
+	auto view = get(path + id, token);
+	LAPILLI_CHECK(view.status == 200 && view.body.at("satisfied") == false &&
+	              view.body.at("view").at("recommended").size() == 1);
+	auto grant = Json{{"ticket", id}, {"decision", "grant"}, {"recommended", Json::array({"profile.email"})}};
+	LAPILLI_CHECK(post(decide, "{", token).status == 400);
+	LAPILLI_CHECK(post(decide, grant.dump()).status == 401);
+	w.db.query("UPDATE managed_projects SET schema_definition=schema_definition||'{\"signup_fields\":{}}' WHERE "
+	           "key='http-consent'");
+	LAPILLI_CHECK(post(decide, grant.dump(), token).status == 501);
+	w.db.query(
+	    "UPDATE managed_projects SET schema_definition=schema_definition-'signup_fields' WHERE key='http-consent'");
+	w.db.query(
+	    R"(UPDATE managed_projects SET schema_definition=schema_definition||'{"consent":{"version":1,"permissions":[]}}' WHERE key='http-consent')");
+	LAPILLI_CHECK(post(decide, grant.dump(), token).status == 409);
+	LAPILLI_CHECK(get(path + id, token).status == 200);
+	w.db.query("UPDATE managed_projects SET schema_definition=schema_definition-'consent' WHERE key='http-consent'");
+	auto reply = post(decide, grant.dump(), token);
+	LAPILLI_CHECK(reply.status == 200 && reply.body.at("origin") == origin);
+	auto code = reply.body.at("message").at("authCode").get<std::string>();
+	auto data = app::consume_auth_code(w.redis, code, {"service", "http-consent", "", pkce_verifier});
+	LAPILLI_CHECK(data && data->at("subject").at("sub") == user_b);
+	LAPILLI_CHECK(post(decide, grant.dump(), token).status == 404);
+	LAPILLI_CHECK(!app::service_consent_gate(deps, actor, binding, "service", nullptr));
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM consent_decisions WHERE subject_key='http-consent'").size() == 2);
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM user_data_optouts WHERE service_id='http-consent' AND "
+	                          "category_key='consent:profile.bio'")
+	                   .empty());
 }

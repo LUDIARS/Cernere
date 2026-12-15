@@ -1,3 +1,8 @@
+#include "app/consent_flow.hpp"
+#include "app/federation.hpp"
+#include "app/input_uuid.hpp"
+#include "app/security_event.hpp"
+#include "core/jwt.hpp"
 #include "app/commands_self.hpp"
 
 #include "app/command_util.hpp"
@@ -317,6 +322,95 @@ void put_review_origin(Json& out, const io::PgValue& origin) {
 	for (const auto& [k, v] : fields.items()) out[k] = v;
 }
 
+// auth/user-access.ts decideAccess. The dispatcher has already consumed a fresh,
+// session-bound proof scoped to the target account.
+Json user_access_decide(CommandContext &ctx, const Json &p) {
+	struct Change {
+		std::string from, to, event;
+	};
+	static const std::map<std::string, Change> changes{{"approve", {"pending", "active", "access.approved"}},
+	                                                   {"reject", {"pending", "locked", "access.rejected"}},
+	                                                   {"lock", {"", "locked", "access.locked"}},
+	                                                   {"unlock", {"locked", "active", "access.unlocked"}}};
+	auto text = [&](const char *k) -> std::string {
+		auto v = field(p, k);
+		return v && v->is_string() ? v->get<std::string>() : "";
+	};
+	auto id = lapilli::text::ascii_lower(text("userId")), choice = text("decision"),
+	     reason = lapilli::text::js_trim(text("reasonCode"));
+	auto revision = field(p, "expectedRevision");
+	auto rule = changes.find(choice);
+	if (!p.is_object() || p.size() != 4 || !is_input_uuid(id) || rule == changes.end() || !revision ||
+	    !core::jwt::is_js_safe_integer(*revision) || *revision < 0 || reason.empty() ||
+	    lapilli::text::to_utf16(reason).size() > 64)
+		throw AppError(400, "userId, decision, expectedRevision and reasonCode are required");
+	if (lapilli::text::ascii_lower(ctx.user_id) == id)
+		throw AppError(403, "You cannot decide your own access");
+	auto &change = rule->second;
+	Json result;
+	ctx.db.transaction([&](io::Database &tx) {
+		// Include active administrators when locking, so parallel decisions cannot both remove the last one.
+		tx.query("SELECT id FROM users WHERE id IN ($1,$2) OR ($3::boolean AND role='admin' AND "
+		         "access_status='active') ORDER BY id FOR UPDATE",
+		         {ctx.user_id, id, change.to == "locked" ? "true" : "false"});
+		auto actor = load_effective_role(tx, ctx.user_id);
+		if (!actor || actor->role != "admin" || actor->own_access_status != "active")
+			throw AppError(403, "An active administrator is required");
+		auto target = tx.query(
+		    "SELECT access_revision,role,registration_origin,registration_place_id FROM users WHERE id=$1", {id});
+		if (target.empty())
+			throw AppError(404, "User not found");
+		auto &row = target.rows.front();
+		auto before = get_access_status(tx, id);
+		auto rev = std::stoll(*row[0]);
+		if (rev != revision->get<std::int64_t>())
+			throw AppError(409, "This account changed since you loaded it; reload and try again",
+			               "access_revision_conflict");
+		if (choice == "lock" ? before == "locked" : before != change.from)
+			throw AppError(409, "Cannot " + choice + " an account that is " + before);
+		if (change.to == "locked" && row[1] == "admin" && before == "active" &&
+		    tx.query("SELECT 1 FROM users WHERE role='admin' AND access_status='active' AND id<>$1 LIMIT 1", {id})
+		        .empty())
+			throw AppError(409, "The last active administrator cannot be locked here");
+		tx.query("UPDATE users SET "
+		         "access_status=$2,access_revision=access_revision+1,access_changed_at=now(),auth_epoch=auth_epoch+1,"
+		         "updated_at=now() WHERE id=$1",
+		         {id, change.to});
+		if (change.to == "locked") {
+			tx.query("UPDATE device_credentials SET revoked_at=now(),revoked_reason='admin' WHERE user_id=$1 AND "
+			         "revoked_at IS NULL",
+			         {id});
+			tx.query("DELETE FROM refresh_sessions WHERE user_id=$1", {id});
+			tx.query("UPDATE device_pairings SET revoked_at=now() WHERE user_id=$1 AND approved_at IS NULL AND "
+			         "revoked_at IS NULL",
+			         {id});
+			tx.query("UPDATE recovery_requests SET cancelled_at=now() WHERE user_id=$1 AND completed_at IS NULL AND "
+			         "cancelled_at IS NULL",
+			         {id});
+		}
+		if (choice == "approve" && row[2] == "discord_vob" && row[3] && !row[3]->empty())
+			tx.query("INSERT INTO organization_members(organization_id,user_id,role,joined_at) "
+			         "VALUES($1,$2,'member',now()) ON CONFLICT DO NOTHING",
+			         {row[3], id});
+		auto open =
+		    tx.query("SELECT id FROM registration_requests WHERE user_id=$1 AND state='open' LIMIT 1 FOR UPDATE", {id});
+		io::PgValue request;
+		if (!open.empty()) {
+			request = open.rows.front()[0];
+			if (choice != "unlock")
+				tx.query("UPDATE registration_requests SET state=$2,decided_at=now() WHERE id=$1",
+				         {request, choice == "approve" ? "approved" : "rejected"});
+		}
+		tx.query("INSERT INTO "
+		         "access_decisions(id,actor_user_id,target_user_id,expected_revision,before_status,after_status,reason_"
+		         "code,request_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+		         {random_uuid(), ctx.user_id, id, std::to_string(rev), before, change.to, reason, request});
+		record_security_event(tx, id, change.event, Json::object());
+		result = Json{{"status", change.to}, {"revision", rev + 1}};
+	});
+	return result;
+}
+
 Json user_access_list(CommandContext& ctx, const Json& p) {
 	// z.object({ status: z.enum([...]) }).strict()、payload が無ければ { status: "requests" }。
 	std::string status = "requests";
@@ -475,8 +569,8 @@ void register_commands(Dispatcher& d) {
 	d.declare_module("security_event", "Unknown security_event action", false, {});
 	d.add("security_event", "list", security_event_list);
 
-	// decide は action proof (user_access.decide) が要るので段階 3。
-	d.declare_module("user_access", "Unknown user_access action", false, {"decide"});
+	d.declare_module("user_access", "Unknown user_access action", false, {});
+	d.add("user_access", "decide", user_access_decide);
 	d.add("user_access", "status", user_access_status);
 	d.add("user_access", "apply", user_access_apply);
 	d.add("user_access", "withdraw", user_access_withdraw);
@@ -486,6 +580,7 @@ void register_commands(Dispatcher& d) {
 	d.declare_module("device_session", "Unknown device session action", false, {"revoke", "revoke_all"});
 	d.add("device_session", "list", device_session_list);
 
+	register_consent(d);
 	register_project_commands(d);
 }
 

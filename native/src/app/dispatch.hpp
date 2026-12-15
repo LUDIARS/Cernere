@@ -44,7 +44,7 @@ public:
 
 	/** 成功なら結果。失敗は AppError / io::DbError / io::RedisError (呼び出し側で command_error に)。 */
 	Json dispatch(const std::string& user_id, const std::string& session_id, const std::string& module,
-	              const std::string& action, const Json& payload);
+	              const std::string& action, const Json& payload, const std::string& proof = {});
 
 private:
 	Json execute(CommandContext& ctx, const std::string& module, const std::string& action, const Json& payload);

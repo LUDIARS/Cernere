@@ -190,4 +190,112 @@ Json get_user_permissions(io::Database &db, const std::string &project, const st
 	return project_permissions(cmd::parse_jsonb(row[0]), strings(cmd::parse_jsonb(row[1])),
 	                           strings(cmd::parse_jsonb(row[2])), denied_permission_keys(db, user, project));
 }
+// Declaration updates are distinct from reading an existing declaration: narrowing caps
+// must hide obsolete entries without making a stored declaration disappear.
+std::vector<std::string> consent_declaration_errors(const Json &d, const Json &previous) {
+	auto &raw = field(d, "consent");
+	if (!valid_declaration(raw))
+		return {"consent.(root): invalid consent declaration"};
+	auto allowed = caps(d);
+	PermissionKeys seen;
+	std::vector<std::string> errors;
+	auto signature = [](const Json &v) {
+		PermissionKeys result;
+		for (auto &p : v.at("permissions"))
+			result.insert(text(p, "key") + "=" + text(p, "level"));
+		return result;
+	};
+	static const std::regex known(
+	    R"((identity\.basic|profile\.(login|displayName|email|avatarUrl|role|bio|roleTitle|expertise|hobbies)|identity_claim\.(discord_id|discord_username)|user_data\.module:[A-Za-z0-9_-]{1,64}|oidc\.(profile|email)|service_operation\.[A-Za-z][A-Za-z0-9_.:-]{1,127}))");
+	int i = 0;
+	for (auto &p : raw.at("permissions")) {
+		auto where = "consent.permissions." + std::to_string(i++);
+		auto key = text(p, "key");
+		if (!seen.insert(key).second)
+			errors.push_back(where + ".key: duplicate permission " + key);
+		if (!std::regex_match(key, known))
+			errors.push_back(where + ".key: unknown permission " + key);
+		else if (key == "identity.basic") {
+			if (p.at("level") != "required")
+				errors.push_back(where + ".level: identity.basic is always required");
+		} else if (std::ranges::find(allowed, key) == allowed.end())
+			errors.push_back(where + ".key: " + key + " is outside the administrator grant");
+	}
+	if (valid_declaration(previous)) {
+		auto &v = raw.at("version"), &old = previous.at("version");
+		if (v < old)
+			errors.push_back("consent.version: must not go down (stored " + old.dump() + ", got " + v.dump() + ")");
+		if (v == old && signature(raw) != signature(previous))
+			errors.emplace_back("consent.version: raise the version when permissions or levels change");
+	}
+	return errors;
+}
+Json consent_requirement(const Json &def, const Json &granted, const Json &denied, const Json &sharing) {
+	bool declared = valid_declaration(field(def, "consent"));
+	bool active = granted.is_array();
+	auto yes = strings(granted), no = strings(denied);
+	Json required = Json::array(), recommended = Json::array(), missing = Json::array(), pending = Json::array();
+	static const PermissionKeys personality{"profile.bio", "profile.roleTitle", "profile.expertise", "profile.hobbies"};
+	for (auto &p : effective(def, declared)) {
+		auto &key = p.key;
+		bool known = yes.contains(key) || no.contains(key);
+		Json visibility = Json::array();
+		bool shared = false;
+		if (declared)
+			for (auto &entry : def.at("consent").at("permissions"))
+				if (entry.at("key") == key) {
+					for (auto &v : entry.at("visible_to")) {
+						visibility.push_back(Json{{"audience", v}, {"source", "service"}});
+						shared |= v != "self";
+					}
+					break;
+				}
+		if (key.starts_with(module_prefix)) {
+			Json services = Json::array();
+			for (auto &share : sharing) {
+				auto &modules = field(share, "modules");
+				if (!modules.is_array() || modules.empty() ||
+				    strings(modules).contains(key.substr(module_prefix.size())))
+					services.push_back(share.at("name"));
+			}
+			if (!services.empty()) {
+				shared = true;
+				visibility.push_back(
+				    Json{{"audience", "other_services"}, {"source", "cernere"}, {"services", services}});
+			}
+		}
+		if (p.required && !yes.contains(key))
+			missing.push_back(key);
+		if (!p.required && !known)
+			pending.push_back(key);
+		Json decision = nullptr;
+		if (known)
+			decision = yes.contains(key) ? "granted" : "denied";
+		(p.required ? required : recommended)
+		    .push_back(Json{{"key", key},
+		                    {"kind", key.substr(0, key.find('.'))},
+		                    {"level", p.required ? "required" : "recommended"},
+		                    {"purpose", p.purpose},
+		                    {"visibleTo", visibility},
+		                    {"sharedBeyondSelf", shared},
+		                    {"privacyDependent", personality.contains(key)},
+		                    {"isNew", active && !known},
+		                    {"decision", decision}});
+	}
+	bool satisfied = missing.empty() && pending.empty();
+	Json view{{"version", declared ? def.at("consent").at("version") : Json(0)},
+	          {"declared", declared},
+	          {"reconsent", active && !satisfied},
+	          {"required", required},
+	          {"recommended", recommended}};
+	return Json{
+	    {"view", view}, {"satisfied", satisfied}, {"missingRequired", missing}, {"pendingRecommended", pending}};
+}
+std::string consent_gate_action(std::string_view mode, bool satisfied, bool mandatory, bool missing_fields) {
+	if (missing_fields || (mandatory && !satisfied))
+		return "block";
+	if (satisfied || mode == "off")
+		return "pass";
+	return mode == "warn" ? "warn" : "block";
+}
 } // namespace cr::app

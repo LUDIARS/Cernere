@@ -1,7 +1,7 @@
 // /auth WS の project_definition / org_project (server/src/commands.ts projectDefCmd / orgProjectCmd)。
-//
-// 削除系 (project_definition.delete・org_project.disable) は action proof が要るので段階 3 まで 501。
+// 削除・無効化の action proof は Dispatcher で照合済み。
 
+#include "app/auth_code.hpp"
 #include "app/command_util.hpp"
 #include "app/commands_self.hpp"
 #include "core/time.hpp"
@@ -114,7 +114,7 @@ Json org_project_list(CommandContext& ctx, const Json& p) {
 	return out;
 }
 
-Json org_project_enable(CommandContext& ctx, const Json& p) {
+Json org_project_change(CommandContext& ctx, const Json& p, bool enable) {
 	const std::string org_id = require_str(p, "organizationId");
 	// requireOrgManager: owner / admin / maintainer / leader か、非メンバーの system admin。
 	const auto role = member_role(ctx, org_id);
@@ -124,6 +124,10 @@ Json org_project_enable(CommandContext& ctx, const Json& p) {
 	const std::string definition_id = require_str(p, "projectDefinitionId");
 	if (!is_uuid(org_id)) throw AppError(404, "Organization not found");
 	if (!is_uuid(definition_id)) throw AppError(404, "Project definition not found");
+	if (!enable) {
+		ctx.db.query("DELETE FROM organization_projects WHERE organization_id=$1 AND project_definition_id=$2", {org_id, definition_id});
+		return Json{{"ok", true}};
+	}
 	try {
 		ctx.db.query("INSERT INTO organization_projects (organization_id, project_definition_id) VALUES ($1, $2)", {org_id, definition_id});
 	} catch (const io::DbError& e) {
@@ -222,19 +226,36 @@ void register_project_commands(Dispatcher& d) {
 	// templates / get_template は service/ のファイルと ProjectDefinition の検査、それ以外は admin・proof・データ操作で後の段階。
 	d.declare_module("managed_project", "Unknown managed_project action", true,
 	                 {"templates", "get_template", "register", "delete", "update_schema", "rotate_secret", "definition_history",
-	                  "list_optouts", "optout", "remove_optout", "my_data", "my_data_all", "overview", "open_url", "connections"});
+	                  "list_optouts", "optout", "remove_optout", "my_data", "my_data_all", "overview", "connections"});
 	d.add("managed_project", "list", managed_list);
+	// The destination starts PKCE. The dashboard only returns a registered URL.
+	d.add("managed_project", "open_url", [](CommandContext& ctx, const Json& p) {
+		const auto project = managed_get(ctx, Json{{"key", require_str(p, "projectKey")}});
+		if (project.at("isActive") != true) throw AppError(400, "Project is inactive");
+		const Json url = frontend_url(project.at("schemaDefinition"));
+		if (url.is_null()) throw AppError(400, "Project has no frontend_url configured");
+		project_composite_target(ctx.db, ctx.config, project.at("clientId").get<std::string>(), url.get<std::string>());
+		return Json{{"url", url}};
+	});
 	d.add("managed_project", "get", managed_get);
 
-	d.declare_module("project_definition", "Unknown project_definition action", true, {"delete"});
+	d.declare_module("project_definition", "Unknown project_definition action", true, {});
+	d.add("project_definition", "delete", [](CommandContext& ctx, const Json& p) {
+		require_system_admin(ctx);
+		const auto id = require_str(p, "id");
+		if (!is_uuid(id)) throw AppError(404, "Project definition not found");
+		ctx.db.query("DELETE FROM project_definitions WHERE id=$1", {id});
+		return Json{{"ok", true}};
+	});
 	d.add("project_definition", "list", definition_list);
 	d.add("project_definition", "get", definition_get);
 	d.add("project_definition", "create", definition_create);
 	d.add("project_definition", "update", definition_update);
 
-	d.declare_module("org_project", "Unknown org_project action", true, {"disable"});
+	d.declare_module("org_project", "Unknown org_project action", true, {});
 	d.add("org_project", "list", org_project_list);
-	d.add("org_project", "enable", org_project_enable);
+	d.add("org_project", "enable", [](CommandContext& ctx, const Json& p) { return org_project_change(ctx, p, true); });
+	d.add("org_project", "disable", [](CommandContext& ctx, const Json& p) { return org_project_change(ctx, p, false); });
 }
 
 } // namespace cr::app

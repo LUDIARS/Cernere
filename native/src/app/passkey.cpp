@@ -1,3 +1,4 @@
+#include "app/security_event.hpp"
 #include "app/passkey.hpp"
 #include "app/input_uuid.hpp"
 #include "app/auth_code.hpp"
@@ -139,17 +140,6 @@ Json options(const Config &config, Json allow) {
 	return result;
 }
 
-void event(io::Database &tx, const std::string &user, const std::string &kind, const Json &detail) {
-	auto id = random_uuid();
-	tx.query("INSERT INTO security_events(id,user_id,kind,severity,detail) VALUES($1,$2,$3,$4,$5::jsonb)",
-	         {id, user, kind, kind == "session.new" ? "normal" : "high", detail.dump()});
-	tx.query("INSERT INTO notification_outbox(id,event_id,channel,target_ref) VALUES($1,$2,'relay',$3)",
-	         {random_uuid(), id, user});
-	tx.query(
-	    "INSERT INTO notification_outbox(id,event_id,channel,target_ref) SELECT gen_random_uuid(),$1,channel,address "
-	    "FROM login_alert_targets WHERE user_id=$2 AND verified_at IS NOT NULL AND removed_at IS NULL",
-	    {id, user});
-}
 std::string device(const std::string &ua) {
 	auto match = [&](std::initializer_list<std::pair<const char *, const char *>> rules) -> std::string {
 		for (auto [key, name] : rules)
@@ -245,7 +235,7 @@ Json register_finish(AuthDeps &d, const Actor &a, const Json &p) {
 		         "aaguid) VALUES($1,$2,$3,decode($4,'hex'),$5,$6,$7,$8::jsonb,$9,$10)",
 		         {random_uuid(), a.id, cred.id, to_hex(cred.cose), std::to_string(cred.counter), type,
 		          cred.backed_up ? "true" : "false", transports.dump(), name, cred.aaguid});
-		event(tx, a.id, "passkey.added", detail);
+		record_security_event(tx, a.id, "passkey.added", detail);
 	});
 	return Json{{"ok", true},
 	            {"credentialId", cred.id},
@@ -344,7 +334,7 @@ Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
 			throw AppError(401, "Passkey authorization changed; authenticate again");
 		advance(tx, v);
 		tx.query("UPDATE users SET last_login_at=now(),updated_at=now() WHERE id=$1", {v.user});
-		event(tx, v.user, "session.new", Json{{"device", device(ctx.user_agent)}});
+		record_security_event(tx, v.user, "session.new", Json{{"device", device(ctx.user_agent)}});
 		const auto &u = user.rows[0];
 		Json auth{{"authTime", v.time / 1000},
 		          {"authTimeMs", v.time},
@@ -428,7 +418,7 @@ Json remove_key(AuthDeps &d, const Actor &a, const Json &p, const std::string &p
 		tx.query(
 		    "UPDATE device_credentials SET revoked_at=now(), revoked_reason='passkey_revoked' WHERE root_passkey_id=$1",
 		    {id});
-		event(tx, a.id, "passkey.removed", Json::object());
+		record_security_event(tx, a.id, "passkey.removed", Json::object());
 	});
 	return Json{{"ok", true}, {"removed", 1}};
 }

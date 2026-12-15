@@ -1,4 +1,6 @@
 #include "app/dispatch.hpp"
+#include "app/command_util.hpp"
+#include "app/passkey.hpp"
 
 #include <array>
 #include <iostream>
@@ -124,9 +126,10 @@ void Dispatcher::write_operation_log(const std::string& user_id, const std::stri
 }
 
 Json Dispatcher::dispatch(const std::string& user_id, const std::string& session_id, const std::string& module,
-                          const std::string& action, const Json& payload) {
+                          const std::string& action, const Json& payload, const std::string& proof) {
 	const std::string method = method_name(module, action);
-	const Json params = payload.is_null() ? Json::object() : payload;
+	Json params = payload.is_null() ? Json::object() : payload;
+	if (module == "consent" && params.contains("fields")) params["fields"] = "[REDACTED]";
 	try {
 		if (!user_id.empty()) {
 			const auto session = sessions_.get_session(session_id);
@@ -138,6 +141,22 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
 			if (user.effective_access_status != "active" && !is_allowed_while_pending(user_id, module, action, payload)) {
 				throw AppError(403, "This account is waiting for approval. Request access from Cernere.", "approval_required");
 			}
+		}
+		// Only consume proofs for commands implemented by this build. Never put the proof into audit params.
+		std::string resource;
+		if (module == "user_access" && action == "decide") resource = cmd::require_str(payload, "userId");
+		if (module == "project_definition" && action == "delete") resource = cmd::require_str(payload, "id");
+		if (module == "org_project" && action == "disable") {
+			resource = cmd::require_str(payload, "organizationId");
+			resource += ":" + cmd::require_str(payload, "projectDefinitionId");
+		}
+		if (module == "consent" && (action == "decide" || action == "revoke")) {
+			resource = cmd::require_str(payload, "subjectKind");
+			resource += ":" + cmd::require_str(payload, "subjectKey");
+		}
+		if (!resource.empty()) {
+			if (user_id.empty() || session_id.empty()) throw AppError(403, "Action authentication required");
+			consume_action_proof(sessions_.redis(), proof, {user_id, "ws:" + session_id, module + "." + action, resource});
 		}
 		CommandContext ctx{user_id, session_id, db_, sessions_, config_, projects_};
 		Json result = execute(ctx, module, action, payload);

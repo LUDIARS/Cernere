@@ -1,3 +1,4 @@
+#include "app/consent_flow.hpp"
 #include "app/auth_http.hpp"
 #include "app/passkey.hpp"
 
@@ -33,10 +34,10 @@ constexpr std::int64_t service_paseto_ttl_sec = 15 * 60;
 
 const char* const retired_message = "This sign-in method has been retired. Sign in with a passkey.";
 
-// app.ts の STATUS_TEXT にある status だけをそのまま返す (無いものは 500)。
+// app.ts の STATUS_TEXT と未移植時の 501 をそのまま返す。
 bool known_status(int status) {
 	switch (status) {
-	case 400: case 401: case 403: case 404: case 409: case 422: case 429: case 500: case 503:
+	case 400: case 401: case 403: case 404: case 409: case 422: case 429: case 500: case 501: case 503:
 		return true;
 	default:
 		return false;
@@ -815,6 +816,7 @@ ClassifiedError classify_error(const std::exception& err, bool is_development) {
 
 HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std::string& body,
                             const std::string& auth_header, const AuthRequestCtx& ctx) {
+	if (action == "consent/ticket" || action == "consent/decide") return consent_route(deps, action, body, auth_header, ctx);
 	if (action.starts_with("action/") || action.starts_with("passkey/")) return passkey_route(deps, action, body, auth_header, ctx);
 	if (action == "register") return retired_login_result("password");
 	if (action == "login") return client_credential_login(deps, parse_body(body), ctx);

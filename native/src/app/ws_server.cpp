@@ -1,3 +1,4 @@
+#include "lapilli/text.hpp"
 #include "app/ws_server.hpp"
 
 #include <array>
@@ -632,7 +633,11 @@ private:
 			log_line("[action] " + lapilli::json::stringify(line));
 		};
 		try {
-			Json result = server_->deps.dispatcher.dispatch(id_.user_id, id_.session_id, msg.module, msg.action, msg.payload);
+			Json result = server_->deps.dispatcher.dispatch(id_.user_id, id_.session_id, msg.module, msg.action, msg.payload, msg.action_proof.value_or(""));
+			if (msg.module == "user_access" && msg.action == "decide") {
+				server_->deps.registry.close_user(lapilli::text::ascii_lower(msg.payload.at("userId").get<std::string>()),
+				                                  "Account access changed");
+			}
 			send(core::ws::module_response(msg.module, msg.action, std::move(result)));
 			action_log("ok", std::nullopt);
 		} catch (const std::exception& e) {
@@ -852,6 +857,12 @@ private:
 		if (ec) return;
 		Request req = parser_->release();
 		if (websocket::is_upgrade(req)) return handle_upgrade(std::move(req));
+		const std::string target(req.target());
+		const auto path = target.substr(0, target.find('?'));
+		if (req.method() == http::verb::get && path == "/api/consent/ticket")
+			return handle_auth(std::move(req), "consent/ticket");
+		if (req.method() == http::verb::post && path == "/api/consent/decide")
+			return handle_auth(std::move(req), "consent/decide");
 		if (auto action = auth_action(req)) return handle_auth(std::move(req), std::move(*action));
 		if (auto action = mfa_action(req)) return handle_mfa(std::move(req), std::move(*action));
 		if (req.method() == http::verb::get && std::string(req.target()).substr(0, std::string(req.target()).find('?')) == "/api/auth/me") {
@@ -955,6 +966,12 @@ private:
 		ctx.user_agent = std::string(req[http::field::user_agent]);
 		ctx.action_proof = std::string(req["x-cernere-action-proof"]);
 		ctx.origin = std::string(req[http::field::origin]);
+		if (action == "consent/ticket") {
+			const std::string target(req.target());
+			if (const auto pos = target.find('?'); pos != std::string::npos)
+				req.body() = lapilli::url::query_get(lapilli::url::parse_query(target.substr(pos + 1)), "ticket").value_or("");
+			else req.body().clear();
+		}
 		auto self = shared_from_this();
 		auto request = std::make_shared<Request>(std::move(req));
 		asio::post(server_->pool(), [self, request, action = std::move(action), ctx = std::move(ctx)] {

@@ -106,6 +106,7 @@ add_library(cr_app STATIC
   src/app/passkey.cpp
   src/app/federation.cpp
   src/app/consent.cpp
+  src/app/consent_flow.cpp
   src/app/project_profile.cpp
   src/app/project_data.cpp
   src/app/managed_relay.cpp
