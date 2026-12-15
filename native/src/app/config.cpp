@@ -89,14 +89,8 @@ Config load_config(const core::EnvSource& env) {
 	c.secret_key = core::secret_box::load_key(env);
 	c.aws_region = core::env_string(env, "AWS_REGION", std::string("ap-northeast-1"));
 	c.aws_ses_enabled = core::env_bool(env, "AWS_SES_ENABLED");
-	c.aws_ses_from_email = core::env_string(env, "AWS_SES_FROM_EMAIL", std::string("noreply@example.com"));
-	c.smtp_host = core::env_string(env, "CERNERE_SMTP_HOST", std::string("localhost"));
-	c.smtp_port = static_cast<int>(core::env_int(env, "CERNERE_SMTP_PORT", 1025, 1, 65535));
-	c.smtp_user = core::env_string(env, "CERNERE_SMTP_USER", std::string());
-	c.smtp_pass = core::env_string(env, "CERNERE_SMTP_PASS", std::string());
-	c.mail_from = core::env_string(env, "CERNERE_MAIL_FROM", std::string("noreply@cernere.local"));
-	const auto set = [&](const char* k) { const auto v = env(k); return v && !v->empty(); };
-	c.mfa_mail_configured = c.aws_ses_enabled ? set("AWS_SES_FROM_EMAIL") : (set("CERNERE_SMTP_HOST") && set("CERNERE_MAIL_FROM"));
+	c.aws_ses_from_email = core::env_string(env, "AWS_SES_FROM_EMAIL", std::string());
+	c.mfa_mail_configured = c.aws_ses_enabled && !c.aws_ses_from_email.empty();
 	return c;
 }
 

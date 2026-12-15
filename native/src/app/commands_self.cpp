@@ -567,8 +567,7 @@ Json revoke_all(CommandContext &ctx, const Json &) {
 	return Json{{"revoked", count}};
 }
 
-// notify/alert-targets.ts. Delivery is unavailable, but existing pending targets
-// from the shared database can be verified while the linked address still matches.
+// notify/alert-targets.ts. The SES start command is registered separately in alert_mail.cpp.
 Json alert_list(CommandContext &ctx, const Json &) {
 	auto links = ctx.db.query("SELECT discord_id,google_verified_email FROM users WHERE id=$1", {ctx.user_id});
 	if (links.empty()) throw AppError(401, "User not found");

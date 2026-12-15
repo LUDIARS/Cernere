@@ -2,7 +2,7 @@
 #
 # 依存は LUDIARS の C++ 移植 (job cpp-node-20261030) と同じ閉じた許可リスト:
 #   C++23 標準ライブラリ / OS API / Boost 1.87.0 のヘッダ (Asio・Beast) / nlohmann_json 3.11.3 /
-#   OpenSSL 3 / libpq / Lorica。共通部品は Lapilli native (Lapilli::core / crypto) から取る。
+#   OpenSSL 3 / libpq / Lorica / Portus (SES)。共通部品は Lapilli native (Lapilli::core / crypto) から取る。
 # これ以外 (hiredis・uWebSockets・ORM 等) は足さない。Redis の RESP は io/redis で自前に持つ。
 cmake_minimum_required(VERSION 3.24)
 project(CernereNative VERSION 0.1.0 LANGUAGES CXX)
@@ -30,6 +30,21 @@ find_library(CR_LIBCRYPT NAMES crypt REQUIRED)
 find_path(CR_CRYPT_INCLUDE crypt.h REQUIRED)
 # libpq だけを使う (PostgreSQL のサーバのヘッダは要らない)。
 find_package(PostgreSQL REQUIRED)
+
+# Resolve Portus's find_package(Lorica) and Lapilli's boundary target to the same revision.
+set(LORICA_BUILD_PROTECTION OFF CACHE BOOL "" FORCE)
+set(LORICA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+if(LORICA_SOURCE_DIR)
+  set(FETCHCONTENT_SOURCE_DIR_LORICA "${LORICA_SOURCE_DIR}")
+endif()
+FetchContent_Declare(lorica GIT_REPOSITORY https://github.com/LUDIARS/Lorica.git
+  GIT_TAG cab4f12086e30484f249d1b4aa479bf7cdec13a9 OVERRIDE_FIND_PACKAGE)
+FetchContent_MakeAvailable(lorica)
+set(PORTUS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(PORTUS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(portus GIT_REPOSITORY https://github.com/LUDIARS/Portus.git
+  GIT_TAG 0c685221b45284adc28409f7d01e3c82251f614a SOURCE_SUBDIR cpp)
+FetchContent_MakeAvailable(portus)
 
 # Lapilli native。Lorica / nlohmann_json / Boost ヘッダは Lapilli の依存宣言 (固定の版・SHA256) を通して入る。
 # ローカルの checkout は -DLAPILLI_SOURCE_DIR=<Lapilli>、無ければ固定コミットを取得する。
@@ -64,6 +79,12 @@ function(cr_target target)
     target_link_options(${target} PRIVATE -fsanitize=${CR_SANITIZE})
   endif()
 endfunction()
+
+# Keep the static Portus library small in Release (including the generated Augur runtime).
+target_compile_options(portus PRIVATE $<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:GNU>>:-Os>)
+if(CR_SANITIZE)
+  target_compile_options(portus PRIVATE -fsanitize=${CR_SANITIZE} -fno-omit-frame-pointer)
+endif()
 
 # 純粋な部品 (ネットワーク・DB に触らない)。
 add_library(cr_core STATIC
@@ -129,8 +150,12 @@ add_library(cr_app STATIC
 target_link_libraries(cr_app PUBLIC cr_io)
 cr_target(cr_app)
 
+add_library(cr_ses STATIC src/app/ses.cpp src/app/alert_mail.cpp)
+target_link_libraries(cr_ses PUBLIC cr_app PRIVATE portus::portus)
+cr_target(cr_ses)
+
 add_executable(cernere-server src/app/server_main.cpp)
-target_link_libraries(cernere-server PRIVATE cr_app)
+target_link_libraries(cernere-server PRIVATE cr_ses)
 cr_target(cernere-server)
 set_target_properties(cernere-server PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
@@ -140,6 +165,9 @@ cr_target(cernere-migrate)
 set_target_properties(cernere-migrate PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
+  add_library(cr_ses_mock OBJECT tests/ses_mock.cpp)
+  target_link_libraries(cr_ses_mock PUBLIC cr_ses portus::portus)
+  cr_target(cr_ses_mock)
   # 外部サービスに繋がないテスト。
   foreach(name app_consent core_webauthn core_jwt core_paseto core_bcrypt core_secret_box core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry app_auth_http app_auth_code app_mfa app_commands)
     add_executable(${name}_tests tests/${name}_tests.cpp)
@@ -156,6 +184,17 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
     # どれも同じ DB の public schema を作り直すので、同時には走らせない。
     set_tests_properties(cernere.${name}_tests PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK cernere_live
       ENVIRONMENT "CR_MIGRATIONS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../migrations")
+  endforeach()
+  foreach(name live_http live_ws)
+    target_link_libraries(${name}_tests PRIVATE cr_ses_mock)
+  endforeach()
+  # Portus caches credentials per process. Keep providers and failure cases independent.
+  add_executable(app_ses_tests tests/app_ses_tests.cpp)
+  target_link_libraries(app_ses_tests PRIVATE cr_ses_mock Lapilli::test_main)
+  cr_target(app_ses_tests)
+  foreach(provider ENV FILE IMDS NONE EXPIRED)
+    add_test(NAME cernere.app_ses_tests.${provider} COMMAND app_ses_tests)
+    set_tests_properties(cernere.app_ses_tests.${provider} PROPERTIES ENVIRONMENT "CR_SES_FIXTURE=${provider}")
   endforeach()
   # LeakSanitizer: OpenSSL のスレッドごとの状態だけを抑止する (tests/lsan.supp)。
   if(CR_SANITIZE MATCHES "address")

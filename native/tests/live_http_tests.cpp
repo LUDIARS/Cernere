@@ -1,3 +1,6 @@
+#include "mail_samples.hpp"
+#include <atomic>
+#include "ses_mock.hpp"
 #include "self_recovery_samples.hpp"
 #include "device_proof_samples.hpp"
 #include "venue_signup_samples.hpp"
@@ -80,7 +83,7 @@ struct World {
 	unsigned short port = 0;
 	std::mutex mail_mu;
 	std::vector<app::MailMessage> mails;
-	bool fail_mail = false;
+	std::atomic_bool fail_mail{false};
 
 	World() {
 		config.jwt_secret = "live-http-secret";
@@ -152,11 +155,12 @@ struct World {
 		db.query("INSERT INTO users (id, login, display_name, email, role, access_status, password_hash) "
 		         "VALUES ($1, 'mona', 'mona', 'mona@example.com', 'general', 'active', $2)",
 		         {user_m, core::bcrypt::hash("mona-password", 4)});
-		app::MailSender mail = [this](const app::MailMessage& m) {
+		auto mail = test::mock_mail(config, [this](const app::MailMessage& m) {
 			std::lock_guard lock(mail_mu);
-			if (fail_mail) throw std::runtime_error("smtp down");
+			if (fail_mail) return false;
 			mails.push_back(m);
-		};
+			return true;
+		});
 		server = std::make_unique<app::WsServer>(
 		    app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, mail});
 		port = server->listen("127.0.0.1", 0);
@@ -830,6 +834,12 @@ LAPILLI_TEST("mfa: status, password re-authentication, email then TOTP enrollmen
 	LAPILLI_CHECK(w.mails.back().to == "mona@example.com");
 	const std::string mail_code = last_mail_code();
 	LAPILLI_CHECK_EQ(mail_code.size(), std::size_t(6));
+	{
+		std::lock_guard lock(w.mail_mu);
+		auto text = w.mails.back().text;
+		LAPILLI_CHECK(w.mails.back().subject == sample_mfa_subject);
+		LAPILLI_CHECK(text.replace(text.find(mail_code), 6, "012345") == sample_mfa_body);
+	}
 	r = mfa("email/enable", Json{{"managementToken", management1}, {"code", mail_code == "000000" ? "111111" : "000000"}}, token1);
 	LAPILLI_CHECK_EQ(r.status, 401);
 	LAPILLI_CHECK_EQ(error_of(r), std::string("Invalid or expired MFA code"));

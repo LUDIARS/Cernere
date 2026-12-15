@@ -1,3 +1,6 @@
+#include "mail_samples.hpp"
+#include <atomic>
+#include "ses_mock.hpp"
 #include "app/composite.hpp"
 #include "app/auth_code.hpp"
 #include "composite_samples.hpp"
@@ -64,6 +67,8 @@ const std::string totp_secret = app::new_totp_secret();
 struct World {
 	std::mutex inbox_lock;
 	std::string delivered;
+	std::atomic_bool fail_alert{false};
+	app::MailMessage alert;
 	app::Config config;
 	io::PgPool db{test::env_or_empty("CR_TEST_DATABASE_URL")};
 	io::Redis redis{io::parse_redis_url(test::env_or_empty("CR_TEST_REDIS_URL"), std::nullopt)};
@@ -123,10 +128,17 @@ struct World {
 		limits.guest.per_source = 2;
 		limits.io_threads = 2;
 		limits.worker_threads = 4;
-		app::MailSender capture = [this](const app::MailMessage& msg) {
+		auto capture = test::mock_mail(config, [this](const app::MailMessage& msg) {
 			std::lock_guard lock(inbox_lock);
+			if (msg.subject == sample_alert_subject) {
+				if (fail_alert) return false;
+				alert = msg;
+				return true;
+			}
 			delivered = msg.subject.substr(msg.subject.size() - 6);
-		};
+			return true;
+		});
+		app::register_alert_mail(*dispatcher, capture);
 		server = std::make_unique<app::WsServer>(app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, capture}, limits);
 		port = server->listen("127.0.0.1", 0);
 		server->start();
@@ -1908,13 +1920,60 @@ LAPILLI_TEST("/auth managed_project: admin registration, atomic validation, coll
 	LAPILLI_CHECK(error_of(run()).find("reactivation") != std::string::npos);
 }
 
+LAPILLI_TEST("login_alert: scoped Google start through SES, failure cleanup and one-time verification") {
+	auto &w = world();
+	Client c;
+	c.connect(w.port, "/auth?token=" + w.live_token(user_b));
+	auto sid = c.read().at("session_id").get<std::string>();
+	auto proof = [&](const std::string &channel) {
+		return app::issue_action_proof(w.redis, {user_b, "ws:" + sid, "login_alert.manage", channel})
+		    .at("proof").get<std::string>();
+	};
+	Json target{{"channel", "google"}};
+	auto start = [&](const std::string &ticket) { return request(c, "login_alert", "start", target, ticket); };
+	LAPILLI_CHECK(error_of(start("")) == "Action authentication required");
+	LAPILLI_CHECK(error_of(start(proof("google"))) == "Link your Google account first");
+	LAPILLI_CHECK(error_of(request(c, "login_alert", "start", Json{{"channel", "discord"}})).contains("not available"));
+	w.db.query("UPDATE users SET google_verified_email='alerts@example.test' WHERE id=$1", {user_b});
+	LAPILLI_CHECK(!error_of(start(proof("discord"))).empty());
+	w.fail_alert = true;
+	auto failed = proof("google");
+	LAPILLI_CHECK(error_of(start(failed)) == "The confirmation message could not be delivered");
+	LAPILLI_CHECK(w.db.query("SELECT id FROM login_alert_targets WHERE user_id=$1 AND removed_at IS NOT NULL "
+	                         "AND verification_digest IS NULL AND verified_at IS NULL", {user_b}).size() == 1);
+	w.fail_alert = false;
+	LAPILLI_CHECK(!error_of(start(failed)).empty());
+	auto ticket = proof("google");
+	LAPILLI_CHECK(start(ticket).at("payload").at("sent") == true);
+	LAPILLI_CHECK(!error_of(start(ticket)).empty());
+	std::string code;
+	{
+		std::lock_guard lock(w.inbox_lock);
+		LAPILLI_CHECK(w.alert.to == "alerts@example.test" && w.alert.subject == sample_alert_subject);
+		auto offset = std::string(sample_alert_body).find("012345");
+		code = w.alert.text.substr(offset, 6);
+		LAPILLI_CHECK(w.alert.text.replace(offset, 6, "012345") == sample_alert_body);
+	}
+	auto pending = w.db.query("SELECT id,verification_digest FROM login_alert_targets WHERE user_id=$1 "
+	                          "AND removed_at IS NULL AND verified_at IS NULL AND "
+	                          "verification_expires_at-created_at=interval '10 minutes'", {user_b});
+	LAPILLI_CHECK(pending.size() == 1);
+	auto digest = lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw(*pending.rows.front()[0] + ":" + code));
+	LAPILLI_CHECK(pending.rows.front()[1] == digest);
+	Json confirm{{"channel", "google"}, {"code", code}};
+	LAPILLI_CHECK(request(c, "login_alert", "verify", confirm).at("payload").at("verified") == true);
+	LAPILLI_CHECK(!error_of(request(c, "login_alert", "verify", confirm)).empty());
+	LAPILLI_CHECK(error_of(start(proof("google"))) == "This notification target is already active");
+	LAPILLI_CHECK(request(c, "login_alert", "remove", target, proof("google")).at("payload").at("removed") == true);
+}
+
 LAPILLI_TEST("login_alert: Node digest, persistent attempts, linked address, scoped removal and outbox") {
 	auto &w = world();
 	Client c;
 	c.connect(w.port, "/auth?token=" + w.live_token(user_admin, "admin"));
 	auto sid = c.read().at("session_id").get<std::string>();
 	Json channel{{"channel", "google"}};
-	LAPILLI_CHECK(error_of(request(c, "login_alert", "start", channel)).find("not available") != std::string::npos);
+	LAPILLI_CHECK(error_of(request(c, "login_alert", "start", channel)) == "Action authentication required");
 	w.db.query("UPDATE users SET google_verified_email='linked@example.test' WHERE id=$1", {user_admin});
 	// Node crypto SHA-256(targetId + ':' + '012345').digest('base64url')
 	w.db.query("INSERT INTO login_alert_targets(id,user_id,channel,address,verification_digest,verification_expires_at) "

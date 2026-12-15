@@ -9,6 +9,7 @@
 #include <iostream>
 
 #include "app/config.hpp"
+#include "app/ses.hpp"
 #include "app/dispatch.hpp"
 #include "app/session_registry.hpp"
 #include "app/session_store.hpp"
@@ -20,6 +21,7 @@ int main() {
 	using namespace cr;
 	try {
 		const app::Config config = app::load_config(core::process_env());
+		const auto mail = app::make_ses_sender(config);
 		if (!config.paseto) {
 			std::cerr << "[paseto] CERNERE_PASETO_SECRET_KEY/_PUBLIC_KEY not set — falling back to HS256 only\n";
 		} else {
@@ -49,10 +51,11 @@ int main() {
 		dispatcher.set_project_registry(&projects);
 		dispatcher.set_presence(&registry);
 		app::register_commands(dispatcher);
+		app::register_alert_mail(dispatcher, mail);
 		app::ProjectDispatcher project_dispatcher;
 		app::register_project_ws_commands(project_dispatcher);
 
-		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher});
+		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, mail});
 		const auto port = static_cast<unsigned short>(config.listen_port);
 		if (config.listen_hosts.empty()) {
 			server.listen("0.0.0.0", port);

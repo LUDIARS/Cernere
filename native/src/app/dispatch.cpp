@@ -146,8 +146,12 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
 		}
 		// Only consume proofs for commands implemented by this build. Never put the proof into audit params.
 		std::string resource;
-		const bool alert_remove = module == "login_alert" && action == "remove";
-		if (alert_remove) resource = cmd::require_str(payload, "channel");
+		const bool alert_start = module == "login_alert" && action == "start" &&
+		                         handlers_.contains(module) && handlers_.at(module).contains(action);
+		if (alert_start && payload.is_object() && payload.value("channel", Json()) == "discord")
+			throw AppError(501, "Discord delivery is not available in this server build");
+		const bool alert_manage = alert_start || (module == "login_alert" && action == "remove");
+		if (alert_manage) resource = cmd::require_str(payload, "channel");
 		if (module == "account_recovery" && (action == "issue" || action == "freeze" || action == "revoke"))
 			resource = cmd::require_str(payload, action == "revoke" ? "grantId" : "userId");
 		if (module == "organization" && action == "delete") resource = cmd::require_str(payload, "organizationId");
@@ -170,10 +174,10 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
 			resource = cmd::require_str(payload, "subjectKind");
 			resource += ":" + cmd::require_str(payload, "subjectKey");
 		}
-		if (alert_remove || !resource.empty() || (module == "device_session" && action == "revoke_all") ||
+		if (alert_manage || !resource.empty() || (module == "device_session" && action == "revoke_all") ||
 		    (module == "user" && action == "delete_account")) {
 			if (user_id.empty() || session_id.empty()) throw AppError(403, "Action authentication required");
-			consume_action_proof(sessions_.redis(), proof, {user_id, "ws:" + session_id, alert_remove ? "login_alert.manage" : module + "." + action, resource});
+			consume_action_proof(sessions_.redis(), proof, {user_id, "ws:" + session_id, alert_manage ? "login_alert.manage" : module + "." + action, resource});
 		}
 		CommandContext ctx{user_id, session_id, db_, sessions_, config_, projects_, presence_};
 		Json result = execute(ctx, module, action, payload);
