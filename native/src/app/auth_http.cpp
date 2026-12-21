@@ -140,16 +140,21 @@ void log_project_login_failed(const std::optional<std::string>& client_id, const
 
 // ── actions ──────────────────────────────────────────────────
 
-HttpReply tool_login(AuthDeps& d, const std::optional<std::string>& client_id, const std::optional<std::string>& client_secret) {
+HttpReply tool_login(AuthDeps& d, const std::optional<std::string>& client_id, const std::optional<std::string>& client_secret,
+                     const AuthRequestCtx& ctx) {
 	if (!truthy(client_id) || !truthy(client_secret)) throw AppError(400, "client_id and client_secret are required");
+	// project_login と同じ枠で数える。数えないと client_secret を回数の制限なく試せる。
+	before_credential_check(d.sessions, "tool_login", *client_id, ctx.ip);
 	const auto rows = d.db.query(
 	    "SELECT id::text AS id, name, client_id, client_secret_hash, owner_user_id::text AS owner_user_id, "
 	    "scopes::text AS scopes, is_active FROM tool_clients WHERE client_id = $1 LIMIT 1",
 	    {*client_id});
 	if (rows.empty() || rows.at(0, "is_active") != std::optional<std::string>("t")) {
+		record_credential_failure(d.sessions, "tool_login", *client_id, ctx.ip);
 		throw unauthorized("Unauthorized: Invalid client credentials");
 	}
 	if (!core::bcrypt::compare(*client_secret, rows.at(0, "client_secret_hash").value_or(""))) {
+		record_credential_failure(d.sessions, "tool_login", *client_id, ctx.ip);
 		throw unauthorized("Unauthorized: Invalid client credentials");
 	}
 	const std::string id = *rows.at(0, "id");
@@ -219,7 +224,7 @@ HttpReply project_login(AuthDeps& d, const std::optional<std::string>& client_id
 HttpReply client_credential_login(AuthDeps& d, const Json& p, const AuthRequestCtx& ctx) {
 	const auto grant = string_field(p, "grant_type");
 	if (grant == std::optional<std::string>("client_credentials")) {
-		return tool_login(d, string_field(p, "client_id"), string_field(p, "client_secret"));
+		return tool_login(d, string_field(p, "client_id"), string_field(p, "client_secret"), ctx);
 	}
 	if (grant == std::optional<std::string>("project_credentials")) {
 		return project_login(d, string_field(p, "client_id"), string_field(p, "client_secret"), ctx);

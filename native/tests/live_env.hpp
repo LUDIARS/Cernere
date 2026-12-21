@@ -8,11 +8,13 @@
 #include <iostream>
 #include <string>
 
+#include "core/env.hpp"
+
 namespace cr::test {
 
 inline std::string env_or_empty(const char* key) {
-	const char* v = std::getenv(key); // NOLINT(concurrency-mt-unsafe)
-	return v == nullptr ? std::string() : std::string(v);
+	// 読み出しは本体と同じ core::process_env に寄せる (環境変数を直接読む箇所を 1 つにする)。
+	return core::process_env()(key).value_or(std::string());
 }
 
 struct RequireEnv {

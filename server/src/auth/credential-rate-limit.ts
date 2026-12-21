@@ -10,7 +10,7 @@
 import { checkRateLimit, isRateLimited, recordRateLimitHit } from "../redis.js";
 import { rateLimitSubject } from "../http/rate-limit-subject.js";
 
-export type CredentialEndpoint = "project_login" | "service_token" | "project_launch_credential";
+export type CredentialEndpoint = "tool_login" | "project_login" | "service_token" | "project_launch_credential";
 
 const WINDOW_SECS = 300;
 /** 1 接続元からの全要求 (成功を含む)。サービスは数分に数回しか取らないので余裕を持たせる。 */

@@ -101,6 +101,9 @@ struct World {
 		db.query("INSERT INTO tool_clients (id, name, client_id, client_secret_hash, owner_user_id, is_active) "
 		         "VALUES ('70000000-0000-4000-8000-000000000002', 'old', 'tool-old', $1, $2, false)",
 		         {core::bcrypt::hash("tool-secret", 4), user_a});
+		db.query("INSERT INTO tool_clients (id, name, client_id, client_secret_hash, owner_user_id) "
+		         "VALUES ('70000000-0000-4000-8000-000000000003', 'probe', 'tool-probe', $1, $2)",
+		         {core::bcrypt::hash("tool-probe-secret", 4), user_a});
 		db.query("INSERT INTO managed_projects (key, storage_slug, name, client_id, client_secret_hash, credential_generation) "
 		         "VALUES ('livetest-memoria', 'livetest_memoria', 'Memoria', 'proj-memoria', $1, 3)",
 		         {core::bcrypt::hash("proj-secret", 4)});
@@ -273,6 +276,18 @@ LAPILLI_TEST("tool login: client_credentials issues a tool token") {
 	LAPILLI_CHECK_EQ(error_of(r), std::string("client_id and client_secret are required"));
 	// 型の違う値は無いものとして扱う (400)。
 	LAPILLI_CHECK_EQ(post("/api/auth/login", R"({"grant_type":"client_credentials","client_id":"tool-cli","client_secret":42})").status, 400);
+}
+
+LAPILLI_TEST("tool login: 10 failures for one client from one source are refused even with the right secret") {
+	for (int i = 0; i < 10; ++i) {
+		LAPILLI_CHECK_EQ(post("/api/auth/login", R"({"grant_type":"client_credentials","client_id":"tool-probe","client_secret":"bad"})").status, 401);
+	}
+	const auto r = post("/api/auth/login", R"({"grant_type":"client_credentials","client_id":"tool-probe","client_secret":"tool-probe-secret"})");
+	LAPILLI_CHECK_EQ(r.status, 429);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Rate limit exceeded. Please try again later."));
+	LAPILLI_CHECK(world().redis.get("ratelimit:tool_login:fail:tool-probe:127.0.0.1").has_value());
+	// 別の client_id の枠は使い切っていない。
+	LAPILLI_CHECK_EQ(post("/api/auth/login", R"({"grant_type":"client_credentials","client_id":"tool-cli","client_secret":"tool-secret"})").status, 200);
 }
 
 LAPILLI_TEST("project login: project_credentials issues a project token with the credential generation") {
