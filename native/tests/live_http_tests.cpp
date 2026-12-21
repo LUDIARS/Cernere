@@ -453,6 +453,13 @@ LAPILLI_TEST("verify: project token, user token (federation subject), invalid") 
 	r = post("/api/auth/verify", "{\"token\":\"" + project_token + "\"}");
 	LAPILLI_CHECK_EQ(r.body.dump(), std::string(R"({"valid":false})"));
 	world().db.query("UPDATE managed_projects SET is_active = true WHERE key = 'livetest-memoria'");
+	// 資格情報を出し直した (世代が進んだ) 後の古いトークン。
+	world().db.query("UPDATE managed_projects SET credential_generation = credential_generation + 1 WHERE key = 'livetest-memoria'");
+	r = post("/api/auth/verify", "{\"token\":\"" + project_token + "\"}");
+	LAPILLI_CHECK_EQ(r.body.dump(), std::string(R"({"valid":false})"));
+	world().db.query("UPDATE managed_projects SET credential_generation = credential_generation - 1 WHERE key = 'livetest-memoria'");
+	r = post("/api/auth/verify", "{\"token\":\"" + project_token + "\"}");
+	LAPILLI_CHECK_EQ(r.body["valid"].get<bool>(), true);
 }
 
 LAPILLI_TEST("public key endpoint lists the PASETO keys") {

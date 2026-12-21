@@ -8,6 +8,7 @@
 #include "app/auth_code.hpp"
 #include "app/command_util.hpp"
 #include "app/federation.hpp"
+#include "app/project_dispatch.hpp"
 #include "app/project_registry.hpp"
 #include "app/user_session.hpp"
 #include "core/bcrypt.hpp"
@@ -292,16 +293,15 @@ HttpReply verify(AuthDeps& d, const Json& p, const AuthRequestCtx& ctx) {
 	if (!token || token->size() > core::jwt::max_token_bytes) return invalid();
 	const std::int64_t now = core::now_ms() / 1000;
 	// project トークンとして。署名・形が合わなければ利用者トークンとして試す。
-	std::optional<Json> project_claims;
-	try {
-		Json claims = core::jwt::verify_hs256(*token, d.config.jwt_secret, now);
-		core::jwt::check_project_claims(claims);
-		if (claims.contains("sub") && claims["sub"].is_string()) project_claims = std::move(claims);
-	} catch (const core::jwt::JwtError&) {
-	}
-	if (project_claims) {
+	if (const auto credential = verify_project_token_claims(d.config, *token, now)) {
+		// 署名が合っていても、止めた project や資格情報を出し直す前の古いトークンは通さない
+		// (/ws/project の認証と同じ確かめ方)。
+		if (!is_current_project_credential(d.db, credential->client_id, credential->project_key,
+		                                   credential->credential_generation)) {
+			return invalid();
+		}
 		const auto rows = d.db.query("SELECT key, name, client_id, is_active FROM managed_projects WHERE client_id = $1 LIMIT 1",
-		                             {(*project_claims)["sub"].get<std::string>()});
+		                             {credential->client_id});
 		if (rows.empty() || rows.at(0, "is_active") != std::optional<std::string>("t")) return invalid();
 		Json project = Json::object();
 		project["key"] = rows.at(0, "key").value_or("");

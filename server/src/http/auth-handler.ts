@@ -36,6 +36,7 @@ import { actionProofStore, httpActionBinding } from "../auth/action-proof.js";
 import { prepareOAuthLinkForUser } from "./oauth-handler.js";
 import type { OAuthLinkProvider } from "../auth/oauth-link.js";
 import { projectOnsiteRequirement } from "../project/onsite-mfa-policy.js";
+import { isCurrentProjectCredential } from "../project/project-credential-state.js";
 import { authorizeProjectTokenOnsite } from "../auth/project-token-onsite.js";
 import { exchangeServiceCode, exchangeSelfCode } from "./composite-exchange.js";
 
@@ -163,6 +164,11 @@ async function verify(p: Record<string, unknown>, ctx: RequestCtx): Promise<Rout
   // プロジェクトトークンとして検証
   try {
     const claims = verifyProjectToken(token);
+    // 署名が合っていても、止めた project や資格情報を出し直す前の古い token は通さない
+    // (/ws/project の認証と同じ確かめ方)。
+    if (!await isCurrentProjectCredential(claims.sub, claims.projectKey, claims.credentialGeneration ?? 0)) {
+      return { status: "200 OK", data: { valid: false } };
+    }
     const rows = await db.select().from(schema.managedProjects)
       .where(eq(schema.managedProjects.clientId, claims.sub)).limit(1);
     const project = rows[0];
