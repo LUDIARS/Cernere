@@ -32,7 +32,7 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 | 監視の注入 | `@ludiars/log-weaver` の `contract()` は observe モードの包み (挙動を変えない) が 19 ファイル 26 か所 | 移さない (C++ ではデバッグ時の assert か golden テストで代える) |
 | ログ | `@ludiars/vestigium` (console の捕捉)、`logAuthEvent` (JSON 行 + 日付ファイル)、`operation_logs` 表 | Vestigium の C++ 版 (`Vestigium/cpp`) を使う。`operation_logs` への記録は dispatch に必ず入れる |
 | 前例との違い | Tirocinium は Cernere の **利用側** (PASETO 検証・project WS のクライアント)。Cernere は **発行側** (JWT / PASETO / OIDC 署名・セッション管理) | Tirocinium の `core/paseto` (検証) に署名を足す。WebAuthn / bcrypt / TOTP / OIDC は前例がない新規部品 |
-| Lorica の固定 | Lapilli native は Lorica `cab4f12` に固定。Lorica の main (2026-12) は `input_budget` の代入を削除しており、Lapilli の現行コードとは組み合わせられない (このセッションで確認) | Cernere も `cab4f12` (Lapilli 経由) に揃える。Lapilli 側の追随は §8 |
+| Lorica の固定 | Lapilli native `ddb3a35` は Lorica `8ca65b8` に固定 (Lorica の main が `input_budget` の代入を削除したのに追随した版。それより前の Lapilli は `cab4f12` 固定で、Lorica の main とは組み合わせられなかった) | Cernere も `8ca65b8` (Lapilli 経由) に揃える |
 
 ## 1. 依存の棚卸し (移行前 → 判断)
 
@@ -66,8 +66,8 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 | OpenSSL 3 | システム (Ubuntu 24.04: 3.0.13) | `find_package(OpenSSL 3)` |
 | libpq | システム (16.x) | `find_package(PostgreSQL)` |
 | libxcrypt (`libcrypt`) | システム (Ubuntu 24.04: 4.4.36) | `find_library(crypt)`。bcrypt だけに使う (Linux。Windows には無い → §7-10) |
-| Lorica | `cab4f12086e30484f249d1b4aa479bf7cdec13a9` | Lapilli 経由 |
-| Lapilli native | `f4aa7d5595478b1ff5208d9cd588f51432df95fb` | FetchContent か `-DLAPILLI_SOURCE_DIR` |
+| Lorica | `8ca65b83061d828f2b4cb044c50e0ba20214e64e` | Lapilli 経由 |
+| Lapilli native | `ddb3a35b009984e492e29c0a25997b68fbae0d78` | FetchContent か `-DLAPILLI_SOURCE_DIR` |
 
 hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない (bcrypt は OS の libxcrypt を使う) (前例と同じ「外から取ってくるコードは入れない」)。
 
@@ -369,6 +369,8 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 7. ~~**Lorica の版**~~ → **決定 (2026-12-14)**: Lapilli の追随を待つ。それまで Lorica は Lapilli が固定する `cab4f12` のまま。
    Lorica の main (`input_budget` の代入の削除) で壊れるのは Lapilli `src/core/lines.cpp:34` の 1 か所だけ。
    Lorica の main は C++23 (`lorica_use_iso_cxx23()`) を前提にするので、Cernere も先に C++23 (`LUDIARS_CXX_STANDARD=23`) にした。
+   → **追随済み (2026-12-21)**: Lapilli `ddb3a35` が Lorica `8ca65b8` に上がったので、Cernere の Lapilli の固定を `ddb3a35` に上げた。
+   clang 18.1.3 (Ubuntu 24.04、Ninja、lld) で全ターゲットがコンパイルできることを確認した (94/94、警告 0)。テストはこの更新では実行していない。
 8. ~~**relay の連携範囲**~~ → **決定 (2026-12-13)**: 元の実装 (Node 版) を踏襲する。連携から外れた founder も、
    自分の id が連携の番号に残っている間は元の連携のメンバーへ relay できる (`relay_group`、`live_ws_tests` で固定)。
 9. ~~**migration 075〜079 は空の DB に通らない**~~ → **決定 (2026-12-13)**: 利用先の migration に依存しないよう、飛ばせるようにする。
@@ -386,7 +388,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 # 依存: CMake 3.24+、Ninja、GCC 13 以降 (Linux だけ。§7-10)、OpenSSL 3・libpq・libxcrypt の開発パッケージ
 # (Ubuntu: libssl-dev libpq-dev libcrypt-dev)
 cmake -S native -B native/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  [-DLAPILLI_SOURCE_DIR=<Lapilli>] [-DLORICA_SOURCE_DIR=<Lorica@cab4f12>] \
+  [-DLAPILLI_SOURCE_DIR=<Lapilli>] [-DLORICA_SOURCE_DIR=<Lorica@8ca65b8>] \
   [-DFETCHCONTENT_SOURCE_DIR_BOOST=<boost-1.87.0>] [-DFETCHCONTENT_SOURCE_DIR_JSON=<json>]
 cmake --build native/build
 # 外部に繋がないテスト + (あれば) 実際の Redis / Postgres を使うテスト
