@@ -94,6 +94,142 @@
         "odeum-boost-1-87-0",
         "odeum-openssl-3"
       ]
+    },
+    {
+      "file": "native/src/app/http_reply.cpp",
+      "standard": "c++23",
+      "includes": [
+        "native/src"
+      ],
+      "defines": [],
+      "packages": [
+        "lp-ddb3a35b0099",
+        "lr-8ca65b83061d",
+        "odeum-json-3-11-3",
+        "odeum-boost-1-87-0",
+        "odeum-openssl-3"
+      ]
+    },
+    {
+      "file": "native/src/app/http_session.cpp",
+      "standard": "c++23",
+      "includes": [
+        "native/src"
+      ],
+      "defines": [],
+      "packages": [
+        "lp-ddb3a35b0099",
+        "lr-8ca65b83061d",
+        "odeum-json-3-11-3",
+        "odeum-boost-1-87-0",
+        "odeum-openssl-3"
+      ]
+    },
+    {
+      "file": "native/src/app/http_upgrade.cpp",
+      "standard": "c++23",
+      "includes": [
+        "native/src"
+      ],
+      "defines": [],
+      "packages": [
+        "lp-ddb3a35b0099",
+        "lr-8ca65b83061d",
+        "odeum-json-3-11-3",
+        "odeum-boost-1-87-0",
+        "odeum-openssl-3"
+      ]
+    },
+    {
+      "file": "native/src/app/ws_channel.cpp",
+      "standard": "c++23",
+      "includes": [
+        "native/src"
+      ],
+      "defines": [],
+      "packages": [
+        "lp-ddb3a35b0099",
+        "lr-8ca65b83061d",
+        "odeum-json-3-11-3",
+        "odeum-boost-1-87-0",
+        "odeum-openssl-3"
+      ]
+    },
+    {
+      "file": "native/src/app/ws_inbox.cpp",
+      "standard": "c++23",
+      "includes": [
+        "native/src"
+      ],
+      "defines": [],
+      "packages": [
+        "lp-ddb3a35b0099",
+        "lr-8ca65b83061d",
+        "odeum-json-3-11-3",
+        "odeum-boost-1-87-0",
+        "odeum-openssl-3"
+      ]
+    },
+    {
+      "file": "native/src/app/ws_project_session.cpp",
+      "standard": "c++23",
+      "includes": [
+        "native/src"
+      ],
+      "defines": [],
+      "packages": [
+        "lp-ddb3a35b0099",
+        "lr-8ca65b83061d",
+        "odeum-json-3-11-3",
+        "odeum-boost-1-87-0",
+        "odeum-openssl-3"
+      ]
+    },
+    {
+      "file": "native/src/app/ws_server.cpp",
+      "standard": "c++23",
+      "includes": [
+        "native/src"
+      ],
+      "defines": [],
+      "packages": [
+        "lp-ddb3a35b0099",
+        "lr-8ca65b83061d",
+        "odeum-json-3-11-3",
+        "odeum-boost-1-87-0",
+        "odeum-openssl-3"
+      ]
+    },
+    {
+      "file": "native/src/app/ws_user_session.cpp",
+      "standard": "c++23",
+      "includes": [
+        "native/src"
+      ],
+      "defines": [],
+      "packages": [
+        "lp-ddb3a35b0099",
+        "lr-8ca65b83061d",
+        "odeum-json-3-11-3",
+        "odeum-boost-1-87-0",
+        "odeum-openssl-3"
+      ]
+    },
+    {
+      "file": "native/tests/app_ws_inbox_tests.cpp",
+      "standard": "c++23",
+      "includes": [
+        "native/src",
+        "native/tests"
+      ],
+      "defines": [],
+      "packages": [
+        "lp-ddb3a35b0099",
+        "lr-8ca65b83061d",
+        "odeum-json-3-11-3",
+        "odeum-boost-1-87-0",
+        "odeum-openssl-3"
+      ]
     }
   ]
 }
