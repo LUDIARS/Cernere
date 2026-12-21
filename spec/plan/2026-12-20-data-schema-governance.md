@@ -7,7 +7,7 @@
 - 背景の会話: Cernere を経由したデータ取得は AWS を往復するので遅い。Horreum (Ho) を Cernere のサービスとして登録し、
   Cernere の権限を参照して手元で整形・配る案が出た。手元に持ってよいのはセンシティブでないデータだけにするため、
   「何がセンシティブか」を Cernere が正本として持つ必要がある (§8)。
-- 状態: 提案 (未実装)。決めたことは §12、残る判断は §11
+- 状態: 提案 (未実装)。決めたことは §12。残る判断は無い (§11)
 
 ## 1. 目的と範囲
 
@@ -35,7 +35,7 @@
 | `managed_project.update_schema` (project WS) | サービスが起動時に列定義を全置換で送る (Actio・Schedula の `schema-sync.ts`、GLAB の `presence-schema.ts`、Cocoiru・Imperativus) | 送る中身を CDS に変える。版と内容 hash を付ける (§5) |
 | 管理者所有フィールド (`admin-owned-fields.ts`) | `data_sharing`・`identity_claims`・`service_scopes` 等はサービスが自己申告しても保存しない | 区分の上書き (`data_classes_override`) を同じ仕組みに足す (§4.3) |
 | 同意の宣言 `consent` (2026-10-15 設計) | `user_data.module:<m>` ごとに目的・`visible_to` を宣言 | CDS のモジュール単位の `purpose`・`visible_to` から生成し、正本を 1 つにする (§4.5) |
-| AIFormat `RULE_DATA_SCHEMA.md` §4 | 各リポの `spec/data-schema.md` に `データ名 / 種類 / 権威ソース / 保存先 / 保護要否 / 保護方法` の表を手で書く | 機械が読めない。CDS から生成する形に変える (AIFormat 側の変更、§11-4) |
+| AIFormat `RULE_DATA_SCHEMA.md` §4 | 各リポの `spec/data-schema.md` に `データ名 / 種類 / 権威ソース / 保存先 / 保護要否 / 保護方法` の表を手で書く | 機械が読めない。全リポで CDS を正本にし、表は CDS から生成する形に変える (AIFormat 側の変更、§4.6・§12-4) |
 | Praeforma のデータ設計 (`shared/data-design.ts`) | 項目ごとに `personalData`・`protection`・論理保存先 (`cernere_profile` / `cernere_project` / `service_db` / `local` / `object_storage`) | 設計段階の入力として CDS へ取り込む (§6.3) |
 | Cernere の `user-data-cache.ts` | Cernere 内の Redis キャッシュ。書き込みのたびに無効化 | 無効化の箇所から変更通知を出す (§8) |
 | Concordia の `dataClass` (2026-12-05 分散実行設計 v0.4) | AI のタスクを誰に渡してよいかの 5 段階。Nexus のランナーも同じ語彙で受け入れを決める | 保護区分の語彙をこれに揃える (§4.3) |
@@ -64,6 +64,7 @@
 
 ```yaml
 schema_version: 1
+registration: cernere                 # cernere | local (§4.6、必須)
 project:
   key: actio
   name: Actio
@@ -151,6 +152,28 @@ datasets:
 - `consent.permissions` の `user_data.module:<m>` の `purpose` と `visible_to` は、そのモジュールを含む dataset から生成する。
   サービスが別に手で書いた値と食い違えば登録を拒否する。
 - 同意画面の項目ごとの説明に保護区分を添える (例: 「学籍番号 — 個人の属性。このサービスだけが読みます」)。
+
+### 4.6 対象のリポジトリ (書式は全リポ、登録はつながるサービスだけ)
+
+AIFormat の `RULE_DATA_SCHEMA.md` を CDS に揃え、**LUDIARS の全リポジトリ** が `cernere.data.yaml` を持つ (2026-12-21 の決定)。
+Cernere への登録・承認・ロックアウトは、**Cernere につながるサービス** (managed project を持つもの) だけに掛ける。
+
+ファイルの最上位に `registration` を必ず書く (既定値なし)。
+
+| `registration` | 対象 | 登録・承認 (§5) | ロックアウト (§5.4) | 検査 (§6.2) | 公開のデータポリシー (§7.1) |
+|---|---|---|---|---|---|
+| `cernere` | managed project を持つサービス。`project:` (複数なら `projects:`) に project key を書く | する | 掛かる | 1〜4 の全て | 区分の約束に含まれる |
+| `local` | Cernere につながらないリポ (ローカルアプリ・ゲーム・ツール・ライブラリ)。`project:` / `projects:` を書かない (書けば検査で落とす) | しない | 無し | 1〜3 と、下の「つながっていないこと」 | 含まれない。`render` で作った `spec/data/data-schema.md` を各リポが公開する |
+
+- `local` のリポでも、保護区分・キャッシュ可否・種類・権威ソース・保存先・保持は同じ必須の欄で書く。語彙・検査器・`render` は同じ物を使う。
+  端末に保存するデータ (ゲームのセーブなど) は `storage: device_local` で宣言する。
+- `local` のリポは `storage: cernere_project` の項目を持てない (検査で落とす)。
+- **つながっていないこと**: `scan` が Cernere の SDK・`update_schema`・project credentials の使用を見つけたのに `registration: local` なら、
+  検査で落とす。つながるサービスが `local` と名乗って承認を逃れることを防ぐ。
+- 後で Cernere につながるリポは、`registration: cernere` に変えて `project:` を足し、§5 の提案に回す。初回の判断はスコア 100 (§5.2) なので、
+  必ず人が承認する。ファイルの書き直しは要らない。
+- ライブラリ (Lapilli など、自分ではデータを持たないもの) は `registration: local` で `datasets: []` とし、「データを持たない」ことを宣言する。
+  空のファイルを置くことで、宣言漏れと区別する。
 
 ## 5. 登録と承認
 
@@ -255,7 +278,7 @@ Revisor の `merge-risk` (Revisor `spec/feature/merge-risk.md`) と同じ方式�
 | Drizzle の schema (`*.ts`) | 表と列と型 |
 | モジュールの manifest (`userData`、Actio・Schedula) | `cernere_project` の項目 |
 | 既存の `update_schema` の送信内容 | `cernere_project` の項目 |
-| `spec/data-schema.md` (AIFormat の表) | 種類・権威ソース・保存先・保護要否 |
+| `spec/data/data-schema.md` / `spec/data-schema.md` (AIFormat の手書きの表) | 種類・権威ソース・保存先・保護要否 |
 | Praeforma のデータ設計 (書き出し) | `personalData`・`protection`・論理保存先 |
 
 区分の候補 (判断は人がする。候補だけでは `undecided` を外さない):
@@ -267,7 +290,7 @@ Revisor の `merge-risk` (Revisor `spec/feature/merge-risk.md`) と同じ方式�
 | 列名に `token` / `secret` / `password` / `key` (`_id` で終わるものを除く) | 印 `credential` (区分は `confidential` 以上) |
 | 列名に `customer` / `client` / `tenant`、受託案件のリポジトリ | `customer-data` |
 | 型が `json` / 自由記述の `text` (`note` / `memo` / `body` / `content`) | `confidential` |
-| `spec/data-schema.md` で保護要否が「要」 | `confidential` 以上 |
+| 手書きの表で保護要否が「要」 | `confidential` 以上 |
 
 ### 6.2 CI の検査 (`cernere-schema check`)
 
@@ -277,10 +300,11 @@ Revisor の `merge-risk` (Revisor `spec/feature/merge-risk.md`) と同じ方式�
 2. **食い違い**: `scan` で見つかった永続の表・列が CDS に無い (宣言漏れ)、または CDS にあってコードに無い。
 3. 保護区分とキャッシュ指定の矛盾 (§4.3 の表)。
 4. 自動承認の閾値を超え、まだ承認されていない差分がある (Cernere に問い合わせて分かる場合だけ。Cernere に届かない CI では警告に留める)。
+   `registration: local` のリポではこの項目を調べない (Cernere に問い合わせない)。代わりに §4.6 の「つながっていないこと」を調べる。
 
 ### 6.3 仕様書の生成 (`cernere-schema render`)
 
-CDS から AIFormat の表 (`spec/data-schema.md`) と、管理画面と同じ見た目の Markdown を生成する。手書きの表と CDS の二重管理をやめる。
+CDS から AIFormat の表 (`spec/data/data-schema.md`。AIFormat の `FORMAT_SPEC.md` の `data/`) と、管理画面と同じ見た目の Markdown を生成する。手書きの表と CDS の二重管理をやめる。
 
 ## 7. 管理者の画面
 
@@ -366,16 +390,14 @@ API (管理者だけ、HTTP。既存の admin の口と同じ認可):
 | 段 | 内容 |
 |---|---|
 | S1 | CDS の JSON Schema・TS の型と検査器 (`@ludiars/cernere-schema`)・保護区分とキャッシュの矛盾検査・fixture・公開のデータポリシー (§7.1) |
-| S2 | `scan` / `check` / `render` の CLI、各サービスの CI への組み込み手順、Praeforma の書き出しの取り込み。各サービスはここで CDS の下書きを作り、区分を埋めておく (ロックアウトの前に用意できるようにする) |
+| S2 | `scan` / `check` / `render` の CLI、各サービスの CI への組み込み手順、Praeforma の書き出しの取り込み。各サービスはここで CDS の下書きを作り、区分を埋めておく (ロックアウトの前に用意できるようにする)。AIFormat の `RULE_DATA_SCHEMA.md` を CDS に揃え、Cernere につながらないリポも `registration: local` の CDS を置く (§4.6、ロックアウトは無い) |
 | S3 | **施行 (ロックアウトの開始)**。次を 1 回の配備で出す: `data_schema_versions` / `data_schema_reviews` の migration、`update_schema` が CDS だけを受ける (従来形式は拒否)、`data_classes` の保存、既存列のロックアウト (§5.4)、`propose_schema`・差分のリスクスコア (§5.2)・自動承認と設定・承認 / 却下、管理画面 (一覧・詳細・差分・履歴・データの地図・設定) |
 | S4 | 利用サービス (Actio・Schedula・GLAB・Cocoiru・Imperativus ほか) の CDS の登録と承認 (各リポの PR)。承認された版からロックが外れる |
 | S5 | 応答のキャッシュの指示・権限の状態の寿命・変更通知・Horreum を代わりに読む主体として登録する scope |
 
 ## 11. 人の判断が要ること (残り)
 
-4. **AIFormat の規約の変更**: `RULE_DATA_SCHEMA.md` §4 を「`cernere.data.yaml` を正本にし、`spec/data-schema.md` は生成物」に改めるか
-   (AIFormat の別の PR)。改めるなら、対象を LUDIARS の全リポにするか (Cernere につながらないローカルアプリ・ゲームも `device_local` 等で宣言する。
-   managed project を持たないリポの登録先を決める必要がある)、Cernere につながるサービスだけにするか。
+無し (4 は 2026-12-21 に決めた。§12)。
 
 ## 12. 決めたこと
 
@@ -384,5 +406,6 @@ API (管理者だけ、HTTP。既存の admin の口と同じ認可):
 | 2026-12-20 | 1. CDS は定義・区分・権限の正本を Cernere が持つ形でよい。データスキーマ (CDS のファイル) とデータ自体は各サービスが持つ |
 | 2026-12-20 | 2. 保護区分は Concordia の `dataClass` と同じ 5 段階 (`customer-data` を含む) と、印 `location` / `credential` / `child` にする (§4.3)。区分の定義と扱いは公開のデータポリシーに公開情報として書く (§7.1) |
 | 2026-12-20 | 3. 差分の承認は B (閾値以下は自動、超えたら人)。線引きは Revisor の merge-risk と同じスコアの方式 (§5.2) にする。承認者は当面 system admin だけ。承認は人だけ (パスキーの使い捨て証明) |
+| 2026-12-21 | 4. AIFormat の `RULE_DATA_SCHEMA.md` を CDS に揃える。書式 (`cernere.data.yaml` を正本、`spec/data/data-schema.md` は生成物) は LUDIARS の全リポ、Cernere への登録・承認・ロックアウトは Cernere につながるサービスだけ (§4.6)。AIFormat 側は別の PR |
 | 2026-12-20 | 5. CI から提案を送る資格情報は (b) Revisor に提案専用の資格情報を 1 つ持たせる (§5.1)。リポジトリごとにリスクが変わる場面が無いので、リポジトリごとの資格情報は持たない |
 | 2026-12-20 | 6. 施行に猶予は置かない。施行 (S3 の配備) の時点で、承認済みの CDS に載っていない既存のデータをすべてロックアウトする (§5.4) |
