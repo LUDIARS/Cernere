@@ -52,6 +52,7 @@ LUDIARS 認証プラットフォーム Cernere の仕様書。AIFormat
 | [commit-plan.md](plan/commit-plan.md) | Issue #49/#63/#64 のコミット計画 |
 | [migration-to-typescript.md](plan/migration-to-typescript.md) | Rust → Node.js 移行履歴 |
 | [enterprise-sso-cloudflare-cernere-20260908.md](plan/enterprise-sso-cloudflare-cernere-20260908.md) | **提案**: Cloudflare Access と Cr の企業ログイン統合 |
+| [2026-12-20-data-schema-governance.md](plan/2026-12-20-data-schema-governance.md) | **提案**: 各サービスのデータスキーマを Cr の専用型 (CDS) で宣言し、保護区分 (Concordia の dataClass と同じ 5 段階)・キャッシュ可否を必須にする。自動生成・リスクスコアでの承認・管理者レビュー画面・公開のデータポリシー・キャッシュの指示 |
 
 ### `data/` — データスキーマ
 | ドキュメント | 範囲 |
