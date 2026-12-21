@@ -63,6 +63,37 @@
         "odeum-boost-1-87-0",
         "odeum-openssl-3"
       ]
+    },
+    {
+      "file": "native/src/io/redis.cpp",
+      "standard": "c++23",
+      "includes": [
+        "native/src"
+      ],
+      "defines": [],
+      "packages": [
+        "lp-ddb3a35b0099",
+        "lr-8ca65b83061d",
+        "odeum-json-3-11-3",
+        "odeum-boost-1-87-0",
+        "odeum-openssl-3"
+      ]
+    },
+    {
+      "file": "native/tests/live_redis_tests.cpp",
+      "standard": "c++23",
+      "includes": [
+        "native/src",
+        "native/tests"
+      ],
+      "defines": [],
+      "packages": [
+        "lp-ddb3a35b0099",
+        "lr-8ca65b83061d",
+        "odeum-json-3-11-3",
+        "odeum-boost-1-87-0",
+        "odeum-openssl-3"
+      ]
     }
   ]
 }

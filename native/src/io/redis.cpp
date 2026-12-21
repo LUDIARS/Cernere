@@ -1,5 +1,13 @@
 #include "io/redis.hpp"
 
+#include <algorithm>
+#include <chrono>
+
+#ifndef _WIN32
+#include <cerrno>
+#include <poll.h>
+#endif
+
 #include <boost/asio/connect.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/read.hpp>
@@ -189,9 +197,68 @@ Redis::~Redis() = default;
 
 namespace {
 
+// プラットフォームごとの部分はここだけに置く。
+#ifdef _WIN32
+// 1 回の recv / send が戻るまでの上限。
+void set_timeouts(tcp::socket& socket, std::chrono::milliseconds timeout) {
+	const DWORD ms = static_cast<DWORD>(timeout.count());
+	setsockopt(socket.native_handle(), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof ms); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): Winsock の setsockopt は値を const char* で受け取る (§C2.5)
+	setsockopt(socket.native_handle(), SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&ms), sizeof ms); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): Winsock の setsockopt は値を const char* で受け取る (§C2.5)
+}
+
+// 読める (書ける) ようになるまで wait_ms だけ待つ。なったら true、まだなら false。
+bool poll_once(tcp::socket& socket, bool for_read, int wait_ms) {
+	WSAPOLLFD fd{};
+	fd.fd = socket.native_handle();
+	fd.events = static_cast<SHORT>(for_read ? POLLRDNORM : POLLWRNORM);
+	const int ready = WSAPoll(&fd, 1, wait_ms);
+	if (ready < 0) {
+		throw boost::system::system_error(boost::system::error_code(WSAGetLastError(), asio::error::get_system_category()));
+	}
+	return ready > 0;
+}
+#else
+// 1 回の recv / send が戻るまでの上限。
+void set_timeouts(tcp::socket& socket, std::chrono::milliseconds timeout) {
+	timeval tv{};
+	tv.tv_sec = static_cast<decltype(tv.tv_sec)>(timeout.count() / 1000);
+	tv.tv_usec = static_cast<decltype(tv.tv_usec)>((timeout.count() % 1000) * 1000);
+	setsockopt(socket.native_handle(), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+	setsockopt(socket.native_handle(), SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+}
+
+// 読める (書ける) ようになるまで wait_ms だけ待つ。なったら true、まだなら false (シグナルでの中断も false)。
+bool poll_once(tcp::socket& socket, bool for_read, int wait_ms) {
+	pollfd fd{};
+	fd.fd = socket.native_handle();
+	fd.events = static_cast<short>(for_read ? POLLIN : POLLOUT);
+	const int ready = ::poll(&fd, 1, wait_ms);
+	if (ready < 0 && errno != EINTR) {
+		throw boost::system::system_error(boost::system::error_code(errno, asio::error::get_system_category()));
+	}
+	return ready > 0;
+}
+#endif
+
+// asio の同期 read / write は、SO_RCVTIMEO / SO_SNDTIMEO で EAGAIN が返ると POSIX では期限なしの poll で
+// 待ち直すので、ソケットの期限だけでは止まった Redis で worker が塞がる。読む・書く前に、ここで期限まで待つ。
+void wait_ready(tcp::socket& socket, bool for_read, std::chrono::milliseconds timeout) {
+	const auto deadline = std::chrono::steady_clock::now() + timeout;
+	for (;;) {
+		const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+		if (left.count() <= 0) throw boost::system::system_error(asio::error::timed_out);
+		const int wait_ms = static_cast<int>(std::min<std::chrono::milliseconds::rep>(left.count(), 60'000));
+		if (poll_once(socket, for_read, wait_ms)) return;
+	}
+}
+
 RedisReply round_trip(Redis::Conn& c, const std::vector<std::string>& args, const RedisOptions& options) {
 	const std::string wire = encode_command(args);
-	asio::write(c.socket, asio::buffer(wire));
+	std::size_t sent = 0;
+	while (sent < wire.size()) {
+		wait_ready(c.socket, false, options.io_timeout);
+		sent += c.socket.write_some(asio::buffer(wire.data() + sent, wire.size() - sent));
+	}
 	for (;;) {
 		std::size_t consumed = 0;
 		if (auto reply = parse_reply(c.buffer, consumed, options)) {
@@ -199,25 +266,11 @@ RedisReply round_trip(Redis::Conn& c, const std::vector<std::string>& args, cons
 			return std::move(*reply);
 		}
 		char chunk[16 * 1024];
+		wait_ready(c.socket, true, options.io_timeout);
 		const std::size_t n = c.socket.read_some(asio::buffer(chunk));
 		if (c.buffer.size() + n > options.max_bulk_bytes + 64 * 1024) throw RedisError("redis reply too large");
 		c.buffer.append(chunk, n);
 	}
-}
-
-void set_timeouts(tcp::socket& socket, std::chrono::milliseconds timeout) {
-	// 同期 I/O の期限: SO_RCVTIMEO / SO_SNDTIMEO (止まった Redis で worker を永久に塞がない)。
-#ifdef _WIN32
-	const DWORD ms = static_cast<DWORD>(timeout.count());
-	setsockopt(socket.native_handle(), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof ms);
-	setsockopt(socket.native_handle(), SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&ms), sizeof ms);
-#else
-	timeval tv{};
-	tv.tv_sec = static_cast<decltype(tv.tv_sec)>(timeout.count() / 1000);
-	tv.tv_usec = static_cast<decltype(tv.tv_usec)>((timeout.count() % 1000) * 1000);
-	setsockopt(socket.native_handle(), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-	setsockopt(socket.native_handle(), SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-#endif
 }
 
 } // namespace

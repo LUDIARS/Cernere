@@ -1,5 +1,10 @@
 // io/redis を実際の Redis で: RESP の往復・SET EX / NX / GETDEL / EVAL・レート制限の Lua・URL。
 
+#include <chrono>
+
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
+
 #include "io/redis.hpp"
 #include "lapilli/test/check.hpp"
 #include "live_env.hpp"
@@ -29,6 +34,18 @@ LAPILLI_TEST("url parsing") {
 	LAPILLI_CHECK_THROWS_AS(io::parse_redis_url("rediss://x", std::nullopt), io::RedisError);
 	LAPILLI_CHECK_THROWS_AS(io::parse_redis_url("http://x", std::nullopt), io::RedisError);
 	LAPILLI_CHECK_THROWS_AS(io::parse_redis_url("redis://x/16", std::nullopt), io::RedisError);
+}
+
+LAPILLI_TEST("a server that never answers fails the command at the I/O deadline") {
+	// 接続は OS が受け付けるが、accept も応答もしない相手。
+	boost::asio::io_context io;
+	boost::asio::ip::tcp::acceptor silent(io, boost::asio::ip::tcp::endpoint(boost::asio::ip::make_address("127.0.0.1"), 0));
+	io::RedisOptions options;
+	options.io_timeout = std::chrono::milliseconds(300);
+	io::Redis stalled(io::parse_redis_url("redis://127.0.0.1:" + std::to_string(silent.local_endpoint().port()), std::nullopt), options);
+	const auto started = std::chrono::steady_clock::now();
+	LAPILLI_CHECK_THROWS_AS(stalled.command({"PING"}), io::RedisError);
+	LAPILLI_CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(5));
 }
 
 LAPILLI_TEST("resp parser: partial input, nil, arrays, limits") {
