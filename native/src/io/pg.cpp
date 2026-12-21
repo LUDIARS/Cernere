@@ -74,6 +74,11 @@ PgRows run(PGconn* pg, std::string_view sql, const PgParams& params, const PgPoo
 	std::vector<int> lengths;
 	values.reserve(params.size());
 	for (const auto& p : params) {
+		// テキスト形式の引数は NUL で終わるので、途中に NUL があると手前までしか PostgreSQL へ届かず、
+		// 検証した値と保存・照合される値が食い違う。PostgreSQL が text の NUL を拒むときと同じ SQLSTATE で断る。
+		if (p && p->find('\0') != std::string::npos) {
+			throw DbError("invalid byte sequence for encoding \"UTF8\": 0x00", "22021");
+		}
 		values.push_back(p ? p->c_str() : nullptr);
 		lengths.push_back(p ? static_cast<int>(p->size()) : 0);
 	}
