@@ -17,7 +17,7 @@
       "pathPattern": "(^|/)native/src/io/redis\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)native/(?:src/app/(?:ws_(?:channel|inbox|server|server_impl|user_session)|http_(?:reply|session|upgrade))|tests/app_ws_inbox_tests)\\.[^/]+$"
+      "pathPattern": "(^|/)native/(?:src/app/(?:ws_(?:channel|inbox|server|server_impl|user_session)|http_(?:reply|routes|upgrade))|tests/app_ws_inbox_tests)\\.[^/]+$"
     },
     {
       "pathPattern": "/server/src/auth/auth-session"

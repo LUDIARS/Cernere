@@ -33,7 +33,7 @@ find_package(PostgreSQL REQUIRED)
 
 # Lapilli native。Lorica / nlohmann_json / Boost ヘッダは Lapilli の依存宣言 (固定の版・SHA256) を通して入る。
 # ローカルの checkout は -DLAPILLI_SOURCE_DIR=<Lapilli>、無ければ固定コミットを取得する。
-# Lorica は Lapilli が固定する版 (8ca65b8) がそのまま入る。Lapilli ddb3a35 が Lorica の main
+# Lorica は Lapilli が固定する版 (8ca65b8) がそのまま入る。Lapilli ddb3a35 以降は Lorica の main
 # (input_budget の代入の削除) に追随したので、Cernere 側で別の版を指定しない。
 set(LAPILLI_SOURCE_DIR "" CACHE PATH "Local Lapilli checkout (empty = fetch the pinned commit)")
 set(LAPILLI_NATIVE_ONE_SHOT OFF CACHE BOOL "" FORCE)
@@ -42,7 +42,7 @@ if(LAPILLI_SOURCE_DIR)
   add_subdirectory("${LAPILLI_SOURCE_DIR}/native" "${CMAKE_BINARY_DIR}/_deps/lapilli-build")
 else()
   FetchContent_Declare(lapilli GIT_REPOSITORY https://github.com/LUDIARS/Lapilli.git
-    GIT_TAG ddb3a35b009984e492e29c0a25997b68fbae0d78 SOURCE_SUBDIR native)
+    GIT_TAG 33c28e78dea6d89ffecc83e1b7732b8b772da4bf SOURCE_SUBDIR native)
   FetchContent_MakeAvailable(lapilli)
 endif()
 
@@ -106,14 +106,14 @@ add_library(cr_app STATIC
   src/app/project_registry.cpp
   src/app/project_dispatch.cpp
   src/app/http_reply.cpp
-  src/app/http_session.cpp
+  src/app/http_routes.cpp
   src/app/http_upgrade.cpp
   src/app/ws_channel.cpp
   src/app/ws_inbox.cpp
   src/app/ws_project_session.cpp
   src/app/ws_server.cpp
   src/app/ws_user_session.cpp)
-target_link_libraries(cr_app PUBLIC cr_io)
+target_link_libraries(cr_app PUBLIC cr_io Lapilli::net)
 cr_target(cr_app)
 
 add_executable(cernere-server src/app/server_main.cpp)

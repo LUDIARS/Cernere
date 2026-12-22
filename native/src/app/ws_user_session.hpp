@@ -1,7 +1,7 @@
 #pragma once
 // /auth WebSocket の 1 接続 (ws/handler.ts と ws/guest.ts)。app/ の外からは使わない。
 // Thread-safety: thread-compatible (deliver / close はどのスレッドからでも呼べる。
-// id_ は worker の待ち行列の中だけ、タイマーは接続の strand の中だけで触る。promoted_ は atomic)。
+// id_ は worker の待ち行列の中だけ、タイマーはタイマーの strand の中だけで触る。promoted_ は atomic)。
 
 #include <atomic>
 #include <exception>
@@ -27,8 +27,8 @@ public:
 		std::optional<std::string> ip;
 	};
 
-	WsSession(std::shared_ptr<WsServer::Impl> server, std::unique_ptr<ConnectionSlot> slot, boost::beast::tcp_stream&& stream,
-	          Identity identity);
+	/** 認証の結果 (無ければゲスト) を受け取る (接続を開くのは open)。 */
+	WsSession(std::shared_ptr<WsServer::Impl> server, Identity identity);
 
 	// SessionSink: 他のセッションからのイベント (relay など)。届ける直前にセッションを再検証する。
 	void deliver(Json message) override;
@@ -70,7 +70,7 @@ private:
 	boost::asio::steady_timer guest_timer_;
 	// worker の待ち行列の中だけで触る (待ち行列の mutex が順序を作る)。
 	Identity id_;
-	// guest_timer_ (strand) からも読むので atomic。
+	// guest_timer_ (タイマーの strand) からも読むので atomic。
 	std::atomic<bool> promoted_{false};
 };
 

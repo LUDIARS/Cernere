@@ -21,7 +21,7 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 | 項目 | 確かめた内容 | 影響 |
 |---|---|---|
 | 規模 | `server/src` 343 ファイル / 約 33.4k 行。大きい順に auth 8.3k・http 5.3k・project 4.2k・ws 1.8k・db 1.6k・consent 1.6k・signup-fields 1.2k・federation 1.1k・vob 1.0k・oidc 0.9k。テストは vitest 216 ファイル・約 1,350 件 (DB / Redis は偽物) | 一度に置き換えず、段階 (§5) で受け口ごとに移す |
-| 受け口 | uWebSockets.js 1 プロセス。HTTP 約 80 経路 (アクション分配を含む)、WS 3 本 (`/auth`・`/ws/project`・`/auth/composite-ws`)、workload 用の TLS 待受 (`CERNERE_WORKLOAD_TLS_PORT`)。詳細 §3 | Boost.Beast で HTTP と WS を同じポートに持つ。workload の TLS 待受は Asio SSL |
+| 受け口 | uWebSockets.js 1 プロセス。HTTP 約 80 経路 (アクション分配を含む)、WS 3 本 (`/auth`・`/ws/project`・`/auth/composite-ws`)、workload 用の TLS 待受 (`CERNERE_WORKLOAD_TLS_PORT`)。詳細 §3 | Lapilli の HTTP サーバ (Boost.Beast) で HTTP と WS を同じポートに持つ。workload の TLS 待受は Asio SSL |
 | `/auth` の WS モジュール | 24 モジュール・約 120 アクション (`commands.ts`)。破壊的なものは action proof (パスキーの使い捨て証明) を要求 | モジュール単位で `app/dispatch` に登録して移す。未移植のモジュールは `command_error` で明示的に断る |
 | DB | drizzle の query builder だけ (relational API 0 件)。静的 64 表 + 動的 `project_data_{slug}` 表。query の呼び出し約 525 か所、transaction 52、`FOR UPDATE` 20 以上、advisory lock 2、`SKIP LOCKED` 1 | 手書きの SQL + libpq の parameterized query。ORM は入れない |
 | Redis | pub/sub・MULTI・pipeline なし。GET / SET (EX・PX・NX・KEEPTTL) / GETDEL / DEL / EVAL (Lua 6 本) / SCAN、接続時 AUTH・SELECT。鍵の種類は約 35 (§2.3) | RESP2 の同期クライアントを自前で持つ (`io/redis`)。hiredis は入れない |
@@ -40,7 +40,7 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 
 | 直接依存 | 版 | 使い方 | 判断 | C++ での置き場所 |
 |---|---|---|---|---|
-| `uWebSockets.js` | 20.63.0 | `App` (HTTP + WS 3 本)、`SSLApp` (workload 待受) | 置き換え | `app/ws_server` (Beast HTTP/WS)、workload は Asio SSL (段階 4) |
+| `uWebSockets.js` | 20.63.0 | `App` (HTTP + WS 3 本)、`SSLApp` (workload 待受) | 置き換え | `app/ws_server` (Lapilli の `lapilli::http::Server` と WebSocket。中身は Beast)、workload は Asio SSL (段階 4) |
 | `postgres` | 3.4.x | プール (max 10, idle 20 s)、`sql.unsafe`、migration 用の 1 接続 | 置き換え | `io/pg` (libpq プール)、`io/migrate` |
 | `drizzle-orm` | 0.45 | query builder・transaction・`FOR UPDATE` | 置き換え | 手書きの SQL (各ドメインの `*_repo`) |
 | `ioredis` | 5.x | 上の Redis 操作 | 置き換え | `io/redis` (RESP2) |
@@ -67,7 +67,7 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 | libpq | システム (16.x) | `find_package(PostgreSQL)` |
 | libxcrypt (`libcrypt`) | システム (Ubuntu 24.04: 4.4.36) | `find_library(crypt)`。bcrypt だけに使う (Linux。Windows には無い → §7-10) |
 | Lorica | `8ca65b83061d828f2b4cb044c50e0ba20214e64e` | Lapilli 経由 |
-| Lapilli native | `ddb3a35b009984e492e29c0a25997b68fbae0d78` | FetchContent か `-DLAPILLI_SOURCE_DIR` |
+| Lapilli native | `33c28e78dea6d89ffecc83e1b7732b8b772da4bf` (HTTP サーバの WebSocket・複数アドレスの待受を含む) | FetchContent か `-DLAPILLI_SOURCE_DIR` |
 
 hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない (bcrypt は OS の libxcrypt を使う) (前例と同じ「外から取ってくるコードは入れない」)。
 
@@ -216,7 +216,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | relay の範囲 | 同じ利用者 (と連携アカウント) だけ | `app/session_registry` (`relay`) |
 | `http/client-ip.ts` | CF-Connecting-IP は信頼するプロキシからだけ | `core/client_ip` |
 | レート制限の原子性 | INCR + EXPIRE を 1 本の Lua で | `io/redis` の `check_rate_limit` (同じ Lua) |
-| 送信の直列化 | ソケットごとに送信を直列化し、届ける直前に再検証 | Beast の strand + 書き込み待ち行列 |
+| 送信の直列化 | ソケットごとに送信を直列化し、届ける直前に再検証 | Lapilli の WebSocket (接続ごとに並べた順に書く)。書き込み待ちは 1 接続 32 MiB までで、超えたら読んでいない相手として切る |
 | 入力の上限 (Lorica) | — (Node 版は uWS の maxPayload だけ) | WS フレームは `lapilli::json::parse` の上限 (大きさ・要素数・深さ)、HTTP はヘッダ / 本文の上限 |
 
 ### Node 版との違い (意図したもの)
@@ -225,6 +225,11 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   を返す。Node 版は型を見ずに進み、後段の例外で `command_error` になっていた。
 - `?token=` での接続は Node 版と同じく受けるが、トークンは 16 KiB を超えたら読まずに拒否する。
 - 未知のパスへの WS upgrade は 404 で断る。
+- HTTP の読み書き・上限・keep-alive は Lapilli の `lapilli::http::Server` が受け持つ (`app/ws_server` は経路と接続の中身だけ)。
+  ヘッダ 16 KiB 超は 431、本文 256 KiB 超は 413 で、本文は `{"error":"header_too_large"}` / `{"error":"payload_too_large"}`。
+  形の壊れた要求は 400 (`{"error":"bad_request"}`)。応答は常に HTTP/1.1。HEAD には本文を付けない。
+  upgrade を断る応答 (401 / 429 / 503 / 404) は送ったあと接続を閉じる。
+- WS の握手の応答より前にフレームを送ってきた相手は切る (届いた分を取りこぼしたまま続けない)。
 - 段階 1 では未移植のモジュールを `command_error` (`module '<m>' is not available in this server build`) で断る。
   Node 版と並べて動かす間は、リバースプロキシで経路ごとに振り分ける (§6)。
 - `/auth` の upgrade でトークンを確かめる途中に DB が落ちていたら 503 で断る。Node 版は `resolveWsAuth` が

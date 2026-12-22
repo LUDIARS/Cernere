@@ -1,10 +1,12 @@
 #pragma once
-// HTTP と /auth・/ws/project WebSocket の受け口 (uWebSockets.js の app.ts / ws/handler.ts の置き換え。Boost.Beast)。
+// HTTP と /auth・/ws/project WebSocket の受け口 (uWebSockets.js の app.ts / ws/handler.ts の置き換え)。
+// 読み書き・上限・keep-alive は Lapilli の Server (lapilli/http/server.hpp) が持ち、ここは経路と接続の中身を受け持つ。
 //
-// スレッドの分け方: ネットワーク I/O は io_context (各接続の strand)、Redis / Postgres を使う処理は worker の
-// thread_pool で行う。1 接続の受信・イベント配送・ping は接続ごとの待ち行列で 1 つずつ順に処理する
+// スレッドの分け方: ネットワーク I/O は Lapilli の I/O スレッド、Redis / Postgres を使う処理と接続ごとのタイマーは worker で行う。1 接続の受信・イベント配送・ping は接続ごとの待ち行列で 1 つずつ順に処理する
 // (session-registry.ts の「ソケットごとに直列化し、届ける直前に再検証」と同じ順序の保証)。
 
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -33,6 +35,8 @@ struct ServerLimits {
 	std::chrono::milliseconds project_ping_interval{30'000};
 	/** 1 接続で処理待ちにできるメッセージ・イベントの数。超えたら 1008 で切る。 */
 	std::size_t ws_max_pending = 64;
+	/** 1 接続で書き込み待ちにできる合計バイト数。超えたら (相手が読んでいない) 接続を切る。 */
+	std::size_t ws_max_queued_bytes = 32 * 1024 * 1024;
 	std::size_t max_connections = 10'000;
 	core::GuestLimits guest;
 	unsigned io_threads = 2;
@@ -59,7 +63,7 @@ public:
 	WsServer(const WsServer&) = delete;
 	WsServer& operator=(const WsServer&) = delete;
 
-	/** host:port で待ち受ける (port 0 は空きポート)。実際のポートを返す。失敗は std::runtime_error。 */
+	/** host:port で待ち受ける (port 0 は空きポート。何度でも呼べる)。実際のポートを返す。失敗は std::runtime_error。start の前に呼ぶ。 */
 	unsigned short listen(const std::string& host, unsigned short port);
 	/** I/O スレッドと worker を動かす (戻る)。 */
 	void start();

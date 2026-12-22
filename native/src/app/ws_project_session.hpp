@@ -1,7 +1,7 @@
 #pragma once
 // /ws/project の 1 接続 (ws/project-handler.ts)。app/ の外からは使わない。
 // Thread-safety: thread-compatible (registered_ は worker の待ち行列の中だけ、
-// タイマーは接続の strand の中だけで触る。claims_ / connection_id_ / ip_ は作ったあと変えない)。
+// タイマーはタイマーの strand の中だけで触る。claims_ / connection_id_ / ip_ は作ったあと変えない)。
 
 #include <memory>
 #include <optional>
@@ -18,8 +18,7 @@ namespace cr::app::front {
 class ProjectWsSession final : public WsChannel {
 public:
 	/** 検証済みの claims と接続元を受け取る (接続を開くのは accept)。 */
-	ProjectWsSession(std::shared_ptr<WsServer::Impl> server, std::unique_ptr<ConnectionSlot> slot,
-	                 boost::beast::tcp_stream&& stream, ProjectClaims claims, std::optional<std::string> ip);
+	ProjectWsSession(std::shared_ptr<WsServer::Impl> server, ProjectClaims claims, std::optional<std::string> ip);
 
 private:
 	void cancel_timers() override;

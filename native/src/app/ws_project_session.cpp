@@ -6,7 +6,7 @@
 #include <exception>
 #include <utility>
 
-#include <boost/beast/core/error.hpp>
+#include <boost/system/error_code.hpp>
 
 #include "app/auth_http.hpp"
 #include "app/session_store.hpp"
@@ -14,13 +14,11 @@
 
 namespace cr::app::front {
 
-namespace beast = boost::beast;
+using boost::system::error_code;
 
-ProjectWsSession::ProjectWsSession(std::shared_ptr<WsServer::Impl> server, std::unique_ptr<ConnectionSlot> slot,
-                                   beast::tcp_stream&& stream, ProjectClaims claims, std::optional<std::string> ip)
-    : WsChannel(server, std::move(slot), std::move(stream), server->limits.project_ws_max_message_bytes),
-      ping_timer_(ws_.get_executor()), expiry_timer_(ws_.get_executor()), claims_(std::move(claims)),
-      connection_id_("proj_" + random_uuid()), ip_(std::move(ip)) {}
+ProjectWsSession::ProjectWsSession(std::shared_ptr<WsServer::Impl> server, ProjectClaims claims, std::optional<std::string> ip)
+    : WsChannel(server, server->limits.project_ws_max_message_bytes), ping_timer_(timer_executor()),
+      expiry_timer_(timer_executor()), claims_(std::move(claims)), connection_id_("proj_" + random_uuid()), ip_(std::move(ip)) {}
 
 void ProjectWsSession::cancel_timers() {
 	ping_timer_.cancel();
@@ -44,7 +42,7 @@ void ProjectWsSession::on_open_task() {
 		// トークンの期限で 4001 (project token expired)。
 		const auto remaining_ms = std::max<std::int64_t>(0, self->claims_.exp * 1000 - core::now_ms());
 		self->expiry_timer_.expires_after(std::chrono::milliseconds(remaining_ms));
-		self->expiry_timer_.async_wait([self](beast::error_code ec) {
+		self->expiry_timer_.async_wait([self](error_code ec) {
 			if (!ec && !self->closed_.load()) self->close_with(4001, "project token expired");
 		});
 	});
@@ -53,7 +51,7 @@ void ProjectWsSession::on_open_task() {
 void ProjectWsSession::arm_ping() {
 	if (closed_.load()) return;
 	ping_timer_.expires_after(server_->limits.project_ping_interval);
-	ping_timer_.async_wait([self = self_as<ProjectWsSession>()](beast::error_code ec) {
+	ping_timer_.async_wait([self = self_as<ProjectWsSession>()](error_code ec) {
 		if (ec || self->closed_.load()) return;
 		self->send(Json{{"type", "ping"}, {"ts", core::now_ms() / 1000}});
 		self->arm_ping();

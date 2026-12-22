@@ -2,37 +2,37 @@
 
 #include <utility>
 
-#include <boost/beast/http/field.hpp>
+#include "core/client_ip.hpp"
 
 namespace cr::app::front {
 
-namespace http = boost::beast::http;
-
-Response json_response(const Config& config, http::status status, const lapilli::json::Json& body, unsigned version,
-                       bool keep_alive) {
-	Response res{status, version};
-	res.set(http::field::content_type, "application/json");
-	res.set(http::field::access_control_allow_origin, config.frontend_url);
-	res.set(http::field::access_control_allow_credentials, "true");
-	res.keep_alive(keep_alive);
-	res.body() = lapilli::json::stringify(body);
-	res.prepare_payload();
+Response json_response(const Config& config, int status, const lapilli::json::Json& body) {
+	Response res;
+	res.status = status;
+	res.headers.emplace_back("Content-Type", "application/json");
+	res.headers.emplace_back("Access-Control-Allow-Origin", config.frontend_url);
+	res.headers.emplace_back("Access-Control-Allow-Credentials", "true");
+	res.body = lapilli::json::stringify(body);
 	return res;
 }
 
-Response text_response(http::status status, std::string body, unsigned version) {
-	Response res{status, version};
-	res.set(http::field::content_type, "text/plain");
-	res.keep_alive(false);
-	res.body() = std::move(body);
-	res.prepare_payload();
+Response text_response(int status, std::string body) {
+	Response res;
+	res.status = status;
+	res.headers.emplace_back("Content-Type", "text/plain");
+	res.body = std::move(body);
+	res.close = true;
 	return res;
 }
 
-std::string peer_address(const boost::asio::ip::tcp::socket& socket) {
-	boost::system::error_code ec;
-	const auto ep = socket.remote_endpoint(ec);
-	return ec ? std::string() : ep.address().to_string();
+std::string header_or_empty(const Request& request, std::string_view name) {
+	return request.header(name).value_or(std::string());
+}
+
+std::optional<std::string> client_ip(const Config& config, const Request& request) {
+	const std::string cf = header_or_empty(request, "cf-connecting-ip");
+	return core::resolve_client_ip(request.remote_address, cf.empty() ? std::nullopt : std::optional<std::string_view>(cf),
+	                               config.trusted_proxies);
 }
 
 } // namespace cr::app::front

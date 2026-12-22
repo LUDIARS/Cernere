@@ -4,7 +4,7 @@
 #include <utility>
 #include <vector>
 
-#include <boost/beast/core/error.hpp>
+#include <boost/system/error_code.hpp>
 
 #include "app/auth_http.hpp"
 #include "app/session_store.hpp"
@@ -12,12 +12,11 @@
 
 namespace cr::app::front {
 
-namespace beast = boost::beast;
+using boost::system::error_code;
 
-WsSession::WsSession(std::shared_ptr<WsServer::Impl> server, std::unique_ptr<ConnectionSlot> slot, beast::tcp_stream&& stream,
-                     Identity identity)
-    : WsChannel(server, std::move(slot), std::move(stream), server->limits.ws_max_message_bytes),
-      ping_timer_(ws_.get_executor()), guest_timer_(ws_.get_executor()), id_(std::move(identity)) {}
+WsSession::WsSession(std::shared_ptr<WsServer::Impl> server, Identity identity)
+    : WsChannel(server, server->limits.ws_max_message_bytes), ping_timer_(timer_executor()), guest_timer_(timer_executor()),
+      id_(std::move(identity)) {}
 
 void WsSession::deliver(Json message) {
 	auto self = self_as<WsSession>();
@@ -55,7 +54,7 @@ void WsSession::on_open_task() {
 		auto self = self_as<WsSession>();
 		on_strand([self] {
 			self->guest_timer_.expires_after(self->server_->limits.guest.lifetime);
-			self->guest_timer_.async_wait([self](beast::error_code ec) {
+			self->guest_timer_.async_wait([self](error_code ec) {
 				if (ec) return;
 				if (!self->closed_.load() && self->id_.is_guest && !self->promoted_) self->close(1008, "Guest session expired");
 			});
@@ -81,7 +80,7 @@ void WsSession::on_open_task() {
 void WsSession::arm_ping() {
 	if (closed_.load()) return;
 	ping_timer_.expires_after(server_->limits.ping_interval);
-	ping_timer_.async_wait([self = self_as<WsSession>()](beast::error_code ec) {
+	ping_timer_.async_wait([self = self_as<WsSession>()](error_code ec) {
 		if (ec || self->closed_.load()) return;
 		self->enqueue([self] {
 			try {
