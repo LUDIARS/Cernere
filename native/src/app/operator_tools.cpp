@@ -10,6 +10,7 @@
 #include "app/config.hpp"
 #include "app/input_uuid.hpp"
 #include "app/oidc_clients.hpp"
+#include "app/site_data.hpp"
 #include "io/pg.hpp"
 #include "io/redis.hpp"
 #include "lapilli/text.hpp"
@@ -180,6 +181,28 @@ std::string grant_admin_command(const std::vector<std::string>& arguments, const
 	       (result.active_passkeys < 2 ? "\nwarning: admin cannot use recovery QR; register a second passkey before relying on this account" : "");
 }
 
+std::string absolute_path(const Options& options, const std::string& name) {
+	auto path = options.need(name);
+	if (!path.starts_with('/')) throw site_data::SiteDataError("invalid_arguments", "--" + name + " must be an absolute path");
+	return path;
+}
+
+std::string export_data(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
+	const Options options(arguments, {"output"});
+	const auto output = absolute_path(options, "output");
+	const auto done = site_data::export_data(output, site_data::make_site(with_injected(env, {"DATABASE_URL"}, loopback)));
+	return "[site-data-export] exported " + std::to_string(done.tables) + " tables (" + std::to_string(done.dump_bytes) + " dump bytes)";
+}
+
+std::string import_data(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
+	const Options options(arguments, {"input", "sha256"});
+	const auto input = absolute_path(options, "input"), digest = options.need("sha256");
+	static const std::regex shape("[0-9a-f]{64}");
+	if (!std::regex_match(digest, shape)) throw site_data::SiteDataError("invalid_arguments", "--sha256 must be 64 lowercase hex digits");
+	const auto done = site_data::import_data(input, digest, site_data::make_site(with_injected(env, {"DATABASE_URL"}, loopback)));
+	return "[site-data-import] imported " + std::to_string(done.tables) + " tables" + (done.backup ? "; previous database kept as " + *done.backup : "");
+}
+
 } // namespace
 
 std::string usage() {
@@ -189,7 +212,9 @@ std::string usage() {
 	       "  cernere-admin rotate-project-secret --project <key> --service <code> [--vault-project <id>] [--env-prefix <PREFIX>]\n"
 	       "  cernere-admin grant-data-sharing --project <key> --grant-to <key> [--columns <column> ...] [--modules <module> ...] [--access read|readwrite] "
 	       "[--description <text>]\n"
-	       "  cernere-admin register-oidc-client --name <name> --redirect <uri> [--redirect <uri> ...] [--scopes \"openid email profile\"]";
+	       "  cernere-admin register-oidc-client --name <name> --redirect <uri> [--redirect <uri> ...] [--scopes \"openid email profile\"]\n"
+	       "  cernere-admin export-data --output <absolute path>\n"
+	       "  cernere-admin import-data --input <absolute path> --sha256 <hex>";
 }
 
 std::string vault_endpoint(const core::EnvSource& env) {
@@ -332,6 +357,8 @@ std::string run(const std::vector<std::string>& arguments, const core::EnvSource
 	if (name == "register-project" || name == "rotate-project-secret") return project_credentials(arguments, env, loopback);
 	if (name == "grant-data-sharing") return grant_data_sharing(arguments, env, loopback);
 	if (name == "register-oidc-client") return register_oidc_client(arguments, env, loopback);
+	if (name == "export-data") return export_data(arguments, env, loopback);
+	if (name == "import-data") return import_data(arguments, env, loopback);
 	throw ToolError(usage());
 }
 

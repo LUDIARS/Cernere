@@ -5,12 +5,14 @@
 
 #include "app/logging.hpp"
 #include "app/operator_tools.hpp"
+#include "app/site_data.hpp"
 #include "core/log.hpp"
 
 int main(int argc, char** argv) {
 	using namespace cr;
 	const std::vector<std::string> arguments(argv + 1, argv + argc);
 	const auto env = core::process_env();
+	app::site_data::stop_tools_on_signal();
 	try {
 		const auto message = app::operators::run(arguments, env, app::make_loopback_outbound());
 		if (arguments[0] == "register-oidc-client") {

@@ -512,12 +512,13 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
     `LOG_DIR` (無ければ `./logs`) の `auth-YYYY-MM-DD.log` に認証の出来事 (`LOG_AUTH_FILE=false` で書かない)。同じ場所なら両版の行が同じファイルに並ぶ。
   - 書き込みに失敗している間の知らせは 1 回だけ (Node 版は行ごと)。
   - 開発時だけの詳しい記録 (`CERNERE_DEV_LOG`) は移していない。
-- 運用の道具 (`cernere-admin`。`app/operator_tools`): `server/scripts/` の 5 つを 1 つの実行ファイルにまとめた。
+- 運用の道具 (`cernere-admin`。`app/operator_tools`): `server/scripts/` の道具を 1 つの実行ファイルにまとめた。
   - `grant-admin`・`register-project`・`rotate-project-secret`・`grant-data-sharing`・`register-oidc-client`。足りない DATABASE_URL / REDIS_URL を
     同じ PC の Excubitor から受け取る規則と、秘密を Vault にだけ渡す規則は Node 版と同じ。
   - Vault への配送は DB の取引の最後に行う (Node 版は DB に書く前)。届かなければ DB は変わらず、定義の誤りで Vault だけが変わることも無い。
   - 引数は全部の操作で厳しく見る (知らない名前・重なり・値の無い名前は使い方を出して終わる)。入力の誤りの理由は画面に出す。
-  - 拠点の間のデータ移行 (`scripts/site/*-data.mjs`、pg_dump / pg_restore の包み) は移していない。Node 版の撤去の前に要る。
+  - `export-data`・`import-data` (`app/site_data`): 拠点の間のデータ移行の道具。bundle の形・手順・設定・失敗の種類は Node 版と同じで、互いのファイルを読める。
+    書き出すファイルは本人だけが読める (0600)。Excubitor が呼ぶ入口 (`scripts/site/*-data.mjs`) は Node 版のまま。切り替えるときに `cernere-admin` へ向ける。
 - `GET /api/auth/composite/allowed-origins`: origin は project の key の順に並べる (Node 版は DB の並びのまま)。
 - 利用者の状態 (`ustate:*`): 切断と同時に始まった接続を `session_expired` で上書きしない。Node 版は読んでから書くまでの間に新しい接続が始まると、
   その接続の要求が全部断られることがある (ping の時刻の更新も同じ)。
@@ -633,6 +634,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `tests/glab/glab-membership-github.test.ts` | `app_glab_tests`・`live_glab_tests` | Node 版を動かして作った設定 20 例・遷移 9 例・照合・GitHub への要求 18 例・webhook 12 例、installation token の使い回し、権限、反映の失敗と再試行、同時の入会、署名 |
 | `tests/workload/` の 6 本 | `app_workload_tests`・`live_workload_tests` | Node 版を動かして作った登録 28 例・許可 53 例・要求 22 例・中身の判定 23 例・待受の設定 16 例、発行と確認、失効の 6 通り、管理者の権限と記録の伏せ字、自己署名の証明書での TLS の往復、ふつうの待受の 403、回数の上限、DB の失敗の 503 |
 | (Node 版に対応するテストは無い) | `app_logging_tests` | Vestigium の 1 行の形、認証の日別ファイル、同時の書き込み、止める設定、書けない場所 |
+| `tests/site-data/` の 4 本 | `app_site_data_tests`・`live_site_data_tests` | 接続先と道具の設定、見出しの形、書き出し、中身の確かめ、復元と巻き戻し、実際の pg_dump / pg_restore での往復と失敗 |
 | `tests/scripts/` の `agent-endpoint`・`script-env`、`tests/project/` の `vault-credentials`・`vault-cli`・`vault-project-persistence` | `app_operator_tests`・`live_operator_tests` | 管理の口と token の選び方、足りない設定だけを足すこと、失敗の種類、Vault への 4 つの要求と途中の失敗、DB を変えないこと、再登録、データ共有の追加と置き換え、OIDC の client の登録、同じ PC の口だけへ送ること |
 
 段階 2 の結果: 外部に繋がない 14 本 + 実際の Redis / Postgres を使う 4 本、計 18 本が通常のビルドと
