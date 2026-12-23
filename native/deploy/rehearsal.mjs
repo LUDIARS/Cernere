@@ -228,8 +228,8 @@ try {
     const child = launch("check", "sh", [join(root, "native/deploy/cernere-container.sh"), "check"], root, { ...settings, ...env, CERNERE_IMAGE: process.env.CERNERE_IMAGE, CERNERE_CONTAINER_NAME: "rh-cernere" });
     return { code: await child.done, output: outputs.check };
   };
-  const passed = await check({});
-  assert(passed.code === 0 && /migrations: none pending/.test(passed.output) && /stored signing key is readable/.test(passed.output), passed.output);
+  const passed = await check({ CERNERE_SMTP_HOST: "smtp.rehearsal.example" });
+  assert(passed.code === 0 && /migrations: none pending/.test(passed.output) && /stored signing key is readable/.test(passed.output) && /SES only/.test(passed.output), passed.output);
   const wrong = await check({ DATABASE_URL: settings.DATABASE_URL.replace(secrets.pg, "wrong-password") });
   assert(wrong.code !== 0 && /error database/.test(wrong.output) && !wrong.output.includes("wrong-password"), wrong.output);
   assert.equal(state(), initial);
