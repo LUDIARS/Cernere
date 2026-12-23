@@ -5,8 +5,7 @@
 // POST /api/auth/:action のうち、移したもの:
 //   register (410)・login (tool の client_credentials / project の project_credentials、それ以外は 410)・
 //   refresh・logout・verify・me (GET /api/auth/me も)。
-// 未移植の action は 501 (`auth action '<a>' is not available in this server build`)、知らない action は 404
-// (Node 版と同じ文言)。並行稼働の間は、リバースプロキシで action ごとに振り分ける (PORTING.md §6)。
+// 知らない action は 404 (Node 版と同じ文言)。並行稼働の間は、リバースプロキシで action ごとに振り分ける (PORTING.md §6)。
 //
 // 呼び出しは worker のスレッドで行う (DB・Redis・bcrypt を待つ)。
 
@@ -16,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "app/external.hpp"
 #include "app/session_store.hpp"
 
 namespace cr::app {
@@ -47,6 +47,8 @@ struct AuthDeps {
 	ProjectRegistry* projects = nullptr;
 	SessionRegistry* registry = nullptr;
 	MailSender mail{};
+	/** 外部の本人確認 (OAuth 連携)。無ければ連携は使えない。 */
+	External* external = nullptr;
 };
 
 struct ClassifiedError {

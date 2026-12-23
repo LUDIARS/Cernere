@@ -16,6 +16,12 @@ bool hq_test_account_deletion_enabled(const core::EnvSource& env);
 /** accessReviewOrigin (auth/access-review-origin.ts): registrationOrigin・exception・defaultDecision。未知の値は会場外 (例外) 側。 */
 Json access_review_origin(const std::optional<std::string>& origin);
 
+/**
+ * deleteUserAccount: 顔認証の失効を残し、操作記録を消し、連携から外してから利用者を消す。
+ * 居なければ 404、組織の所有者なら 409。誰が消してよいかは呼び出し側が確かめる。
+ */
+Json delete_user_account(io::Database& db, const std::string& target);
+
 /** ILIKE のワイルドカード (\ % _) を literal にし、前後に % を付ける。 */
 std::string ilike_contains_pattern(const std::string& query);
 

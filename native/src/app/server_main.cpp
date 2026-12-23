@@ -11,6 +11,7 @@
 #include "app/config.hpp"
 #include "app/ses.hpp"
 #include "app/dispatch.hpp"
+#include "app/external.hpp"
 #include "app/oidc_clients.hpp"
 #include "app/oidc_keys.hpp"
 #include "app/session_registry.hpp"
@@ -56,10 +57,11 @@ int main() {
 		app::register_commands(dispatcher);
 		app::oidc::register_client_commands(dispatcher, oidc_keys);
 		app::register_alert_mail(dispatcher, mail);
+		app::External external(app::make_outbound());
 		app::ProjectDispatcher project_dispatcher;
 		app::register_project_ws_commands(project_dispatcher);
 
-		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, mail, &oidc_keys});
+		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, mail, &oidc_keys, &external});
 		const auto port = static_cast<unsigned short>(config.listen_port);
 		if (config.listen_hosts.empty()) {
 			server.listen("0.0.0.0", port);

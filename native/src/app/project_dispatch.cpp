@@ -1,4 +1,5 @@
 #include "app/composite.hpp"
+#include "app/edge_login.hpp"
 #include "app/project_schema.hpp"
 #include "app/project_dispatch.hpp"
 
@@ -233,7 +234,7 @@ void register_project_ws_commands(ProjectDispatcher& d) {
 		return update_schema(ctx.db, ctx.redis, ctx.config, ctx.project_key, p);
 	});
 	register_project_passkeys(d);
-	d.add_unported("auth", "edge_assertion");
+	d.add("auth", "edge_assertion", edge::project_login);
 	for (const bool send : {false, true}) {
 		d.add("auth", send ? "mfa-send-code" : "mfa-verify", [send](ProjectCommandContext &ctx, const Json &input) {
 			MfaDeps mfa{ctx.db, ctx.redis, ctx.config, ctx.mail};

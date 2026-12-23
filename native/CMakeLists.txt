@@ -93,6 +93,7 @@ add_library(cr_core STATIC
   src/core/jwt.cpp
   src/core/webauthn.cpp
   src/core/rsa.cpp
+  src/core/rs256.cpp
   src/core/mcp_challenge.cpp
   src/core/paseto.cpp
   src/core/paseto_keys.cpp
@@ -144,6 +145,11 @@ add_library(cr_app STATIC
   src/app/consent_flow.cpp
   src/app/action_policy.cpp
   src/app/enterprise_policy.cpp
+  src/app/signing_keys.cpp
+  src/app/google_oidc.cpp
+  src/app/oauth_link.cpp
+  src/app/edge_bindings.cpp
+  src/app/edge_login.cpp
   src/app/oidc_scopes.cpp
   src/app/oidc_keys.cpp
   src/app/oidc_clients.cpp
@@ -169,7 +175,7 @@ add_library(cr_app STATIC
 target_link_libraries(cr_app PUBLIC cr_io Lapilli::net)
 cr_target(cr_app)
 
-add_library(cr_ses STATIC src/app/ses.cpp src/app/alert_mail.cpp)
+add_library(cr_ses STATIC src/app/ses.cpp src/app/alert_mail.cpp src/app/outbound.cpp)
 target_link_libraries(cr_ses PUBLIC cr_app PRIVATE portus::portus)
 cr_target(cr_ses)
 

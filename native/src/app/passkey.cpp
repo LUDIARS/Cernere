@@ -777,14 +777,7 @@ Json project_login(ProjectCommandContext &ctx, const Json &p, bool finish) {
 	                {"authEpoch", actor.at("authEpoch")},
 	                {"authentication", actor.at("authentication")}};
 	assert_user_session_current(ctx.db, ctx.config, subject);
-	auto project = ctx.db.query(
-	    "SELECT storage_slug FROM managed_projects WHERE key=$1 AND is_active AND EXISTS(SELECT 1 FROM "
-	    "jsonb_each(schema_definition->'user_data'->'columns') c WHERE (c.value->>'_deleted') IS DISTINCT FROM 'true')",
-	    {ctx.project_key});
-	if (!project.empty())
-		ctx.db.query("INSERT INTO " + project_table(*project.rows[0][0]) +
-		                 "(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING",
-		             {owner});
+	ensure_user_project_row(ctx.db, ctx.project_key, owner);
 	return Json{{"authCode", issue_auth_code(ctx.redis, binding, subject)}};
 }
 } // namespace

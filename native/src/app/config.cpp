@@ -71,6 +71,13 @@ Config::OidcKeyConfig load_oidc_keys(const core::EnvSource& env) {
 	return keys;
 }
 
+Config::OAuthClient load_oauth_client(const core::EnvSource& env, const std::string& prefix, const Config::OAuthClient& defaults) {
+	const auto read = [&](const char* suffix, const std::string& fallback) {
+		return core::env_string(env, prefix + suffix, fallback);
+	};
+	return {read("_CLIENT_ID", std::string()), read("_CLIENT_SECRET", std::string()), read("_REDIRECT_URI", defaults.redirect_uri)};
+}
+
 // dcrAllowedHosts (mcp-oauth/registration.ts)。
 std::set<std::string> load_dcr_hosts(const core::EnvSource& env, const Config& c) {
 	std::set<std::string> hosts;
@@ -168,6 +175,10 @@ Config load_config(const core::EnvSource& env) {
 	c.oidc_issuer = without_trailing_slash(core::env_string(env, "CERNERE_OIDC_ISSUER", c.public_url));
 	c.oidc_keys = load_oidc_keys(env);
 	c.mcp_dcr_hosts = load_dcr_hosts(env, c);
+	c.github = load_oauth_client(env, "GITHUB", c.github);
+	c.google = load_oauth_client(env, "GOOGLE", c.google);
+	c.discord = load_oauth_client(env, "DISCORD", c.discord);
+	c.google_hosted_domains = core::env_string(env, "GOOGLE_OIDC_HOSTED_DOMAINS", std::string());
 	return c;
 }
 

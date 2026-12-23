@@ -1,3 +1,4 @@
+#include "app/edge_bindings.hpp"
 #include "app/mcp.hpp"
 #include "lapilli/crypto.hpp"
 #include "app/device.hpp"
@@ -513,19 +514,12 @@ void detach_account(io::Database &tx, const std::string &target) {
 	for (auto &r : members.rows)
 		record_security_event(tx, *r[0], "federation.left", Json::object());
 }
-Json delete_account(CommandContext &ctx, const Json &p) {
-	if (p.contains("hqTest") && p.at("hqTest") == true) {
-		if (!hq_test_account_deletion_enabled(core::process_env()))
-			throw AppError(403, "Test account deletion is unavailable");
-		if (p.contains("userId") || !p.contains("confirmation") || p.at("confirmation") != "DELETE")
-			throw AppError(400, "Confirm deletion of your own test account with DELETE");
-	}
-	auto target = deletion_target(p, ctx.user_id);
-	if (target != ctx.user_id && !is_effective_admin(ctx.db, ctx.user_id))
-		throw AppError(403, "System admin required");
+} // namespace
+
+Json delete_user_account(io::Database &db, const std::string &target) {
 	if (!is_uuid(target))
 		throw AppError(404, "User not found");
-	ctx.db.transaction([&](io::Database &tx) {
+	db.transaction([&](io::Database &tx) {
 		tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
 		         {"face-consent:" + lapilli::text::ascii_lower(target)});
 		if (tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", {target}).empty())
@@ -543,6 +537,20 @@ Json delete_account(CommandContext &ctx, const Json &p) {
 		tx.query("DELETE FROM users WHERE id=$1", {target});
 	});
 	return Json{{"ok", true}, {"userId", target}};
+}
+
+namespace {
+Json delete_account(CommandContext &ctx, const Json &p) {
+	if (p.contains("hqTest") && p.at("hqTest") == true) {
+		if (!hq_test_account_deletion_enabled(core::process_env()))
+			throw AppError(403, "Test account deletion is unavailable");
+		if (p.contains("userId") || !p.contains("confirmation") || p.at("confirmation") != "DELETE")
+			throw AppError(400, "Confirm deletion of your own test account with DELETE");
+	}
+	auto target = deletion_target(p, ctx.user_id);
+	if (target != ctx.user_id && !is_effective_admin(ctx.db, ctx.user_id))
+		throw AppError(403, "System admin required");
+	return delete_user_account(ctx.db, target);
 }
 Json revoke_device(CommandContext &ctx, const Json &p) {
 	auto id = require_str(p, "deviceId");
@@ -720,6 +728,7 @@ void register_commands(Dispatcher& d) {
 	recovery::register_commands(d);
 	register_project_commands(d);
 	mcp::register_mcp_commands(d);
+	edge::register_commands(d);
 }
 
 } // namespace cr::app

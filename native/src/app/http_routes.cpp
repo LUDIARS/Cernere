@@ -11,6 +11,7 @@
 
 #include "app/auth_http.hpp"
 #include "app/mfa.hpp"
+#include "app/oauth_link.hpp"
 #include "app/oidc_http.hpp"
 #include "core/client_ip.hpp"
 #include "core/time.hpp"
@@ -185,7 +186,7 @@ void handle_auth(const std::shared_ptr<WsServer::Impl>& server, Request&& reques
 	auto shared = std::make_shared<Request>(std::move(request));
 	asio::post(server->pool(), [server, shared, action = std::move(action), ctx = std::move(ctx), responder] {
 		AuthDeps deps{server->deps.db, server->deps.sessions, server->deps.config, &server->deps.projects,
-		              &server->deps.registry, server->deps.mail};
+		              &server->deps.registry, server->deps.mail, server->deps.external};
 		const std::string auth_header = header_or_empty(*shared, "authorization");
 		const HttpReply reply = action.empty() ? run_me_get(deps, auth_header) : run_auth_route(deps, action, shared->body, auth_header, ctx);
 		Response res = json_response(server->deps.config, reply.status, reply.body);
@@ -193,6 +194,20 @@ void handle_auth(const std::shared_ptr<WsServer::Impl>& server, Request&& reques
 		res.headers.emplace_back("Cache-Control", "no-store");
 		for (const auto& [name, value] : reply.headers) lapilli::http::set_header(res.headers, name, value);
 		for (const auto& cookie : reply.cookies) res.headers.emplace_back("Set-Cookie", cookie);
+		responder.send(std::move(res));
+	});
+}
+
+/** GET /auth/<provider>/<login|callback>: 画面へ戻す 302 だけを返す。 */
+void handle_oauth(const std::shared_ptr<WsServer::Impl>& server, const Request& request, const lapilli::http::Responder& responder) {
+	asio::post(server->pool(), [server, path = request.path, ctx = auth_context(server->deps.config, request), responder] {
+		AuthDeps deps{server->deps.db, server->deps.sessions, server->deps.config, &server->deps.projects,
+		              &server->deps.registry, server->deps.mail, server->deps.external};
+		auto redirect = oauth_link::handle(deps, path, ctx);
+		Response res;
+		res.status = 302;
+		res.headers = {{"Location", std::move(redirect.location)}, {"Cache-Control", "no-store"}};
+		for (auto& cookie : redirect.cookies) res.headers.emplace_back("Set-Cookie", std::move(cookie));
 		responder.send(std::move(res));
 	});
 }
@@ -216,6 +231,10 @@ void handle_request(const std::shared_ptr<WsServer::Impl>& server, Request&& req
 	}
 	if (is_oidc_path(request)) {
 		handle_oidc_request(server, std::move(request), responder);
+		return;
+	}
+	if (request.method == "GET" && oauth_link::is_route(request.path)) {
+		handle_oauth(server, request, responder);
 		return;
 	}
 	if (auto action = routed_action(request)) {
