@@ -218,7 +218,7 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
     add_test(NAME cernere.${name}_tests COMMAND ${name}_tests)
   endforeach()
   # 実際の Redis / Postgres を使うテスト。CR_TEST_REDIS_URL / CR_TEST_DATABASE_URL が無ければ skip (77)。
-  foreach(name live_redis live_pg live_ws live_http live_oidc live_external live_glab live_notify_vob live_operator live_site_data live_workload)
+  foreach(name live_redis live_pg live_ws live_http live_oidc live_external live_glab live_notify_vob live_operator live_site_data live_parity live_workload)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     cr_target(${name}_tests)

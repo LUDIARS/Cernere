@@ -393,9 +393,12 @@ Json update_schema(io::Database &db, io::Redis &redis, const Config &config, con
 		if (d.contains("endpoint")) {
 			auto &e = d.at("endpoint");
 			e = pick(e, {"url", "frontend_url", "same_server", "bridge_path"});
-			valid(lapilli::url::parse(str(e, "url")).has_value(), "endpoint.url");
-			if (e.contains("frontend_url"))
-				valid(lapilli::url::parse(str(e, "frontend_url")).has_value(), "endpoint.frontend_url");
+			for (const std::string name : {"url", "frontend_url"}) {
+				if (name != "url" && !e.contains(name))
+					continue;
+				e[name] = lapilli::text::js_trim(str(e, name));
+				valid(lapilli::url::parse(str(e, name)).has_value(), "endpoint." + name);
+			}
 			if (e.contains("bridge_path"))
 				str(e, "bridge_path");
 			if (!e.contains("same_server"))

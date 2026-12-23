@@ -522,6 +522,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 - `GET /api/auth/composite/allowed-origins`: origin は project の key の順に並べる (Node 版は DB の並びのまま)。
 - 利用者の状態 (`ustate:*`): 切断と同時に始まった接続を `session_expired` で上書きしない。Node 版は読んでから書くまでの間に新しい接続が始まると、
   その接続の要求が全部断られることがある (ping の時刻の更新も同じ)。
+- 送り先の origin の判定で、`blob:` の URL は受けない (Node 版は、中の origin が登録済みなら受ける)。
 - `CERNERE_IDENTITY_VERIFICATION_DISABLED` (開発用に本人確認を飛ばす) は移していない。設定しても効かない。
 - V.O.B の登録 (`app/vob`・`app/vob_settings`):
   - 判定の順番・文面・トークンの形・表の使い方は Node 版と同じ。Bot のトークンの暗号文は互いに読める。
@@ -548,8 +549,8 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | 0 | 調査・棚卸し (この文書)・ビルド基盤 (CMake・Lapilli・Lorica)・テスト枠 | ✅ |
 | 1 | 設定・JWT HS256・Redis (RESP2)・libpq プール・migration ランナー (`cernere-migrate`)・`/auth` WS の接続 / ping・pong / ゲスト枠 / relay / dispatch の骨組み・`operation_logs`・`/health`・404 | ✅ (このコミット) |
 | 2 | ✅ PASETO v4.public (署名 + 検証 + 鍵の読み込み・入れ替え)・✅ bcrypt・`/api/auth/*` (✅ register・✅ login・✅ refresh・✅ logout・✅ verify・✅ me・✅ `/.well-known/cernere-public-key`・✅ service-token・✅ project-token (onsite MFA の project を除く)・✅ project-launch-credential・✅ exchange/self・✅ code/exchange)・✅ secret-box・MFA (✅ TOTP・✅ メールの照合 (送信は 3)・✅ REST・✅ ゲストの昇格。composite は composite-ws と一緒に 3)・`/ws/project` (✅ 接続・認証・4001・verify_token)・一般の `/auth` モジュール (✅ profile・✅ user (delete_account を除く)・✅ security_event・✅ user_access (decide を除く)・✅ device_session.list・✅ project_definition・✅ org_project・✅ managed_project の読み出し) | ✅ (consent・federation・passkey を土台にする部分は 3 へ移した: `/ws/project` の残りのコマンド・composite の MFA・端末セッション) |
-| 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・端末セッション (`/api/auth/device/*` と `deviceId` つきのトークン)・`/ws/project` の残りのコマンド・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent (と、その上に立つ `/api/auth/exchange`・`/api/auth/service/*`)・identity / face・onsite / venue・composite-ws・メール (Portus + SES)・OAuth 連携・管理モジュール | 進行中 (WebAuthn 基盤・通常の登録 / ログイン・一覧 / 削除・action proof・MFA 管理済み。browser 端末・ペアリング・管理者復旧・本人用 QR 復旧・composite-ws と公開 MFA・service・連携・顔の同意・project WS・OIDC と MCP OAuth は §3 と §4 の範囲まで) |
-| 4 | VOB (Discord)・GLab (GitHub App / webhook)・workload の TLS 待受・enterprise (Cloudflare Access)・通知の outbox と定期処理・Vestigium C++・切り替えと Node 版の撤去 | 進行中 (enterprise・通知・VOB・GLab・workload・Vestigium は済。切り替えと撤去は K.M. の判断) |
+| 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・端末セッション (`/api/auth/device/*` と `deviceId` つきのトークン)・`/ws/project` の残りのコマンド・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent (と、その上に立つ `/api/auth/exchange`・`/api/auth/service/*`)・identity / face・onsite / venue・composite-ws・メール (Portus + SES)・OAuth 連携・管理モジュール | ✅ パスキーの一括出力 (§5.3 の判断待ち) を除く (WebAuthn 基盤・通常の登録 / ログイン・一覧 / 削除・action proof・MFA 管理済み。browser 端末・ペアリング・管理者復旧・本人用 QR 復旧・composite-ws と公開 MFA・service・連携・顔の同意・project WS・OIDC と MCP OAuth は §3 と §4 の範囲まで) |
+| 4 | VOB (Discord)・GLab (GitHub App / webhook)・workload の TLS 待受・enterprise (Cloudflare Access)・通知の outbox と定期処理・Vestigium C++・切り替えと Node 版の撤去 | ✅ 移植の分 (enterprise・通知・VOB・GLab・workload・Vestigium・運用の道具)。切り替えと撤去は K.M. の判断 |
 
 各段階で、対応する vitest のテストを ctest に移す (段階 1 で移したものは §5.1)。
 
@@ -636,6 +637,10 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | (Node 版に対応するテストは無い) | `app_logging_tests` | Vestigium の 1 行の形、認証の日別ファイル、同時の書き込み、止める設定、書けない場所 |
 | `tests/site-data/` の 4 本 | `app_site_data_tests`・`live_site_data_tests` | 接続先と道具の設定、見出しの形、書き出し、中身の確かめ、復元と巻き戻し、実際の pg_dump / pg_restore での往復と失敗 |
 | `tests/scripts/` の `agent-endpoint`・`script-env`、`tests/project/` の `vault-credentials`・`vault-cli`・`vault-project-persistence` | `app_operator_tests`・`live_operator_tests` | 管理の口と token の選び方、足りない設定だけを足すこと、失敗の種類、Vault への 4 つの要求と途中の失敗、DB を変えないこと、再登録、データ共有の追加と置き換え、OIDC の client の登録、同じ PC の口だけへ送ること |
+| 上の表に無かった server の vitest: `tests/project/` の `identifier`・`service-operation-policy`・`service-scopes`、`tests/auth/` の `composite-redirect`・`webauthn-origins`・`pending-allowlist`・`federated-session-role`・`action-policy-passkey-only`、`tests/federation/` の `effective-role`、`tests/lib/user-agent-summary`、`tests/signup-fields/shared-declaration`、`tests/consent/schema-ownership`、`tests/http/` の `composite-delegation-handler`・`composite-upload-handler`・`app-plain-listener`、`tests/identity/` の `face-consent-store`・`face-revocation-store`、`tests/ws/volputas-project-dispatch` | `live_parity_tests` | Node 版を動かして作った定義 146 例・操作の分類 14 例・送り先 48 例・端末の表示名 18 例・共有列の宣言 17 例、委任と upload の中身・鍵・同意・分類の変更と同時の使用、同意と失効の期限、連携の主と役割、承認待ちの可否、事前確認の応答。足りなかった条件 (資格情報の世代、service token の無効な相手と鍵の未設定、scope の外し忘れ、失効後の code の交換) |
+| 〃: `tests/auth/` の `composite-session-redis`・`enterprise-*`・`login-methods`・`oidc-keys-rotation`・`retired-login`・`service-user-view`、`tests/federation/service-boundary`、`tests/http/` の `auth-code-exchange-handler`・`*service-scope-auth`・`venue-registration-handler`、`tests/project/` の `launch-credentials`・`project-credential-state`・`service-token-issuer`、`tests/ws/` の `project-errors`・`project-registry` | `live_http_tests`・`live_ws_tests`・`live_oidc_tests`・`live_external_tests`・`app_external_tests`・`app_oidc_tests`・`live_parity_tests` | 既にあるテストと照らし、無かった条件だけを `live_parity_tests` に足した |
+| 移さない vitest: `tests/frontend/`、`tests/auth/` の `composite-*sdk*`・`native-composite`・`*-handoff`・`frame-ancestors`、`tests/enterprise/adapter`、`tests/oidc/mcp-proxy` | なし | 画面と TypeScript の部品のテスト。C++ 版の範囲の外で、そのまま残る |
+| 移さない vitest: `tests/db/`、`tests/project/volputas-*-migration`、`tests/http/face-legacy-surface-removed`、`tests/scripts/script-entrypoints` | `live_pg_tests` (全 migration の適用) | 共通の SQL と Node 版の書き方を読むテスト。Node 版を外すときに、SQL を読む分の残し方を決める |
 
 段階 2 の結果: 外部に繋がない 14 本 + 実際の Redis / Postgres を使う 4 本、計 18 本が通常のビルドと
 `-DCR_SANITIZE=address,undefined` の両方ですべて通る (警告 0)。
@@ -700,7 +705,7 @@ Portus の `fetch` のみをテスト用定義に差し替える。実 IMDS・�
 
 ### 5.3 段階 3 の終了条件とリリース受入
 
-段階 3 は継続中。§3 の入口ごとに成功と拒否を確認し、未対応を完了数に含めない。段階 4 や本番切り替えの承認とは分ける。
+移植の作業は、パスキーの一括出力 (判断待ち) を除いて終わった。§3 の入口ごとに成功と拒否を確認し、未対応を完了数に含めない。本番切り替えの承認とは分ける。
 
 | 終了条件 | 判定 | 合格の根拠または残件 |
 |---|---|---|
@@ -716,7 +721,7 @@ Portus の `fetch` のみをテスト用定義に差し替える。実 IMDS・�
 | GLab の在籍と GitHub 連携 | 移植は合格 | §4 と `live_glab_tests`。実物の GitHub App (権限・webhook の登録・組織の設定) との往復は未検証 |
 | workload の権限と TLS の待受 | 移植は合格 | §4 と `live_workload_tests`。本番の証明書、実際に使う側 (Excubitor など) との往復は未検証 |
 | ログイン通知の配送と V.O.B の登録 | 移植は合格 | §4 と `live_notify_vob_tests`。実物の Discord (Bot の権限・Server Members Intent・Interactions Endpoint の登録) との往復は未検証 |
-| ビルド・回帰・互換 | 今回分合格 | §5.2。未移植の vitest と外部連携は残る。全経路切り替えの受入は未実施 |
+| ビルド・回帰・互換 | 移植は合格 | §5.2。server の vitest はすべて C++ のテストか「移さない」に対応付けた。外部の実物との往復と、全経路切り替えの受入は未実施 |
 
 **リリース候補ごとの確認項目**
 
@@ -733,6 +738,19 @@ Portus の `fetch` のみをテスト用定義に差し替える。実 IMDS・�
    残る違い (§4) のうち、使っている経路に当たるものを先に確かめる。
 3. 段階ごとに vitest の同等テストと ctest が両方通ることを確かめてから、振り分けを広げる。
 4. 全経路が移ったら Node 版を止め、`server/` を撤去する (別 PR、人間の判断)。
+
+### 6.1 切り替える前に要ること
+
+- **動かす場所**: Linux だけ (§7-10)。C++ 版の配布の形 (コンテナの image など) はまだ作っていない。
+- **設定**: 名前は Node 版と同じ。`CERNERE_SMTP_*`・`CERNERE_MAIL_FROM`・`CERNERE_DEV_LOG` は読まない。メールは `AWS_SES_ENABLED`・`AWS_SES_FROM_EMAIL`・
+  `AWS_REGION` と §7-4 の資格情報で SES へ送る。無ければメールでの確認は使えない。
+- **migration**: 起動時に適用しない。`cernere-migrate` を先に流す。
+- **鍵**: PASETO・OIDC・`CERNERE_SECRET_KEY`・`CERNERE_AUTH_SESSION_KEY`・`CERNERE_RECOVERY_CODE_KEY` は Node 版と同じ値を渡す。配布と更新の担当を決める。
+- **workload の待受**: 証明書と鍵 (`CERNERE_TLS_CERT_FILE`・`CERNERE_TLS_KEY_FILE`) と、つながる側の確認。TLS 1.2 以上だけを受ける。
+- **呼び出し元の向け替え**: Excubitor の起動の定義、`server/scripts/` を呼ぶ手順、`scripts/site/*-data.mjs` を `cernere-admin` に。
+- **実物との往復を 1 回ずつ**: GitHub・Google・Discord のログイン / 連携 (登録済みの redirect URI)、Discord の Bot と Interactions Endpoint、
+  GLab の GitHub App と webhook、Cloudflare Access、SES の到達、Excubitor の Vault。
+- **途中の手続き**: 最長 600 秒の要求が残る。切り替えの前後で同じ Redis を使えば続きを読める (版の違うものは再申請)。
 
 ## 7. 人間の判断が要ること
 
