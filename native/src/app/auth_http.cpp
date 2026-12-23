@@ -7,6 +7,7 @@
 #include "app/device.hpp"
 #include "app/consent_flow.hpp"
 #include "app/auth_http.hpp"
+#include "app/oauth_link.hpp"
 #include "app/passkey.hpp"
 #include "app/security_event.hpp"
 
@@ -768,11 +769,6 @@ HttpReply logout(AuthDeps& d, const Json& p) {
 	return ok(Json{{"message", "Logged out"}});
 }
 
-// Node 版にあって、この版でまだ移していない action。
-const std::vector<std::string> unported_actions = {
-    "link",
-};
-
 } // namespace
 
 std::string hash_refresh_token(const std::string& token) { return lapilli::crypto::sha256_hex(token); }
@@ -876,6 +872,7 @@ HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std
 		return ok(Json{{"projects", projects}});
 	}
 	if (action == "consent/ticket" || action == "consent/decide") return consent_route(deps, action, body, auth_header, ctx);
+	if (action == "link") return oauth_link::start(deps, parse_body(body), auth_header, ctx);
 	if (action == "unlink") return unlink_provider(deps, parse_body(body), auth_header, ctx);
 	if (action == "exchange") return service::exchange(deps, parse_body(body), auth_header);
 	if (action == "composite-session-code") return service::session_code(deps, parse_body(body), auth_header);
@@ -905,9 +902,6 @@ HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std
 	if (action == "exchange/self") return exchange_self(deps, parse_body(body), ctx);
 	if (action == "code/exchange") return kiosk_code_exchange(deps, body, auth_header);
 	if (action == "project-launch-credential") return project_launch_credential(deps, parse_body(body), ctx);
-	for (const auto& a : unported_actions) {
-		if (a == action) return ok(Json{{"error", "auth action '" + action + "' is not available in this server build"}}, 501);
-	}
 	return ok(Json{{"error", "Unknown auth action: " + action}}, 404);
 }
 

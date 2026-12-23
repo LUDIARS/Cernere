@@ -12,6 +12,7 @@
 #include <string>
 
 #include "app/config.hpp"
+#include "app/external.hpp"
 #include "app/project_registry.hpp"
 #include "io/pg.hpp"
 #include "io/redis.hpp"
@@ -28,6 +29,7 @@ struct ProjectCommandContext {
 	ProjectRegistry& projects;
 	io::Redis& redis;
 	MailSender mail{};
+	External* external = nullptr;
 };
 
 using ProjectHandler = std::function<Json(ProjectCommandContext& ctx, const Json& payload)>;
@@ -72,6 +74,8 @@ std::string public_project_command_error(const std::string& module, const std::e
 
 /** 移植済みの project コマンドを登録する。 */
 std::string project_table(const std::string& slug);
+/** ensureUserProjectRow: user_data の列がある project なら、利用者 (サービスへ渡す番号) の行を用意する。 */
+void ensure_user_project_row(io::Database& db, const std::string& project_key, const std::string& subject);
 void register_project_passkeys(ProjectDispatcher&);
 void register_project_data(ProjectDispatcher& d);
 void register_project_profile(ProjectDispatcher& d);

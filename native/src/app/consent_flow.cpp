@@ -369,7 +369,7 @@ Json code_subject(io::Database &db, const Config &config, const Json &actor, con
 	return subject;
 }
 Json destination(const Json &cont, const Json &binding) {
-	if (cont.is_null())
+	if (cont.is_null() || str(cont, "kind") == "none")
 		return nullptr;
 	auto origin = str(binding, "origin");
 	bool post = str(cont, "kind") == "post_message";

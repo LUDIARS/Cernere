@@ -289,16 +289,8 @@ Reply finish(AuthDeps &d, const Json &session) {
 				        1000,
 				        "consent required"};
 		}
-		if (!key.empty()) {
-			auto row = d.db.query("SELECT storage_slug FROM managed_projects WHERE key=$1 AND is_active AND "
-			                      "EXISTS(SELECT 1 FROM jsonb_each(schema_definition->'user_data'->'columns') c WHERE "
-			                      "(c.value->>'_deleted') IS DISTINCT FROM 'true')",
-			                      {key});
-			if (!row.empty())
-				d.db.query("INSERT INTO " + project_table(*row.rows[0][0]) +
-				               "(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING",
-				           {owner});
-		}
+		if (!key.empty())
+			ensure_user_project_row(d.db, key, owner);
 	}
 	assert_user_session_current(d.db, d.config, subject);
 	auto code = issue_auth_code(d.sessions.redis(), binding, subject);

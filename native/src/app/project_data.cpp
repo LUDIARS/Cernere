@@ -310,6 +310,15 @@ std::string project_table(const std::string &slug) {
 		throw AppError(500, "Project storage configuration is invalid");
 	return "\"project_data_" + slug + "\"";
 }
+void ensure_user_project_row(io::Database &db, const std::string &project_key, const std::string &subject) {
+	const auto project = db.query("SELECT storage_slug FROM managed_projects WHERE key=$1 AND is_active AND "
+	                              "EXISTS(SELECT 1 FROM jsonb_each(schema_definition->'user_data'->'columns') c WHERE "
+	                              "(c.value->>'_deleted') IS DISTINCT FROM 'true')",
+	                              {project_key});
+	if (!project.empty())
+		db.query("INSERT INTO " + project_table(*project.rows[0][0]) + "(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING",
+		         {subject});
+}
 void register_project_data(ProjectDispatcher &d) {
 	for (std::string op : {"get", "set", "delete", "list"})
 		d.add("managed_project", op + "_user_data",

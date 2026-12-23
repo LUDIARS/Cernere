@@ -61,6 +61,18 @@ struct Config {
 	OidcKeyConfig oidc_keys;
 	/** MCP client の自己登録を許す redirect の host (CERNERE_MCP_DCR_ALLOWED_HOSTS、無ければ既定の一覧)。 */
 	std::set<std::string> mcp_dcr_hosts{"claude.ai", "chatgpt.com", "localhost", "127.0.0.1"};
+	/** アカウント連携に使う外部の OAuth client (GITHUB_* / GOOGLE_* / DISCORD_*)。id か secret が空なら、その事業者は使えない。 */
+	struct OAuthClient {
+		std::string client_id;
+		std::string client_secret;
+		std::string redirect_uri;
+		[[nodiscard]] bool configured() const { return !client_id.empty() && !client_secret.empty(); }
+	};
+	OAuthClient github{{}, {}, "http://localhost:8080/auth/github/callback"};
+	OAuthClient google{{}, {}, "http://localhost:8080/auth/google/callback"};
+	OAuthClient discord{{}, {}, "http://localhost:8080/auth/discord/callback"};
+	/** GOOGLE_OIDC_HOSTED_DOMAINS (カンマ区切り)。使うときに形を確かめる。 */
+	std::string google_hosted_domains;
 };
 
 /** 環境変数から読む。足りない・不正なら core::ConfigError (起動を拒否する)。 */

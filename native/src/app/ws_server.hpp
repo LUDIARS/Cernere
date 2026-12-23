@@ -15,6 +15,7 @@
 #include "app/config.hpp"
 #include "app/mfa.hpp"
 #include "app/dispatch.hpp"
+#include "app/external.hpp"
 #include "app/oidc_keys.hpp"
 #include "app/project_dispatch.hpp"
 #include "app/project_registry.hpp"
@@ -57,6 +58,8 @@ struct ServerDeps {
 	MailSender mail = {};
 	/** OIDC の署名鍵。未設定なら OIDC / MCP の経路はすべて 503 oidc_disabled。 */
 	const OidcKeys* oidc_keys = nullptr;
+	/** 外部の本人確認 (OAuth 連携・Cloudflare Access)。未設定ならどちらも使えない。 */
+	External* external = nullptr;
 };
 
 class WsServer {
