@@ -1,0 +1,258 @@
+// 切り替えと戻しの通し稽古。使い捨ての Postgres / Redis と、作り物の利用者・project だけを使う。
+//
+//   CERNERE_IMAGE=<image> node native/deploy/rehearsal.mjs --node <Node 版と画面をビルド済みの checkout>
+//
+// Node 版 → C++ 版 (コンテナ) → Node 版 → C++ 版 の順に入れ替え、その度に次を確かめる:
+//   前の版が出したログイン・token・接続・データを次の版が続きとして使えること、新しいログイン、鍵の公開、止まる時間。
+// 画面の配信 (frontend/serve) は動かしたままにする。本番と同じく、利用者の要求はここを通る。
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+
+const { values: options } = parseArgs({ options: { node: { type: "string" }, keep: { type: "boolean" } } });
+assert(options.node, "--node <checkout> is required");
+assert(process.env.CERNERE_IMAGE, "CERNERE_IMAGE is required");
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const work = join(tmpdir(), "cernere-rehearsal-" + randomBytes(4).toString("hex"));
+mkdirSync(work);
+
+const PORT = 18086, WEB = 15173, PG = 55532, REDIS = 56479;
+const backend = `http://127.0.0.1:${PORT}`, web = `http://127.0.0.1:${WEB}`, publicUrl = "https://id.rehearsal.example";
+const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const url = (bytes) => Buffer.from(bytes).toString("base64url");
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest();
+const quiet = (run) => { try { run(); } catch { /* 無ければそのまま */ } };
+
+// ── 使い捨ての DB と設定 (値はこの場で作る) ──
+const secrets = { pg: randomBytes(12).toString("hex"), redis: randomBytes(12).toString("hex") };
+const cleanup = () => { for (const name of ["rh-cernere", "rh-cernere-migrate", "rh-pg", "rh-redis"]) quiet(() => docker("rm", "-f", name)); };
+cleanup();
+docker("run", "-d", "--name", "rh-pg", "-p", `127.0.0.1:${PG}:5432`, "-e", "POSTGRES_USER=cernere", "-e", `POSTGRES_PASSWORD=${secrets.pg}`, "-e", "POSTGRES_DB=cernere", "postgres:17-alpine");
+docker("run", "-d", "--name", "rh-redis", "-p", `127.0.0.1:${REDIS}:6379`, "redis:7-alpine", "redis-server", "--requirepass", secrets.redis, "--appendonly", "yes");
+const sql = (text) => execFileSync("docker", ["exec", "-i", "rh-pg", "psql", "-U", "cernere", "-d", "cernere", "-v", "ON_ERROR_STOP=1", "-qtA"], { input: text, encoding: "utf8" }).trim();
+for (let i = 0; ; ++i) {
+  try { docker("exec", "rh-pg", "pg_isready", "-h", "127.0.0.1", "-U", "cernere"); break; } catch (error) { if (i > 60) throw error; await sleep(500); }
+}
+const paseto = generateKeyPairSync("ed25519");
+const jwk = paseto.privateKey.export({ format: "jwk" });
+const settings = {
+  PATH: process.env.PATH, HOME: process.env.HOME,
+  LISTEN_HOST: "127.0.0.1", LISTEN_PORT: String(PORT), CERNERE_ENV: "production", CERNERE_TRUSTED_PROXIES: "127.0.0.1,::1",
+  DATABASE_URL: `postgres://cernere:${secrets.pg}@127.0.0.1:${PG}/cernere`, REDIS_URL: `redis://:${secrets.redis}@127.0.0.1:${REDIS}`,
+  CERNERE_MIGRATIONS_SKIP: "glab", // 空の DB から始めるため (PORTING.md §2.4)。本番の DB には適用済み
+  JWT_SECRET: randomBytes(32).toString("hex"), CERNERE_SECRET_KEY: randomBytes(32).toString("base64"),
+  CERNERE_PASETO_KID: "rehearsal", CERNERE_PASETO_SECRET_KEY: Buffer.concat([Buffer.from(jwk.d, "base64url"), Buffer.from(jwk.x, "base64url")]).toString("base64"), CERNERE_PASETO_PUBLIC_KEY: Buffer.from(jwk.x, "base64url").toString("base64"),
+  FRONTEND_URL: publicUrl, CERNERE_PUBLIC_URL: publicUrl, WEBAUTHN_RP_ID: "id.rehearsal.example", WEBAUTHN_ORIGINS: publicUrl,
+  GITHUB_CLIENT_ID: "rehearsal", GITHUB_CLIENT_SECRET: "rehearsal", GITHUB_REDIRECT_URI: `${publicUrl}/auth/github/callback`,
+  GOOGLE_CLIENT_ID: "rehearsal", GOOGLE_CLIENT_SECRET: "rehearsal", GOOGLE_REDIRECT_URI: `${publicUrl}/auth/google/callback`,
+};
+
+// ── 2 つの版の起動と停止 ──
+const outputs = {};
+function launch(label, command, args, cwd, env) {
+  const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+  outputs[label] = "";
+  for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { outputs[label] += chunk; });
+  child.done = new Promise((resolve) => child.on("exit", (code, signal) => resolve(code ?? signal)));
+  return child;
+}
+const versions = {
+  node: () => launch("node", process.execPath, ["dist/bootstrap.js"], join(options.node, "server"), settings),
+  native: () => launch("native", "sh", [join(root, "native/deploy/cernere-container.sh"), "serve"], root, { ...settings, CERNERE_IMAGE: process.env.CERNERE_IMAGE, CERNERE_CONTAINER_NAME: "rh-cernere", VESTIGIUM_LOGS_DIR: join(work, "vestigium"), LOG_DIR: join(work, "auth") }),
+};
+async function start(version) {
+  const child = versions[version](), begun = Date.now();
+  let ended;
+  child.done.then((code) => { ended = code; });
+  for (;;) {
+    if (ended !== undefined) throw new Error(`${version} stopped at startup (${ended})\n${outputs[version].slice(-2000)}`);
+    // 残っていた前のコンテナが答えることもあるので、この起動の待受の行も待つ。
+    try { if (/listening on http/i.test(outputs[version]) && (await fetch(backend + "/health")).ok) return { child, version, ms: Date.now() - begun }; } catch { /* まだ */ }
+    if (Date.now() - begun > 120_000) throw new Error(`${version} did not start\n${outputs[version].slice(-2000)}`);
+    await sleep(50);
+  }
+}
+async function stop(running) {
+  running.child.kill("SIGTERM");
+  const code = await Promise.race([running.child.done, sleep(30_000).then(() => "timeout")]);
+  assert.notEqual(code, "timeout", `${running.version} did not stop`);
+  return code;
+}
+
+// ── 要求 (利用者と同じく画面の配信を通る) ──
+async function call(path, { body, token, headers = {} } = {}) {
+  const response = await fetch(web + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "Content-Type": "application/json", Origin: publicUrl, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const text = await response.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch { /* JSON でない応答 */ }
+  return { status: response.status, data };
+}
+const ok = (reply, status = 200) => { assert.equal(reply.status, status, JSON.stringify(reply.data)); return reply.data; };
+
+/** 1 本の WebSocket。届いたものを順に読む。 */
+let reconnects = 0;
+async function connect(path, token, attempt = 0) {
+  const socket = new WebSocket(web.replace("http", "ws") + path, ["bearer", token]);
+  const inbox = [], waiting = [];
+  socket.onmessage = ({ data }) => { const message = JSON.parse(data); if (message.type === "ping") return; (waiting.shift() ?? ((m) => inbox.push(m)))(message); };
+  const closed = new Promise((resolve) => { socket.onclose = ({ code }) => resolve(code); });
+  const read = () => inbox.length ? Promise.resolve(inbox.shift()) : Promise.race([new Promise((resolve) => waiting.push(resolve)), closed.then((code) => ({ type: "closed", code })), sleep(10_000).then(() => { throw new Error("no message"); })]);
+  const first = await read();
+  assert.equal(first.type, "connected", JSON.stringify(first));
+  // Node 版は起動直後に、つながったばかりの接続をまれに切る。利用側と同じく、つなぎ直して続ける。
+  if (attempt < 3 && await Promise.race([closed, sleep(100)])) { ++reconnects; return connect(path, token, attempt + 1); }
+  return { first, closed, close: () => socket.close(), async request(module, action, payload = {}) {
+    socket.send(JSON.stringify({ type: "module_request", module, action, payload }));
+    const reply = await read();
+    assert.equal(reply.type, "module_response", JSON.stringify(reply));
+    return reply.payload;
+  } };
+}
+
+// ── 作り物の利用者・project ──
+const alice = randomUUID(), projectSecret = randomBytes(16).toString("hex");
+const passkey = generateKeyPairSync("ed25519"), credentialId = url(randomBytes(32));
+let counter = 0;
+async function passkeyLogin() {
+  const { options: request, challengeOwner } = ok(await call("/api/auth/passkey/login-begin", { body: {} }));
+  const clientData = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge: request.challenge, origin: publicUrl, crossOrigin: false }));
+  const count = Buffer.alloc(4);
+  count.writeUInt32BE(++counter);
+  const authenticatorData = Buffer.concat([sha256("id.rehearsal.example"), Buffer.from([0x1d]), count]);
+  const signature = sign(null, Buffer.concat([authenticatorData, sha256(clientData)]), passkey.privateKey);
+  return ok(await call("/api/auth/passkey/login-finish", { body: { challengeOwner, response: { id: credentialId, rawId: credentialId, type: "public-key", clientExtensionResults: {},
+    response: { clientDataJSON: url(clientData), authenticatorData: url(authenticatorData), signature: url(signature) } } } }));
+}
+async function projectLogin() {
+  return ok(await call("/api/auth/login", { body: { grant_type: "project_credentials", client_id: "rehearsal-client", client_secret: projectSecret } })).accessToken;
+}
+async function seed() {
+  // bcrypt は Node 版の部品で作る。
+  const hash = execFileSync(process.execPath, ["-e", "require('bcryptjs').hash(process.env.S,10).then(h=>console.log(h))"], { cwd: join(options.node, "server"), env: { ...settings, S: projectSecret }, encoding: "utf8" }).trim();
+  const cose = Buffer.concat([Buffer.from("a4010103272006215820", "hex"), Buffer.from(passkey.publicKey.export({ format: "jwk" }).x, "base64url")]);
+  const definition = { project: { key: "rehearsal", name: "Rehearsal", description: "" }, service_scopes: ["memo:read"], profile_access: { users: "all", read: ["displayName"], write: ["displayName"] } };
+  sql(`INSERT INTO users (id, login, display_name, role, access_status) VALUES ('${alice}', 'alice', 'Alice', 'admin', 'active');
+    INSERT INTO passkeys (id, user_id, credential_id, public_key) VALUES (gen_random_uuid(), '${alice}', '${credentialId}', '\\x${cose.toString("hex")}');
+    INSERT INTO managed_projects (key, storage_slug, name, client_id, client_secret_hash, schema_definition) VALUES ('rehearsal', 'rehearsal', 'Rehearsal', 'rehearsal-client', '${hash}', '${JSON.stringify(definition)}');`);
+}
+
+// ── 確かめること ──
+const history = []; // 前までの版が出したもの
+let published;
+async function verify(label) {
+  const before = history.at(-1);
+  // 公開している鍵と案内は変わらない。
+  const now = { oidc: ok(await call("/.well-known/openid-configuration")), paseto: ok(await call("/.well-known/cernere-public-key")) };
+  const jwks = await fetch(web + new URL(now.oidc.jwks_uri).pathname);
+  assert.equal(jwks.status, 200);
+  now.jwks = await jwks.json();
+  assert(now.jwks.keys.length > 0);
+  if (published) assert.deepEqual(now, published);
+  published = now;
+  assert.equal((await fetch(web + "/")).status, 200); // 画面 (埋め込みの許可を backend に聞く)
+
+  if (before) {
+    assert.equal(ok(await call("/api/auth/me", { token: before.login.accessToken })).id ?? alice, alice);
+    assert.equal(ok(await call("/api/auth/verify", { body: { token: before.project } })).valid, true);
+    const resumed = await connect("/auth", before.login.accessToken);
+    assert.equal((await resumed.request("profile", "get")).bio, before.bio);
+    resumed.close();
+    // 前の版の更新用 token は 1 回だけ使え、使い終えたものは断る。
+    before.refreshed = ok(await call("/api/auth/refresh", { body: { refreshToken: before.login.refreshToken } }));
+    ok(await call("/api/auth/me", { token: before.refreshed.accessToken }));
+    const service = await connect("/ws/project", before.project);
+    assert.deepEqual(await service.request("managed_project", "get_user_data", { userId: alice, columns: [before.column] }), { [before.column]: before.label });
+    service.close();
+  }
+
+  // 新しいログインと書き込み。
+  const login = await passkeyLogin(), project = await projectLogin(), bio = `written by ${label}`, column = `note_${history.length}`;
+  const user = await connect("/auth", login.accessToken);
+  await user.request("profile", "update", { bio });
+  const service = await connect("/ws/project", project);
+  const columns = Object.fromEntries([...history, { column }].map((entry) => [entry.column, { type: "text", module: "memo", nullable: true }]));
+  await service.request("managed_project", "update_schema", { user_data: { columns } });
+  await service.request("managed_project", "set_user_data", { userId: alice, data: { [column]: label } });
+  ok(await call("/api/auth/service-token", { body: { client_id: "rehearsal-client", client_secret: projectSecret, target_project_key: "rehearsal" } }));
+  assert.equal((await call("/api/auth/login", { body: { grant_type: "project_credentials", client_id: "rehearsal-client", client_secret: "wrong" } })).status, 401);
+  history.push({ label, login, project, bio, column });
+  return { user, service };
+}
+const state = () => sql(`SELECT 'migrations ' || count(*) || ' ' || md5(string_agg(version, ',' ORDER BY version)) FROM _migrations;
+  SELECT 'columns ' || count(*) || ' ' || md5(string_agg(table_name || '.' || column_name || ':' || data_type, ',' ORDER BY table_name, column_name)) FROM information_schema.columns WHERE table_schema = 'public' AND table_name <> 'project_data_rehearsal';`);
+
+/** 切り替えの間、画面越しの要求が何秒失敗したか。 */
+async function swap(from, to, open) {
+  let failures = 0, firstFailure = 0, lastFailure = 0, polling = true;
+  const poll = (async () => {
+    while (polling) {
+      let good = false;
+      try { good = (await fetch(web + "/api/auth/me", { signal: AbortSignal.timeout(2000) })).status === 401; } catch { /* 失敗に数える */ }
+      if (!good) { ++failures; firstFailure ||= Date.now(); lastFailure = Date.now(); }
+      await sleep(20);
+    }
+  })();
+  const stopped = await stop(from);
+  await Promise.all([open.user.closed, open.service.closed]); // つながっていた接続は切れる (クライアントがつなぎ直す)
+  const next = await start(to);
+  await sleep(300);
+  polling = false;
+  await poll;
+  console.log(`  ${from.version} (exit ${stopped}) -> ${to}: ready in ${next.ms} ms, requests failed for ${failures ? lastFailure - firstFailure : 0} ms`);
+  return next;
+}
+const resident = (running) => running.version === "native"
+  ? docker("stats", "--no-stream", "--format", "{{.MemUsage}}", "rh-cernere").split(" / ")[0]
+  : (Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${running.child.pid}/status`, "utf8"))[1]) / 1024).toFixed(1) + "MiB";
+
+let running, frontend;
+try {
+  running = await start("node");
+  frontend = launch("web", process.execPath, ["serve/index.mjs"], join(options.node, "frontend"), { PATH: process.env.PATH, HOST: "127.0.0.1", PORT: String(WEB), VITE_BACKEND_URL: backend });
+  await sleep(500);
+  await seed();
+  const initial = state();
+  const steps = ["node", "native", "node", "native"];
+  let open;
+  for (const [index, version] of steps.entries()) {
+    if (index > 0) running = await swap(running, version, open);
+    open = await verify(`${version} ${index + 1}`);
+    assert.equal(state(), initial, "migrations or shared tables changed"); // どちらの版で起動しても DB の形は変わらない
+    console.log(`ok ${index + 1} ${version}: resident ${resident(running)}`);
+  }
+
+  // 起動役が強制終了されても、次の起動が残ったコンテナを片付ける。
+  running.child.kill("SIGKILL");
+  await running.child.done;
+  running = await start("native");
+  ok(await call("/api/auth/me", { token: history.at(-1).login.accessToken }));
+  console.log("ok 5 native restarts after its launcher was killed");
+  assert.equal(await stop(running), 0);
+  running = undefined;
+
+  // 設定が足りなければ起動しない。
+  const refused = launch("refused", "sh", [join(root, "native/deploy/cernere-container.sh"), "serve"], root, { ...settings, LISTEN_HOST: "", CERNERE_IMAGE: process.env.CERNERE_IMAGE, CERNERE_CONTAINER_NAME: "rh-cernere" });
+  assert.notEqual(await refused.done, 0);
+  console.log("ok 6 native refuses to start without LISTEN_HOST in production");
+  const secretsSeen = Object.values(outputs).join("").match(new RegExp([secrets.pg, secrets.redis, settings.JWT_SECRET, projectSecret].join("|")));
+  assert.equal(secretsSeen, null, "a secret reached the output");
+  console.log(`rehearsal passed (reconnected ${reconnects} times)`);
+} catch (error) {
+  for (const [label, text] of Object.entries(outputs)) writeFileSync(join(work, label + ".log"), text);
+  console.error(`failed: ${error.stack}\nlogs: ${work}`);
+  process.exitCode = 1;
+} finally {
+  if (running) { running.child.kill("SIGTERM"); await Promise.race([running.child.done, sleep(15_000)]); }
+  frontend?.kill("SIGTERM");
+  if (!options.keep) cleanup();
+}
