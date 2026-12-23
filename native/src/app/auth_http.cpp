@@ -18,6 +18,7 @@
 #include "app/auth_code.hpp"
 #include "app/command_util.hpp"
 #include "app/federation.hpp"
+#include "app/project_dispatch.hpp"
 #include "app/project_registry.hpp"
 #include "app/user_session.hpp"
 #include "core/bcrypt.hpp"
@@ -150,16 +151,21 @@ void log_project_login_failed(const std::optional<std::string>& client_id, const
 
 // ── actions ──────────────────────────────────────────────────
 
-HttpReply tool_login(AuthDeps& d, const std::optional<std::string>& client_id, const std::optional<std::string>& client_secret) {
+HttpReply tool_login(AuthDeps& d, const std::optional<std::string>& client_id, const std::optional<std::string>& client_secret,
+                     const AuthRequestCtx& ctx) {
 	if (!truthy(client_id) || !truthy(client_secret)) throw AppError(400, "client_id and client_secret are required");
+	// project_login と同じ枠で数える。数えないと client_secret を回数の制限なく試せる。
+	before_credential_check(d.sessions, "tool_login", *client_id, ctx.ip);
 	const auto rows = d.db.query(
 	    "SELECT id::text AS id, name, client_id, client_secret_hash, owner_user_id::text AS owner_user_id, "
 	    "scopes::text AS scopes, is_active FROM tool_clients WHERE client_id = $1 LIMIT 1",
 	    {*client_id});
 	if (rows.empty() || rows.at(0, "is_active") != std::optional<std::string>("t")) {
+		record_credential_failure(d.sessions, "tool_login", *client_id, ctx.ip);
 		throw unauthorized("Unauthorized: Invalid client credentials");
 	}
 	if (!core::bcrypt::compare(*client_secret, rows.at(0, "client_secret_hash").value_or(""))) {
+		record_credential_failure(d.sessions, "tool_login", *client_id, ctx.ip);
 		throw unauthorized("Unauthorized: Invalid client credentials");
 	}
 	const std::string id = *rows.at(0, "id");
@@ -229,7 +235,7 @@ HttpReply project_login(AuthDeps& d, const std::optional<std::string>& client_id
 HttpReply client_credential_login(AuthDeps& d, const Json& p, const AuthRequestCtx& ctx) {
 	const auto grant = string_field(p, "grant_type");
 	if (grant == std::optional<std::string>("client_credentials")) {
-		return tool_login(d, string_field(p, "client_id"), string_field(p, "client_secret"));
+		return tool_login(d, string_field(p, "client_id"), string_field(p, "client_secret"), ctx);
 	}
 	if (grant == std::optional<std::string>("project_credentials")) {
 		return project_login(d, string_field(p, "client_id"), string_field(p, "client_secret"), ctx);
@@ -297,16 +303,15 @@ HttpReply verify(AuthDeps& d, const Json& p, const AuthRequestCtx& ctx) {
 	if (!token || token->size() > core::jwt::max_token_bytes) return invalid();
 	const std::int64_t now = core::now_ms() / 1000;
 	// project トークンとして。署名・形が合わなければ利用者トークンとして試す。
-	std::optional<Json> project_claims;
-	try {
-		Json claims = core::jwt::verify_hs256(*token, d.config.jwt_secret, now);
-		core::jwt::check_project_claims(claims);
-		if (claims.contains("sub") && claims["sub"].is_string()) project_claims = std::move(claims);
-	} catch (const core::jwt::JwtError&) {
-	}
-	if (project_claims) {
+	if (const auto credential = verify_project_token_claims(d.config, *token, now)) {
+		// 署名が合っていても、止めた project や資格情報を出し直す前の古いトークンは通さない
+		// (/ws/project の認証と同じ確かめ方)。
+		if (!is_current_project_credential(d.db, credential->client_id, credential->project_key,
+		                                   credential->credential_generation)) {
+			return invalid();
+		}
 		const auto rows = d.db.query("SELECT key, name, client_id, is_active FROM managed_projects WHERE client_id = $1 LIMIT 1",
-		                             {(*project_claims)["sub"].get<std::string>()});
+		                             {credential->client_id});
 		if (rows.empty() || rows.at(0, "is_active") != std::optional<std::string>("t")) return invalid();
 		Json project = Json::object();
 		project["key"] = rows.at(0, "key").value_or("");

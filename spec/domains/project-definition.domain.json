@@ -11,6 +11,9 @@
       "pathPattern": "/server/src/ws/project-"
     },
     {
+      "pathPattern": "(^|/)native/src/app/ws_project_session\\.[^/]+$"
+    },
+    {
       "pathPattern": "/server/tests/project/"
     },
     {

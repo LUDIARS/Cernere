@@ -36,6 +36,7 @@ import { actionProofStore, httpActionBinding } from "../auth/action-proof.js";
 import { prepareOAuthLinkForUser } from "./oauth-handler.js";
 import type { OAuthLinkProvider } from "../auth/oauth-link.js";
 import { projectOnsiteRequirement } from "../project/onsite-mfa-policy.js";
+import { isCurrentProjectCredential } from "../project/project-credential-state.js";
 import { authorizeProjectTokenOnsite } from "../auth/project-token-onsite.js";
 import { exchangeServiceCode, exchangeSelfCode } from "./composite-exchange.js";
 
@@ -94,7 +95,7 @@ function parseBody(body: string): Record<string, unknown> {
 async function clientCredentialLogin(p: Record<string, unknown>, ctx: RequestCtx): Promise<RouteResult> {
   if (p.grant_type === "client_credentials") {
     devLog("auth.login.toolClient", { clientId: p.client_id });
-    return toolLogin(p.client_id as string, p.client_secret as string);
+    return toolLogin(p.client_id as string, p.client_secret as string, ctx);
   }
   if (p.grant_type === "project_credentials") {
     devLog("auth.login.project", { clientId: p.client_id });
@@ -163,6 +164,11 @@ async function verify(p: Record<string, unknown>, ctx: RequestCtx): Promise<Rout
   // プロジェクトトークンとして検証
   try {
     const claims = verifyProjectToken(token);
+    // 署名が合っていても、止めた project や資格情報を出し直す前の古い token は通さない
+    // (/ws/project の認証と同じ確かめ方)。
+    if (!await isCurrentProjectCredential(claims.sub, claims.projectKey, claims.credentialGeneration ?? 0)) {
+      return { status: "200 OK", data: { valid: false } };
+    }
     const rows = await db.select().from(schema.managedProjects)
       .where(eq(schema.managedProjects.clientId, claims.sub)).limit(1);
     const project = rows[0];
@@ -476,14 +482,22 @@ async function projectUserToken(
   };
 }
 
-async function toolLogin(clientId: string | undefined, clientSecret: string | undefined): Promise<RouteResult> {
+async function toolLogin(clientId: string | undefined, clientSecret: string | undefined, ctx: RequestCtx): Promise<RouteResult> {
   if (!clientId || !clientSecret) throw new Error("client_id and client_secret are required");
+  // projectLogin と同じ枠で数える。数えないと client_secret を回数の制限なく試せる (auth/credential-rate-limit.ts)。
+  await beforeCredentialCheck("tool_login", clientId, ctx.ip);
   const rows = await db.select().from(schema.toolClients)
     .where(eq(schema.toolClients.clientId, clientId)).limit(1);
   const tc = rows[0];
-  if (!tc || !tc.isActive) throw new Error("Unauthorized: Invalid client credentials");
+  if (!tc || !tc.isActive) {
+    await recordCredentialFailure("tool_login", clientId, ctx.ip);
+    throw new Error("Unauthorized: Invalid client credentials");
+  }
   const valid = await bcrypt.compare(clientSecret, tc.clientSecretHash);
-  if (!valid) throw new Error("Unauthorized: Invalid client credentials");
+  if (!valid) {
+    await recordCredentialFailure("tool_login", clientId, ctx.ip);
+    throw new Error("Unauthorized: Invalid client credentials");
+  }
   const scopes = (tc.scopes as string[]) ?? [];
   const accessToken = generateToolToken(tc.id, tc.ownerUserId, scopes);
   await db.update(schema.toolClients).set({ lastUsedAt: new Date() })

@@ -48,6 +48,17 @@ LAPILLI_TEST("params, nulls, sqlstate") {
 	LAPILLI_CHECK(db().ping());
 }
 
+LAPILLI_TEST("a parameter with an embedded NUL is refused, not cut short") {
+	try {
+		db().query("SELECT $1::text AS a", {std::string("admin\0ignored", 13)});
+		LAPILLI_CHECK(false);
+	} catch (const io::DbError& e) {
+		LAPILLI_CHECK_EQ(e.sqlstate(), std::string("22021"));
+	}
+	// 断った後も同じ接続をそのまま使える。
+	LAPILLI_CHECK(db().query("SELECT $1::text AS a", {std::string("admin")}).at(0, "a") == std::optional<std::string>("admin"));
+}
+
 LAPILLI_TEST("transaction rolls back on exception") {
 	reset_schema();
 	db().query("CREATE TABLE t (x int)");

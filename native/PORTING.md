@@ -21,7 +21,7 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 | 項目 | 確かめた内容 | 影響 |
 |---|---|---|
 | 規模 | `server/src` 343 ファイル / 約 33.4k 行。大きい順に auth 8.3k・http 5.3k・project 4.2k・ws 1.8k・db 1.6k・consent 1.6k・signup-fields 1.2k・federation 1.1k・vob 1.0k・oidc 0.9k。テストは vitest 216 ファイル・約 1,350 件 (DB / Redis は偽物) | 一度に置き換えず、段階 (§5) で受け口ごとに移す |
-| 受け口 | uWebSockets.js 1 プロセス。HTTP 約 80 経路 (アクション分配を含む)、WS 3 本 (`/auth`・`/ws/project`・`/auth/composite-ws`)、workload 用の TLS 待受 (`CERNERE_WORKLOAD_TLS_PORT`)。詳細 §3 | Boost.Beast で HTTP と WS を同じポートに持つ。workload の TLS 待受は Asio SSL |
+| 受け口 | uWebSockets.js 1 プロセス。HTTP 約 80 経路 (アクション分配を含む)、WS 3 本 (`/auth`・`/ws/project`・`/auth/composite-ws`)、workload 用の TLS 待受 (`CERNERE_WORKLOAD_TLS_PORT`)。詳細 §3 | Lapilli の HTTP サーバ (Boost.Beast) で HTTP と WS を同じポートに持つ。workload の TLS 待受は Asio SSL |
 | `/auth` の WS モジュール | 24 モジュール・約 120 アクション (`commands.ts`)。破壊的なものは action proof (パスキーの使い捨て証明) を要求 | モジュール単位で `app/dispatch` に登録して移す。未移植のモジュールは `command_error` で明示的に断る |
 | DB | drizzle の query builder だけ (relational API 0 件)。静的 64 表 + 動的 `project_data_{slug}` 表。query の呼び出し約 525 か所、transaction 52、`FOR UPDATE` 20 以上、advisory lock 2、`SKIP LOCKED` 1 | 手書きの SQL + libpq の parameterized query。ORM は入れない |
 | Redis | pub/sub・MULTI・pipeline なし。GET / SET (EX・PX・NX・KEEPTTL) / GETDEL / DEL / EVAL (Lua 6 本) / SCAN、接続時 AUTH・SELECT。鍵の種類は約 35 (§2.3) | RESP2 の同期クライアントを自前で持つ (`io/redis`)。hiredis は入れない |
@@ -32,7 +32,7 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 | 監視の注入 | `@ludiars/log-weaver` の `contract()` は observe モードの包み (挙動を変えない) が 19 ファイル 26 か所 | 移さない (C++ ではデバッグ時の assert か golden テストで代える) |
 | ログ | `@ludiars/vestigium` (console の捕捉)、`logAuthEvent` (JSON 行 + 日付ファイル)、`operation_logs` 表 | Vestigium の C++ 版 (`Vestigium/cpp`) を使う。`operation_logs` への記録は dispatch に必ず入れる |
 | 前例との違い | Tirocinium は Cernere の **利用側** (PASETO 検証・project WS のクライアント)。Cernere は **発行側** (JWT / PASETO / OIDC 署名・セッション管理) | Tirocinium の `core/paseto` (検証) に署名を足す。WebAuthn / bcrypt / TOTP / OIDC は前例がない新規部品 |
-| Lorica の固定 | Lapilli native は Lorica `cab4f12` に固定。Lorica の main (2026-12) は `input_budget` の代入を削除しており、Lapilli の現行コードとは組み合わせられない (このセッションで確認) | Cernere も `cab4f12` (Lapilli 経由) に揃える。Lapilli 側の追随は §8 |
+| Lorica の固定 | Lapilli native `ddb3a35` は Lorica `8ca65b8` に固定 (Lorica の main が `input_budget` の代入を削除したのに追随した版。それより前の Lapilli は `cab4f12` 固定で、Lorica の main とは組み合わせられなかった) | Cernere も `8ca65b8` (Lapilli 経由) に揃える |
 
 ## 1. 依存の棚卸し (移行前 → 判断)
 
@@ -40,7 +40,7 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 
 | 直接依存 | 版 | 使い方 | 判断 | C++ での置き場所 |
 |---|---|---|---|---|
-| `uWebSockets.js` | 20.63.0 | `App` (HTTP + WS 3 本)、`SSLApp` (workload 待受) | 置き換え | `app/ws_server` (Beast HTTP/WS)、workload は Asio SSL (段階 4) |
+| `uWebSockets.js` | 20.63.0 | `App` (HTTP + WS 3 本)、`SSLApp` (workload 待受) | 置き換え | `app/ws_server` (Lapilli の `lapilli::http::Server` と WebSocket。中身は Beast)、workload は Asio SSL (段階 4) |
 | `postgres` | 3.4.x | プール (max 10, idle 20 s)、`sql.unsafe`、migration 用の 1 接続 | 置き換え | `io/pg` (libpq プール)、`io/migrate` |
 | `drizzle-orm` | 0.45 | query builder・transaction・`FOR UPDATE` | 置き換え | 手書きの SQL (各ドメインの `*_repo`) |
 | `ioredis` | 5.x | 上の Redis 操作 | 置き換え | `io/redis` (RESP2) |
@@ -66,9 +66,9 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 | OpenSSL 3 | システム (Ubuntu 24.04: 3.0.13) | `find_package(OpenSSL 3)` |
 | libpq | システム (16.x) | `find_package(PostgreSQL)` |
 | libxcrypt (`libcrypt`) | システム (Ubuntu 24.04: 4.4.36) | `find_library(crypt)`。bcrypt だけに使う (Linux。Windows には無い → §7-10) |
-| Lorica | `cab4f12086e30484f249d1b4aa479bf7cdec13a9` | Lapilli と Portus で共有 |
-| Portus C++ | `0c685221b45284adc28409f7d01e3c82251f614a` | FetchContent か `-DFETCHCONTENT_SOURCE_DIR_PORTUS=<checkout>`。SES の署名・資格情報・HTTPS |
-| Lapilli native | `f4aa7d5595478b1ff5208d9cd588f51432df95fb` | FetchContent か `-DLAPILLI_SOURCE_DIR` |
+| Lorica | `8ca65b83061d828f2b4cb044c50e0ba20214e64e` | Lapilli が固定する版。Portus も同じものを使う |
+| Portus C++ | `4db217d0001663c44a9a75243d57fb59940292a8` | FetchContent か `-DFETCHCONTENT_SOURCE_DIR_PORTUS=<checkout>`。SES の署名・資格情報・HTTPS |
+| Lapilli native | `33c28e78dea6d89ffecc83e1b7732b8b772da4bf` (HTTP サーバの WebSocket・複数アドレスの待受を含む) | FetchContent か `-DLAPILLI_SOURCE_DIR` |
 
 hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない (bcrypt は OS の libxcrypt を使う) (前例と同じ「外から取ってくるコードは入れない」)。
 
@@ -86,8 +86,8 @@ hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない 
 - Portus を取り込むときの注意 (2026-12-14 更新):
   - Linux で `cpp/src/log/sink.cpp` が `'::augur' has not been declared` で止まる問題は、LUDIARS/Portus#6
     (main `0c68522`) で直った。原因は `05db79e` で入った Augur の include が `#ifdef _WIN32` の中にあったこと。
-  - Portus main `0c68522` は、Lorica `cab4f12` でビルドでき、ctest も通る (この環境で確認した)。
-    取り込むときは `0c68522` 以降に固定する。`9a73450` への固定や sink.cpp へのパッチは要らない。
+  - 2026-12-24 に `4db217d` と Lorica `8ca65b8` (Lapilli `33c28e7` と同じ) へ揃えた。libpq の部品
+    (`PORTUS_WITH_POSTGRES`) は使わないので切る (DB は `io/pg`)。
   - CMake の `OVERRIDE_FIND_PACKAGE` で Portus の `find_package(Lorica 0.1 CONFIG)` を共通の Lorica に向ける。
     GCC Release では Portus だけ `-Os`。初回の `-O3` では同梱 Augur の日付整形に切り詰め警告が出た。
     警告オプションは維持。依存元のコードは変更しない。
@@ -226,7 +226,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | relay の範囲 | 同じ利用者 (と連携アカウント) だけ | `app/session_registry` (`relay`) |
 | `http/client-ip.ts` | CF-Connecting-IP は信頼するプロキシからだけ | `core/client_ip` |
 | レート制限の原子性 | INCR + EXPIRE を 1 本の Lua で | `io/redis` の `check_rate_limit` (同じ Lua) |
-| 送信の直列化 | ソケットごとに送信を直列化し、届ける直前に再検証 | Beast の strand + 書き込み待ち行列 |
+| 送信の直列化 | ソケットごとに送信を直列化し、届ける直前に再検証 | Lapilli の WebSocket (接続ごとに並べた順に書く)。書き込み待ちは 1 接続 32 MiB までで、超えたら読んでいない相手として切る |
 | 入力の上限 (Lorica) | — (Node 版は uWS の maxPayload だけ) | WS フレームは `lapilli::json::parse` の上限 (大きさ・要素数・深さ)、HTTP はヘッダ / 本文の上限 |
 
 ### Node 版との違い (意図したもの)
@@ -242,6 +242,11 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   を返す。Node 版は型を見ずに進み、後段の例外で `command_error` になっていた。
 - `?token=` での接続は Node 版と同じく受けるが、トークンは 16 KiB を超えたら読まずに拒否する。
 - 未知のパスへの WS upgrade は 404 で断る。
+- HTTP の読み書き・上限・keep-alive は Lapilli の `lapilli::http::Server` が受け持つ (`app/ws_server` は経路と接続の中身だけ)。
+  ヘッダ 16 KiB 超は 431、本文 256 KiB 超は 413 で、本文は `{"error":"header_too_large"}` / `{"error":"payload_too_large"}`。
+  形の壊れた要求は 400 (`{"error":"bad_request"}`)。応答は常に HTTP/1.1。HEAD には本文を付けない。
+  upgrade を断る応答 (401 / 429 / 503 / 404) は送ったあと接続を閉じる。
+- WS の握手の応答より前にフレームを送ってきた相手は切る (届いた分を取りこぼしたまま続けない)。
 - 段階 1 では未移植のモジュールを `command_error` (`module '<m>' is not available in this server build`) で断る。
   Node 版と並べて動かす間は、リバースプロキシで経路ごとに振り分ける (§6)。
 - `/auth` の upgrade でトークンを確かめる途中に DB が落ちていたら 503 で断る。Node 版は `resolveWsAuth` が
@@ -616,7 +621,7 @@ Portus の `fetch` のみをテスト用定義に差し替える。実 IMDS・�
 
 **リリース候補ごとの確認項目**
 
-- [ ] 対象 SHA・許可する経路・既知の相違 (§4) を固定する。Linux / C++23、libxcrypt、Lorica cab4f12 と変更対象を照合する。
+- [ ] 対象 SHA・許可する経路・既知の相違 (§4) を固定する。Linux / C++23、libxcrypt、Lorica 8ca65b8 と変更対象を照合する。
 - [ ] 合成データ専用の Postgres と Redis を明示し、通常と ASan + UBSan で全 CTest を実行。live 4 本の実行、警告・失敗・スキップ 0 を記録する。空 DB の GLab 除外は §2.4 の別条件。
 - [ ] Node golden と隔離 Redis / DB の双方向確認を実行する。旧承認には再申請が必要なため、切り替え前の要求は最長 600 秒の有効期限を考慮する。
 - [ ] 鍵未設定時の拒否、設定不備時の起動拒否、旧 proof・旧セッション・再発行前の手続きの拒否と DB の状態を確認する。意図的な一回消費や競合時の失効を区別する。
@@ -648,6 +653,8 @@ Portus の `fetch` のみをテスト用定義に差し替える。実 IMDS・�
 7. ~~**Lorica の版**~~ → **決定 (2026-12-14)**: Lapilli の追随を待つ。それまで Lorica は Lapilli が固定する `cab4f12` のまま。
    Lorica の main (`input_budget` の代入の削除) で壊れるのは Lapilli `src/core/lines.cpp:34` の 1 か所だけ。
    Lorica の main は C++23 (`lorica_use_iso_cxx23()`) を前提にするので、Cernere も先に C++23 (`LUDIARS_CXX_STANDARD=23`) にした。
+   → **追随済み (2026-12-21)**: Lapilli `ddb3a35` が Lorica `8ca65b8` に上がったので、Cernere の Lapilli の固定を `ddb3a35` に上げた。
+   clang 18.1.3 (Ubuntu 24.04、Ninja、lld) で全ターゲットがコンパイルできることを確認した (94/94、警告 0)。テストはこの更新では実行していない。
 8. ~~**relay の連携範囲**~~ → **決定 (2026-12-13)**: 元の実装 (Node 版) を踏襲する。連携から外れた founder も、
    自分の id が連携の番号に残っている間は元の連携のメンバーへ relay できる (`relay_group`、`live_ws_tests` で固定)。
 9. ~~**migration 075〜079 は空の DB に通らない**~~ → **決定 (2026-12-13)**: 利用先の migration に依存しないよう、飛ばせるようにする。
@@ -665,7 +672,7 @@ Portus の `fetch` のみをテスト用定義に差し替える。実 IMDS・�
 # 依存: CMake 3.24+、Ninja、GCC 13 以降 (Linux だけ。§7-10)、OpenSSL 3・libpq・libxcrypt の開発パッケージ
 # (Ubuntu: libssl-dev libpq-dev libcrypt-dev)
 cmake -S native -B native/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  [-DLAPILLI_SOURCE_DIR=<Lapilli>] [-DLORICA_SOURCE_DIR=<Lorica@cab4f12>] \
+  [-DLAPILLI_SOURCE_DIR=<Lapilli>] [-DLORICA_SOURCE_DIR=<Lorica@8ca65b8>] \
   [-DFETCHCONTENT_SOURCE_DIR_BOOST=<boost-1.87.0>] [-DFETCHCONTENT_SOURCE_DIR_JSON=<json>]
 cmake --build native/build
 # 外部に繋がないテスト + (あれば) 実際の Redis / Postgres を使うテスト

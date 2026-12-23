@@ -8,6 +8,9 @@
       "pathPattern": "/server/src/db/"
     },
     {
+      "pathPattern": "(^|/)native/src/io/pg\\.[^/]+$"
+    },
+    {
       "pathPattern": "/migrations/"
     },
     {
