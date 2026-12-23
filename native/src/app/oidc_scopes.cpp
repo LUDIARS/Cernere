@@ -148,6 +148,8 @@ bool allowed_dcr_redirect(const std::string& uri, const std::set<std::string>& h
 std::string append_query(const std::string& base, const std::vector<std::pair<std::string, std::string>>& params) {
 	auto url = lapilli::url::parse(base);
 	if (!url) throw std::runtime_error("Invalid redirect URL");
+	// 何も設定しなければ query は書かれたまま (設定すると全体が書き直される)。
+	if (std::ranges::all_of(params, [](const auto& item) { return item.second.empty(); })) return url->href();
 	auto list = lapilli::url::parse_query(url->search);
 	for (const auto& [name, value] : params) {
 		if (value.empty()) continue;
@@ -162,7 +164,7 @@ std::string append_query(const std::string& base, const std::vector<std::pair<st
 		std::ptrdiff_t index = 0;
 		std::erase_if(list, [&](const auto& item) { return index++ != keep && item.first == name; });
 	}
-	if (!list.empty()) url->search = "?" + lapilli::url::serialize_query(list);
+	url->search = "?" + lapilli::url::serialize_query(list);
 	return url->href();
 }
 

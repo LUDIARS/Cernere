@@ -25,7 +25,13 @@ std::string without_trailing_slash(std::string url) {
 std::string key_pem(const std::string& raw) {
 	const std::string text = lapilli::text::js_trim(raw);
 	if (text.find("-----BEGIN") != std::string::npos) return text;
-	auto pem = lapilli::crypto::base64_decode(text);
+	// Node の Buffer と同じく、改行で折り返したものと詰め文字の無いものも読む。
+	std::string encoded;
+	for (const char c : text) {
+		if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '=') encoded += c;
+	}
+	encoded.append((4 - encoded.size() % 4) % 4, '=');
+	auto pem = lapilli::crypto::base64_decode(encoded);
 	if (!pem) throw core::rsa::RsaError("must be a PEM or its base64");
 	return std::move(*pem);
 }
