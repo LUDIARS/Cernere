@@ -1,6 +1,6 @@
 // 外部の本人確認 (OAuth 連携・Google の ID token・Cloudflare Access の assertion) の Node 版の値。
-// server の実装をそのまま動かす。通信・DB・Redis・時計だけを差し替え、署名は jsonwebtoken 9.0.3 (server の lock と同じ版)。
-//   NODE_PATH=<jsonwebtoken を入れた node_modules> node native/tests/external_samples.mjs > native/tests/external_samples.hpp
+// server の実装をそのまま動かす。通信・DB・Redis・時計だけを差し替え、署名は jsonwebtoken 9.0.3、入力の検査は zod (どちらも server の lock と同じ版)。
+//   NODE_PATH=<jsonwebtoken と zod を入れた node_modules> node native/tests/external_samples.mjs > native/tests/external_samples.hpp
 // RSA の秘密鍵は書き出さない。
 import crypto from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -193,6 +193,54 @@ for (const payload of [input, { ...input, subjectClaim: " oid ", defaultRole: " 
   inputs.push({ payload, ...await outcome(() => parseInput(payload)) });
 }
 
+// ── 企業認証 ──
+const { z } = createRequire(process.env.NODE_PATH + "/")("zod");
+globalThis.deps.z = z;
+const cloudflare = await load("enterprise/cloudflare-assertion.ts", "jwt, z, getEdgeSigningKey, AppError");
+const uuid = (n) => `0000000${n}-0000-4000-8000-00000000000${n}`;
+const connection = { teamDomain: TEAM, audience: "a".repeat(64), revision: uuid(1), requireMfa: true, maxAuthenticationAge: 3600 };
+const facts = { amr: ["pop", "mfa"], auth_time: seconds - 100, cr_auth_revision: 3, cr_user_id: uuid(2), cr_connection_revision: uuid(1) };
+const e = { iss: `https://${TEAM}`, aud: [connection.audience], sub: uuid(3), type: "app", iat: seconds - 10, exp: seconds + 600, custom: facts };
+const custom = (patch, ...drop) => ({ ...e, custom: { ...without(facts, ...drop), ...patch } });
+const enterprise = [];
+for (const [name, payload, patch = {}, signing = {}] of [
+  ["正常", e], ["空の common_name", { ...e, common_name: "" }], ["common_name", { ...e, common_name: "x" }], ["別の type", { ...e, type: "org" }], ["type なし", without(e, "type")],
+  ["別の iss", { ...e, iss: "https://evil.cloudflareaccess.com" }], ["別の aud", { ...e, aud: "b".repeat(64) }], ["aud の大文字", { ...e, aud: "A".repeat(64) }],
+  ["sub が UUID でない", { ...e, sub: "x" }], ["sub の版", { ...e, sub: "00000003-0000-9000-8000-000000000003" }], ["exp ちょうど", { ...e, exp: seconds }], ["exp が 1 秒先", { ...e, exp: seconds + 1 }],
+  ["exp なし", without(e, "exp")], ["iat なし", { ...e, iat: undefined }, {}, { noIat: true }], ["iat が 60 秒先", { ...e, iat: seconds + 60 }], ["iat が 61 秒先", { ...e, iat: seconds + 61 }],
+  ["iat が小数", { ...e, iat: seconds - 0.5 }], ["nbf が 1 秒先", { ...e, nbf: seconds + 1 }], ["custom なし", without(e, "custom")], ["custom の配列", { ...e, custom: [facts] }],
+  ["amr なし", custom({}, "amr")], ["amr の空", custom({ amr: [] })], ["amr の文字列", custom({ amr: "mfa" })], ["amr の空文字", custom({ amr: ["mfa", ""] })], ["amr が 17 個", custom({ amr: Array(17).fill("mfa") })],
+  ["amr の長さ", custom({ amr: ["mfa", "x".repeat(65)] })], ["mfa なし", custom({ amr: ["pwd"] })], ["mfa なしを許す接続", custom({ amr: ["pwd"] }), { requireMfa: false }],
+  ["auth_time なし", custom({}, "auth_time")], ["auth_time の文字列", custom({ auth_time: String(seconds) })], ["auth_time が負", custom({ auth_time: -1 })],
+  ["auth_time が 3600 秒前", custom({ auth_time: seconds - 3600 })], ["auth_time が 3601 秒前", custom({ auth_time: seconds - 3601 })],
+  ["auth_time が iat の 60 秒後", custom({ auth_time: seconds + 50 })], ["auth_time が iat の 61 秒後", custom({ auth_time: seconds + 51 })],
+  ["世代なし", custom({}, "cr_auth_revision")], ["世代の小数", custom({ cr_auth_revision: 1.5 })], ["別の接続の版", custom({ cr_connection_revision: uuid(4) })], ["接続の版なし", custom({}, "cr_connection_revision")],
+  ["利用者なし", custom({}, "cr_user_id")], ["利用者が UUID でない", custom({ cr_user_id: "me" })],
+  ["別の鍵の署名", e, {}, { key: other.privateKey }], ["知らない kid", e, {}, { kid: "kid-9" }], ["kid なし", e, {}, { kid: null }], ["HS256", e, {}, { algorithm: "HS256" }], ["署名なし", e, {}, { algorithm: "none" }]]) {
+  edgeJwks.resetEdgeJwksCache();
+  const token = signing.noIat ? jwt.sign(without(payload, "iat"), pair.privateKey, { algorithm: "RS256", keyid: "kid-1", noTimestamp: true }) : sign(payload, signing);
+  const c = { ...connection, ...patch };
+  enterprise.push({ name, token, connection: c, ...await outcome(() => cloudflare.verifyCloudflareAuthentication(c, token, { now: NOW, fetchImpl: async () => reply({ keys: [e1] }) })) });
+}
+for (const token of ["", "x", "a".repeat(16385)]) {
+  enterprise.push({ name: "壊れた形", token, connection, ...await outcome(() => cloudflare.verifyCloudflareAuthentication(connection, token, { now: NOW, fetchImpl: async () => reply({ keys: [e1] }) })) });
+}
+const contract = await load("enterprise/connection-contract.ts", "z, AppError");
+const settings = { projectKey: "corp-hub", organizationId: uuid(5), oidcClientId: "oidc-hub", teamDomain: TEAM, audience: "a".repeat(64), requireMfa: true, maxAuthenticationAge: 3600,
+  maxSessionSeconds: 600, isActive: false, expectedRevision: null };
+const connectionInputs = [];
+for (const payload of [settings, { ...settings, extra: 1 }, ...Object.keys(settings).map((key) => without(settings, key)), { ...settings, projectKey: "" }, { ...settings, projectKey: "x".repeat(129) },
+  { ...settings, organizationId: "x" }, { ...settings, teamDomain: "Example.cloudflareaccess.com" }, { ...settings, teamDomain: "evil.example" }, { ...settings, audience: "A".repeat(64) }, { ...settings, audience: "a".repeat(63) },
+  { ...settings, requireMfa: "true" }, { ...settings, maxAuthenticationAge: 59 }, { ...settings, maxAuthenticationAge: 60 }, { ...settings, maxAuthenticationAge: 86400 }, { ...settings, maxAuthenticationAge: 86401 },
+  { ...settings, maxSessionSeconds: 60.5 }, { ...settings, maxSessionSeconds: "600" }, { ...settings, expectedRevision: "x" }, { ...settings, expectedRevision: uuid(6) }]) {
+  connectionInputs.push({ payload, ...await outcome(() => contract.parseConnection(payload)) });
+}
+const identityInputs = [];
+const mapping = { projectKey: "corp-hub", userId: uuid(2), cloudflareSubject: uuid(3), isActive: true };
+for (const payload of [mapping, { ...mapping, extra: 1 }, ...Object.keys(mapping).map((key) => without(mapping, key)), { ...mapping, userId: "x" }, { ...mapping, cloudflareSubject: "x" }, { ...mapping, isActive: 1 }]) {
+  identityInputs.push({ payload, ok: contract.identityInput.safeParse(payload).success });
+}
+
 // ── 認可の URL ──
 const config = { githubClientId: "gh id", githubClientSecret: "s", githubRedirectUri: "https://id.example/auth/github/callback",
   googleClientId: "goog", googleClientSecret: "s", googleRedirectUri: "https://id.example/auth/google/callback", googleOidcHostedDomains: "",
@@ -215,7 +263,7 @@ for (const patch of [{}, { googleOidcHostedDomains: " Example.com " }, { googleO
   Object.assign(config, before);
 }
 
-const data = { now: NOW, team: TEAM, googleJwk, edgeJwk: e1, google, googleKeys, edgeKeys, edgeAssertions, identities, cookies, inputs,
+const data = { now: NOW, team: TEAM, googleJwk, edgeJwk: e1, google, googleKeys, edgeKeys, edgeAssertions, identities, cookies, inputs, enterprise, connectionInputs, identityInputs,
   link: { config, state, nonce, codeVerifier, urls, googleConfigs } };
 console.log("// Generated by external_samples.mjs\n#pragma once\n#include <string_view>\n// 1 つの文字列リテラルの長さの上限を避けて分ける。");
 const parts = JSON.stringify(data, null, 1).match(/[\s\S]{1,8000}/g);
