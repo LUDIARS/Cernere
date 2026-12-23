@@ -1,22 +1,26 @@
-#include "app/onsite.hpp"
-#include <condition_variable>
-#include <thread>
-#include "app/identity.hpp"
 // cernere-server: C++ 版の常駐サーバ (段階 1 の範囲は PORTING.md §5)。
 // 起動順は index.ts に合わせる: 設定 (足りなければ拒否) → Postgres / Redis の疎通 → 待受。
 // migration は起動時には流さない (cernere-migrate を先に。Node 版との並行稼働中に二重に適用しないため)。
 
+#include <chrono>
 #include <iostream>
+#include <utility>
 
+#include "app/background.hpp"
 #include "app/config.hpp"
 #include "app/ses.hpp"
 #include "app/dispatch.hpp"
 #include "app/external.hpp"
+#include "app/identity.hpp"
+#include "app/notify.hpp"
 #include "app/oidc_clients.hpp"
 #include "app/oidc_keys.hpp"
+#include "app/onsite.hpp"
 #include "app/session_registry.hpp"
 #include "app/session_store.hpp"
+#include "app/vob.hpp"
 #include "app/ws_server.hpp"
+#include "core/time.hpp"
 #include "io/pg.hpp"
 #include "io/redis.hpp"
 
@@ -56,8 +60,10 @@ int main() {
 		dispatcher.set_presence(&registry);
 		app::register_commands(dispatcher);
 		app::oidc::register_client_commands(dispatcher, oidc_keys);
-		app::register_alert_mail(dispatcher, mail);
 		app::External external(app::make_outbound());
+		const app::notify::Notifier notifier{db, config, &registry, mail, external.fetch};
+		app::notify::register_alert_start(dispatcher, notifier);
+		app::vob::register_commands(dispatcher, external);
 		app::ProjectDispatcher project_dispatcher;
 		app::register_project_ws_commands(project_dispatcher);
 
@@ -79,19 +85,13 @@ int main() {
 			}
 		}
 		server.start();
-		std::jthread venue_sweeper([&db](std::stop_token stop) {
-			std::mutex mutex;
-			std::condition_variable_any wait;
-			std::unique_lock lock(mutex);
-			while (!stop.stop_requested()) {
-				wait.wait_for(lock, stop, std::chrono::hours(1), [] { return false; });
-				if (stop.stop_requested()) break;
-				try {
-					app::purge_venue_challenges(db);
-				} catch (const std::exception&) {
-					std::cerr << "[venue] challenge sweep failed\n";
-				}
-			}
+		using namespace std::chrono_literals;
+		const app::Periodic venue_sweeper("venue.sweep", 1h, [&db] { app::purge_venue_challenges(db); });
+		const app::Periodic vob_sweeper("vob.sweep", 1h, [&db] { app::vob::sweep_tokens(db); });
+		const app::Periodic outbox("notify.outbox", 5s, [&notifier] { app::notify::drain_outbox(notifier); });
+		const app::Periodic digest("notify.access_digest", 15min, [&db, since = core::now_ms()]() mutable {
+			// 失敗した回の分は次の回で数え直さない (Node 版と同じ)。
+			app::notify::send_access_request_digest(db, std::exchange(since, core::now_ms()));
 		});
 		server.run_until_signal();
 		return 0;

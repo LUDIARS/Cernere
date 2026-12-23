@@ -10,6 +10,7 @@
 #include "lapilli/url.hpp"
 #include "app/security_event.hpp"
 #include "app/passkey.hpp"
+#include "app/vob.hpp"
 #include "app/input_uuid.hpp"
 #include "app/auth_code.hpp"
 #include "app/command_util.hpp"
@@ -19,6 +20,7 @@
 #include "core/webauthn.hpp"
 #include "lapilli/crypto.hpp"
 #include "lapilli/text.hpp"
+#include <cctype>
 #include <set>
 
 namespace cr::app {
@@ -233,6 +235,10 @@ void venue_signup(io::Database &db, const std::string &id, const std::string &us
 	db.query("INSERT INTO access_decisions(id,target_user_id,expected_revision,before_status,after_status,reason_code) "
 	         "VALUES($1,$2,0,'pending','active','venue_registration')", {random_uuid(), user});
 }
+bool is_vob_token(const std::string &token) {
+	return token.size() >= 20 && token.size() <= 200 &&
+	       std::ranges::all_of(token, [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-'; });
+}
 Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, bool composite = false,
                    const Json &transfer = nullptr) {
 	bool venue = p.contains("venueChallengeId");
@@ -240,17 +246,20 @@ Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, bool c
 		throw AppError(400, "A sign-in transfer does not take a venue check");
 	if (p.contains("vobToken") && (venue || p.contains("federation")))
 		throw AppError(400, "A V.O.B registration link does not take a venue check or a sign-in transfer");
-	if (p.contains("vobToken"))
-		throw AppError(501, "This registration method is not available in this server build");
+	const bool from_vob = p.contains("vobToken");
 	auto id = str(p, "signupId"), ticket = str(p, "venueChallengeId");
 	bool linked = p.contains("federation");
-	if (!p.is_object() || p.size() != (venue || linked ? 3u : 2u) || !is_input_uuid(id) || !p.contains("response") ||
-	    !p.at("response").is_object() || (venue && !is_input_uuid(ticket)))
+	if (!p.is_object() || p.size() != (venue || linked || from_vob ? 3u : 2u) || !is_input_uuid(id) || !p.contains("response") ||
+	    !p.at("response").is_object() || (venue && !is_input_uuid(ticket)) ||
+	    (from_vob && !is_vob_token(str(p, "vobToken"))))
 		throw AppError(400, "signupId and response are required");
 	if (linked && transfer.is_null())
 		return with_new_device(d, p.at("federation"),
 		                       [&](const Json &r) { return signup_finish(d, p, ctx, false, r); });
 	Json name = nullptr;
+	std::optional<vob::SignupPlan> vob_plan;
+	if (from_vob)
+		vob_plan = vob::precheck_signup(d.db, d.config, d.external, str(p, "vobToken"));
 	if (venue)
 		venue_signup(d.db, ticket);
 	auto raw = d.sessions.redis().getdel("passkey:signup:" + id);
@@ -271,6 +280,7 @@ Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, bool c
 	if (!transports.is_array() || !std::ranges::all_of(transports, [](const Json &t) { return t.is_string(); }))
 		throw AppError(400, "Invalid passkey transports");
 	TokenPair pair;
+	bool vob_pending = false;
 	d.db.transaction([&](io::Database &tx) {
 		tx.query("INSERT INTO users(id,login,display_name,display_name_source,role,access_status,registration_origin) "
 		         "VALUES($1,'','','unset','general','pending','outside_venue')",
@@ -280,6 +290,8 @@ Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, bool c
 		         {random_uuid(), user, cred.id, to_hex(cred.cose), std::to_string(cred.counter),
 		          cred.multi ? "multiDevice" : "singleDevice", cred.backed_up ? "true" : "false", transports.dump(),
 		          cred.aaguid});
+		if (vob_plan)
+			vob_pending = vob::apply_signup(tx, user, *vob_plan);
 		if (venue)
 			venue_signup(tx, ticket, user);
 		if (linked)
@@ -292,6 +304,14 @@ Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, bool c
 		         {std::to_string(pair.auth_epoch), random_uuid(), user, hash_refresh_token(pair.refresh_token)});
 	});
 	log_auth_event("user.register", Json{{"userId", user}, {"provider", "passkey"}}, &ctx);
+	if (vob_plan) {
+		const auto &token = vob_plan->token;
+		log_auth_event(vob_pending ? "user.vob_registration.pending" : "user.vob_registration.joined",
+		               Json{{"userId", user}, {"placeId", token.organization_id}});
+		if (vob_pending)
+			vob::send_notice(*d.external, vob_plan->config,
+			                 {"pending_signup", token.discord_user_id, token.discord_username, token.guild_joined_at, {}});
+	}
 	if (composite)
 		return Json{{"userId", user}, {"authEpoch", 0}};
 	Json account{{"id", user},
@@ -300,7 +320,7 @@ Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, bool c
 	             {"role", pair.role},
 	             {"needsProfile", !linked},
 	             {"federated", linked},
-	             {"registrationOrigin", linked ? Json(nullptr) : Json(venue ? "venue" : "outside_venue")}};
+	             {"registrationOrigin", linked ? Json(nullptr) : Json(from_vob ? "discord_vob" : venue ? "venue" : "outside_venue")}};
 	return Json{{"user", account}, {"accessToken", pair.access_token}, {"refreshToken", pair.refresh_token}};
 }
 Json register_begin(AuthDeps &d, const Actor &a, const std::string &proof) {

@@ -150,6 +150,9 @@ add_library(cr_app STATIC
   src/app/signing_keys.cpp
   src/app/google_oidc.cpp
   src/app/oauth_link.cpp
+  src/app/notify.cpp
+  src/app/vob.cpp
+  src/app/vob_settings.cpp
   src/app/edge_bindings.cpp
   src/app/edge_login.cpp
   src/app/oidc_scopes.cpp
@@ -177,7 +180,7 @@ add_library(cr_app STATIC
 target_link_libraries(cr_app PUBLIC cr_io Lapilli::net)
 cr_target(cr_app)
 
-add_library(cr_ses STATIC src/app/ses.cpp src/app/alert_mail.cpp src/app/outbound.cpp)
+add_library(cr_ses STATIC src/app/ses.cpp src/app/outbound.cpp)
 target_link_libraries(cr_ses PUBLIC cr_app PRIVATE portus::portus)
 cr_target(cr_ses)
 
@@ -196,14 +199,14 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
   target_link_libraries(cr_ses_mock PUBLIC cr_ses portus::portus)
   cr_target(cr_ses_mock)
   # 外部サービスに繋がないテスト。
-  foreach(name app_consent app_oidc app_external core_webauthn core_jwt core_paseto core_bcrypt core_secret_box core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry app_ws_inbox app_auth_http app_auth_code app_mfa app_commands)
+  foreach(name app_consent app_oidc app_external app_notify_vob core_webauthn core_jwt core_paseto core_bcrypt core_secret_box core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry app_ws_inbox app_auth_http app_auth_code app_mfa app_commands)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     cr_target(${name}_tests)
     add_test(NAME cernere.${name}_tests COMMAND ${name}_tests)
   endforeach()
   # 実際の Redis / Postgres を使うテスト。CR_TEST_REDIS_URL / CR_TEST_DATABASE_URL が無ければ skip (77)。
-  foreach(name live_redis live_pg live_ws live_http live_oidc live_external)
+  foreach(name live_redis live_pg live_ws live_http live_oidc live_external live_notify_vob)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     cr_target(${name}_tests)

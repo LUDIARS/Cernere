@@ -2,46 +2,22 @@
 // アカウント連携の開始と callback、edge_idp の管理、Cloudflare Access の assertion によるログインと利用者の解決。
 // server/tests/{auth/oauth-link,auth/oauth-state,auth/edge-*,project/edge-bindings-input} の振る舞いを移した。
 
-#include <filesystem>
 #include <future>
-#include <memory>
 
-#include <boost/asio/io_context.hpp>
-#include <boost/asio/ip/tcp.hpp>
-#include <boost/beast/core.hpp>
-#include <boost/beast/http.hpp>
-
-#include "app/auth_code.hpp"
 #include "app/edge_login.hpp"
 #include "app/enterprise_session.hpp"
 #include "app/google_oidc.hpp"
-#include "app/passkey.hpp"
-#include "app/ws_server.hpp"
-#include "core/jwt.hpp"
-#include "core/rsa.hpp"
-#include "core/time.hpp"
-#include "external_fixture.hpp"
-#include "io/migrate.hpp"
-#include "lapilli/crypto.hpp"
-#include "lapilli/test/check.hpp"
 #include "lapilli/text.hpp"
 #include "lapilli/url.hpp"
-#include "live_env.hpp"
+#include "live_world.hpp"
 
 using namespace cr;
-namespace asio = boost::asio;
-namespace beast = boost::beast;
-namespace http = beast::http;
-using tcp = asio::ip::tcp;
-using test::Json;
+using namespace cr::test;
 
 static const test::RequireEnv require_env{"CR_TEST_DATABASE_URL", "CR_TEST_REDIS_URL", "CR_MIGRATIONS_DIR"};
 
 namespace {
 
-const std::string admin = "aaaaaaaa-0000-4000-8000-000000000001";
-const std::string alice = "bbbbbbbb-0000-4000-8000-000000000002";
-const std::string bob = "cccccccc-0000-4000-8000-000000000003";
 const std::string carol = "dddddddd-0000-4000-8000-000000000004"; // 有効なパスキーがある
 const std::string hub = "corp-hub";
 const std::string hub_origin = "https://hub.example.test";
@@ -54,140 +30,30 @@ const std::string github_token = "https://github.com/login/oauth/access_token";
 const std::string github_user = "https://api.github.com/user";
 const std::string discord_token = "https://discord.com/api/oauth2/token";
 const std::string discord_user = "https://discord.com/api/users/@me";
-const std::string frontend = "https://id.example.test";
 const std::string verifier(43, 'v');
 
 std::string s256(const std::string& text) { return lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw(text)); }
 
-struct World {
-	app::Config config;
-	io::PgPool db{test::env_or_empty("CR_TEST_DATABASE_URL")};
-	io::Redis redis{io::parse_redis_url(test::env_or_empty("CR_TEST_REDIS_URL"), std::nullopt)};
-	test::FakeNetwork network;
-	app::External external{network.outbound()};
-	core::rsa::Key key = core::rsa::Key::generate();
-	std::unique_ptr<app::SessionStore> sessions;
-	app::SessionRegistry registry;
-	app::ProjectRegistry projects;
-	app::ProjectDispatcher project_dispatcher;
-	std::unique_ptr<app::Dispatcher> dispatcher;
-	std::unique_ptr<app::WsServer> server;
-	unsigned short port = 0;
-
-	World() {
-		config.jwt_secret = "live-external-secret";
-		config.frontend_url = frontend;
-		config.is_development = false;
-		config.trusted_proxies.insert("127.0.0.1");
-		const auto& c = test::external_data().at("link").at("config");
-		const auto client = [&c](const std::string& name) {
-			return app::Config::OAuthClient{c.at(name + "ClientId").get<std::string>(), c.at(name + "ClientSecret").get<std::string>(),
-			                                c.at(name + "RedirectUri").get<std::string>()};
-		};
-		config.github = client("github");
-		config.google = client("google");
-		config.discord = client("discord");
-		redis.command({"FLUSHDB"});
-		db.exec_script("DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;");
-		const std::filesystem::path migrations = test::env_or_empty("CR_MIGRATIONS_DIR");
-		io::run_migrations(db, migrations, [](const std::string&) {}, io::skipped_migrations_from(migrations, test::kFreshDbSkip));
-		for (const auto& [id, login, role] : {std::tuple{admin, "root", "admin"}, {alice, "alice", "general"}, {bob, "bob", "general"}, {carol, "carol", "general"}}) {
-			db.query("INSERT INTO users (id, login, display_name, role, access_status) VALUES ($1, $2, $2, $3, 'active')", {id, std::string(login), std::string(role)});
-		}
-		db.query("INSERT INTO passkeys (id, user_id, credential_id, public_key) VALUES (gen_random_uuid(), $1, 'cred-carol', '\\x00')", {carol});
-		db.query("INSERT INTO managed_projects (key, storage_slug, name, client_id, client_secret_hash, schema_definition) VALUES "
-		         "($1, 'corp_hub', 'Hub', 'hub-client', 'x', $2::jsonb), ('other', 'other', 'Other', 'other-client', 'x', $2::jsonb)",
-		         {hub, R"({"hub_url":"https://hub.example.test","composite_origins":["https://hub.example.test"],"profile_access":{"read":["bio"]},)"
-		               R"("user_data":{"columns":{"nick":{"type":"text"}}}})"});
-		db.query("CREATE TABLE project_data_corp_hub (user_id uuid PRIMARY KEY, nick text)");
-		sessions = std::make_unique<app::SessionStore>(redis, db, config);
-		dispatcher = std::make_unique<app::Dispatcher>(db, *sessions, config);
-		app::register_commands(*dispatcher);
-		app::register_project_ws_commands(project_dispatcher);
-		server = std::make_unique<app::WsServer>(
-		    app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, {}, nullptr, &external});
-		port = server->listen("127.0.0.1", 0);
-		server->start();
-	}
-
-	std::string token_for(const std::string& user) {
-		const auto rows = db.query("SELECT role, auth_epoch, mfa_revision FROM users WHERE id = $1", {user});
-		const Json claims{{"sub", user}, {"role", *rows.at(0, "role")}, {"authEpoch", std::stoll(*rows.at(0, "auth_epoch"))},
-		                  {"mfaRevision", std::stoll(*rows.at(0, "mfa_revision"))}, {"tokenType", "user_access"}};
-		return core::jwt::sign_hs256(claims, config.jwt_secret, core::now_ms() / 1000, 900);
-	}
-
-	/** /auth のコマンド。proof_resource があれば、その場で発行した操作の確認を付ける。 */
-	Json command(const std::string& user, const std::string& module, const std::string& action, const Json& payload,
-	             const std::string& proof_resource = {}) {
-		const std::string session = "session-" + user;
-		sessions->put_session(session, user, core::now_ms() + 600'000, token_for(user));
-		app::UserFullState state;
-		state.user_id = user;
-		state.session_id = session;
-		sessions->set_user_state(state);
-		std::string proof;
-		if (!proof_resource.empty()) {
-			proof = app::issue_action_proof(redis, {user, "ws:" + session, module + "." + action, proof_resource}).at("proof").get<std::string>();
-		}
-		return dispatcher->dispatch(user, session, module, action, payload, proof);
-	}
-
-	std::string column(const std::string& user, const std::string& name) {
-		const auto rows = db.query("SELECT " + name + "::text FROM users WHERE id = $1", {user});
-		return rows.empty() ? "(gone)" : rows.rows[0][0].value_or("");
-	}
-
-	[[nodiscard]] std::string sign(const Json& claims) const { return core::rsa::sign_jwt(claims, key, "kid-1", core::now_ms() / 1000, 600); }
-	[[nodiscard]] Json jwks() const {
-		Json jwk = key.public_jwk();
-		jwk.update(Json{{"kid", "kid-1"}, {"alg", "RS256"}, {"use", "sig"}});
-		return Json{{"keys", Json::array({jwk})}};
-	}
-};
-
-World& world() {
-	static World w;
-	return w;
+void prepare(World& w) {
+	auto& config = w.config;
+	auto& db = w.db;
+	const auto& c = test::external_data().at("link").at("config");
+	const auto client = [&c](const std::string& name) {
+		return app::Config::OAuthClient{c.at(name + "ClientId").get<std::string>(), c.at(name + "ClientSecret").get<std::string>(),
+		                                c.at(name + "RedirectUri").get<std::string>()};
+	};
+	config.github = client("github");
+	config.google = client("google");
+	config.discord = client("discord");
+	db.query("INSERT INTO users (id, login, display_name, access_status) VALUES ($1, 'carol', 'carol', 'active')", {carol});
+	db.query("INSERT INTO passkeys (id, user_id, credential_id, public_key) VALUES (gen_random_uuid(), $1, 'cred-carol', '\\x00')", {carol});
+	db.query("INSERT INTO managed_projects (key, storage_slug, name, client_id, client_secret_hash, schema_definition) VALUES "
+	         "($1, 'corp_hub', 'Hub', 'hub-client', 'x', $2::jsonb), ('other', 'other', 'Other', 'other-client', 'x', $2::jsonb)",
+	         {hub, R"({"hub_url":"https://hub.example.test","composite_origins":["https://hub.example.test"],"profile_access":{"read":["bio"]},)"
+	               R"("user_data":{"columns":{"nick":{"type":"text"}}}})"});
+	db.query("CREATE TABLE project_data_corp_hub (user_id uuid PRIMARY KEY, nick text)");
 }
 
-/** 失敗の "status 文言"。成功なら "ok"。 */
-template <class Fn>
-std::string refusal(Fn&& run) {
-	try {
-		run();
-	} catch (const app::AppError& e) {
-		return std::to_string(e.status()) + " " + e.what();
-	}
-	return "ok";
-}
-
-// ── HTTP ──
-
-struct Reply {
-	int status = 0;
-	Json body;
-	std::string location, cookie;
-	[[nodiscard]] std::string error() const { return body.is_object() && body.contains("error") ? body.at("error").get<std::string>() : ""; }
-};
-using Headers = std::vector<std::pair<std::string, std::string>>;
-
-Reply request(http::verb verb, const std::string& target, const Headers& headers = {}, const std::string& body = {}) {
-	asio::io_context io;
-	tcp::socket socket(io);
-	socket.connect({asio::ip::make_address("127.0.0.1"), world().port});
-	http::request<http::string_body> req{verb, target, 11};
-	req.set(http::field::host, "127.0.0.1");
-	for (const auto& [name, value] : headers) req.set(name, value);
-	req.body() = body;
-	req.prepare_payload();
-	http::write(socket, req);
-	beast::flat_buffer buffer;
-	http::response<http::string_body> raw;
-	http::read(socket, buffer, raw);
-	return {static_cast<int>(raw.result_int()), lapilli::json::try_parse(raw.body()).value_or(Json()), std::string(raw["Location"]),
-	        std::string(raw["Set-Cookie"])};
-}
 
 Reply begin_link(const std::string& user, const Json& provider, const std::string& proof = {}) {
 	Headers headers{{"Authorization", "Bearer " + world().token_for(user)}, {"Content-Type", "application/json"}};
@@ -279,6 +145,11 @@ std::string user_by_email(const std::string& email) {
 void admit(const std::string& email) { world().db.query("UPDATE users SET access_status = 'active' WHERE lower(email) = $1", {email}); }
 
 } // namespace
+
+World& test::world() {
+	static World w(prepare);
+	return w;
+}
 
 LAPILLI_TEST("連携の開始は Node 版と同じ URL を返し、state を browser に結び付ける") {
 	auto& w = world();

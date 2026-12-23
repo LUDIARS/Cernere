@@ -29,6 +29,7 @@
 #include "app/mfa.hpp"
 #include "app/session_registry.hpp"
 #include "app/session_store.hpp"
+#include "app/notify.hpp"
 #include "app/ws_server.hpp"
 #include "core/jwt.hpp"
 #include "core/secret_box.hpp"
@@ -138,7 +139,7 @@ struct World {
 			delivered = msg.subject.substr(msg.subject.size() - 6);
 			return true;
 		});
-		app::register_alert_mail(*dispatcher, capture);
+		app::notify::register_alert_start(*dispatcher, {db, config, &registry, capture, {}});
 		server = std::make_unique<app::WsServer>(app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, capture}, limits);
 		port = server->listen("127.0.0.1", 0);
 		server->start();
@@ -1936,7 +1937,7 @@ LAPILLI_TEST("login_alert: scoped Google start through SES, failure cleanup and 
 	auto start = [&](const std::string &ticket) { return request(c, "login_alert", "start", target, ticket); };
 	LAPILLI_CHECK(error_of(start("")) == "Action authentication required");
 	LAPILLI_CHECK(error_of(start(proof("google"))) == "Link your Google account first");
-	LAPILLI_CHECK(error_of(request(c, "login_alert", "start", Json{{"channel", "discord"}})).contains("not available"));
+	LAPILLI_CHECK_EQ(error_of(request(c, "login_alert", "start", Json{{"channel", "discord"}}, proof("discord"))), std::string("Link your Discord account first"));
 	w.db.query("UPDATE users SET google_verified_email='alerts@example.test' WHERE id=$1", {user_b});
 	LAPILLI_CHECK(!error_of(start(proof("discord"))).empty());
 	w.fail_alert = true;
