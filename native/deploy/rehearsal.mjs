@@ -56,6 +56,7 @@ const settings = {
 
 // ── 2 つの版の起動と停止 ──
 const outputs = {};
+let running; // いま動いている版
 function launch(label, command, args, cwd, env) {
   const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   outputs[label] = "";
@@ -101,22 +102,40 @@ async function call(path, { body, token, headers = {} } = {}) {
 const ok = (reply, status = 200) => { assert.equal(reply.status, status, JSON.stringify(reply.data)); return reply.data; };
 
 /** 1 本の WebSocket。届いたものを順に読む。 */
-let reconnects = 0;
-async function connect(path, token, attempt = 0) {
+async function openSocket(path, token) {
   const socket = new WebSocket(web.replace("http", "ws") + path, ["bearer", token]);
   const inbox = [], waiting = [];
   socket.onmessage = ({ data }) => { const message = JSON.parse(data); if (message.type === "ping") return; (waiting.shift() ?? ((m) => inbox.push(m)))(message); };
   const closed = new Promise((resolve) => { socket.onclose = ({ code }) => resolve(code); });
   const read = () => inbox.length ? Promise.resolve(inbox.shift()) : Promise.race([new Promise((resolve) => waiting.push(resolve)), closed.then((code) => ({ type: "closed", code })), sleep(10_000).then(() => { throw new Error("no message"); })]);
-  const first = await read();
-  assert.equal(first.type, "connected", JSON.stringify(first));
-  // Node 版は起動直後に、つながったばかりの接続をまれに切る。利用側と同じく、つなぎ直して続ける。
-  if (attempt < 3 && await Promise.race([closed, sleep(100)])) { ++reconnects; return connect(path, token, attempt + 1); }
-  return { first, closed, close: () => socket.close(), async request(module, action, payload = {}) {
-    socket.send(JSON.stringify({ type: "module_request", module, action, payload }));
-    const reply = await read();
-    assert.equal(reply.type, "module_response", JSON.stringify(reply));
-    return reply.payload;
+  return { socket, closed, read };
+}
+/**
+ * Node 版は起動の直後に、つながったばかりの接続をまれに切る (C++ 版では起きていない)。
+ * Node 版のときだけ、利用側と同じくつなぎ直して送り直す。C++ 版が切ったら失敗にする。
+ */
+let reconnects = 0;
+const mayReconnect = (reply, tries) => reply.type === "closed" && running.version === "node" && tries < 3 && ++reconnects > 0;
+async function connect(path, token) {
+  let link;
+  const establish = async () => {
+    for (let tries = 0; ; ++tries) {
+      link = await openSocket(path, token);
+      const first = await link.read();
+      if (mayReconnect(first, tries)) continue;
+      assert.equal(first.type, "connected", JSON.stringify(first));
+      return;
+    }
+  };
+  await establish();
+  return { get closed() { return link.closed; }, close: () => link.socket.close(), async request(module, action, payload = {}) {
+    for (let tries = 0; ; ++tries) {
+      link.socket.send(JSON.stringify({ type: "module_request", module, action, payload }));
+      const reply = await link.read();
+      if (mayReconnect(reply, tries)) { await establish(); continue; }
+      assert.equal(reply.type, "module_response", JSON.stringify(reply));
+      return reply.payload;
+    }
   } };
 }
 
@@ -216,7 +235,7 @@ const resident = (running) => running.version === "native"
   ? docker("stats", "--no-stream", "--format", "{{.MemUsage}}", "rh-cernere").split(" / ")[0]
   : (Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${running.child.pid}/status`, "utf8"))[1]) / 1024).toFixed(1) + "MiB";
 
-let running, frontend;
+let frontend;
 try {
   running = await start("node");
   frontend = launch("web", process.execPath, ["serve/index.mjs"], join(options.node, "frontend"), { PATH: process.env.PATH, HOST: "127.0.0.1", PORT: String(WEB), VITE_BACKEND_URL: backend });
