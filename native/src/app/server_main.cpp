@@ -1,9 +1,12 @@
 // cernere-server: C++ 版の常駐サーバ (段階 1 の範囲は PORTING.md §5)。
 // 起動順は index.ts に合わせる: 設定 (足りなければ拒否) → Postgres / Redis の疎通 → 待受。
 // migration は起動時には流さない (cernere-migrate を先に。Node 版との並行稼働中に二重に適用しないため)。
+// `cernere-server --check` は、同じ設定で起動できるかを点検して終わる (何も書かず、待ち受けもしない)。
 
 #include <chrono>
+#include <iostream>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 #include "app/background.hpp"
@@ -18,6 +21,7 @@
 #include "app/oidc_clients.hpp"
 #include "app/oidc_keys.hpp"
 #include "app/onsite.hpp"
+#include "app/preflight.hpp"
 #include "app/session_registry.hpp"
 #include "app/session_store.hpp"
 #include "app/vob.hpp"
@@ -25,11 +29,44 @@
 #include "app/ws_server.hpp"
 #include "core/log.hpp"
 #include "core/time.hpp"
+#include "io/migrate.hpp"
 #include "io/pg.hpp"
 #include "io/redis.hpp"
 
-int main() {
-	using namespace cr;
+namespace {
+
+using namespace cr;
+
+int check() {
+	const auto say = [](const std::string& line) { std::cout << line << std::endl; };
+	try {
+		const auto env = core::process_env();
+		const app::Config config = app::load_config(env);
+		const auto mail = app::make_ses_sender(config);
+		io::PgPoolOptions options;
+		options.max_connections = 1;
+		io::PgPool db(config.database_url, options);
+		io::Redis redis(io::parse_redis_url(config.redis_url, config.redis_db));
+		if (config.workload_tls) {
+			app::SessionStore sessions(redis, db, config);
+			const app::workload::WorkloadListener certificate(db, sessions, config); // 証明書と鍵を読むだけ
+		}
+		return app::preflight(config, env, db, [&redis] { return redis.ping(); }, io::resolve_migrations_dir(std::filesystem::current_path()), mail, say) ? 0 : 1;
+	} catch (const std::exception& e) {
+		say(std::string("error settings: ") + e.what());
+		say("check failed");
+		return 1;
+	}
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+	if (argc == 2 && std::string_view(argv[1]) == "--check") return check();
+	if (argc != 1) {
+		std::cerr << "usage: cernere-server [--check]\n";
+		return 64;
+	}
 	std::optional<app::FileLogs> logs; // 起動の失敗の行もファイルに残す
 	try {
 		logs.emplace(core::process_env());

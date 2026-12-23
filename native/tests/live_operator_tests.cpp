@@ -4,6 +4,8 @@
 #include <fstream>
 
 #include "app/operator_tools.hpp"
+#include "app/preflight.hpp"
+#include "io/migrate.hpp"
 #include "core/bcrypt.hpp"
 #include "live_world.hpp"
 
@@ -169,4 +171,46 @@ LAPILLI_TEST("同じ PC の口へは実際の通信で届き、ほかへは送�
 		                 }),
 		                 std::string("400 Only the loopback endpoint is allowed"));
 	}
+}
+
+LAPILLI_TEST("起動の前の点検は、何も書かずに足りないものを並べる") {
+	auto& w = world();
+	const std::filesystem::path migrations = test::env_or_empty("CR_MIGRATIONS_DIR");
+	app::Config config = w.config;
+	std::string out;
+	const auto check = [&](const std::string& skip, bool redis = true) {
+		out.clear();
+		const core::EnvSource settings = [&skip](const std::string& name) -> std::optional<std::string> {
+			if (name == "CERNERE_MIGRATIONS_SKIP") return skip;
+			if (name == "CERNERE_SMTP_HOST") return "smtp.example.test";
+			return std::nullopt;
+		};
+		return app::preflight(config, settings, w.db, [redis] { return redis; }, migrations, {}, [&out](const std::string& line) { out += line + "\n"; });
+	};
+	const auto count = [&](const std::string& table) { return *w.db.query("SELECT count(*)::text AS n FROM " + table).at(0, "n"); };
+	const auto has = [&](const std::string& text) { return out.find(text) != std::string::npos; };
+	const auto secret = core::secret_box::decode_key(std::string(32, 'k'));
+	config.secret_key = secret;
+
+	w.db.query("DELETE FROM oidc_signing_keys");
+	const auto applied = count("_migrations");
+	LAPILLI_CHECK(check(kFreshDbSkip) && has("ok    migrations: none pending") && has("no signing key yet") && has("CERNERE_SMTP_* is set but not used"));
+	LAPILLI_CHECK(count("oidc_signing_keys") == "0"); // 点検では鍵を作らない
+	LAPILLI_CHECK(check("") && has("warn  migrations: 5 pending (075_"));
+	LAPILLI_CHECK(!check("no-such-group") && has("error database: CERNERE_MIGRATIONS_SKIP"));
+	LAPILLI_CHECK(!check(kFreshDbSkip, false) && has("error redis: not reachable") && has("check failed"));
+
+	app::OidcKeys::load(w.db, config); // 最初の起動で作られる鍵
+	LAPILLI_CHECK(check(kFreshDbSkip) && has("stored signing key is readable"));
+	config.secret_key.reset();
+	LAPILLI_CHECK(!check(kFreshDbSkip) && has("error oidc: stored signing key is not readable"));
+	config.secret_key = secret;
+	LAPILLI_CHECK(count("oidc_signing_keys") == "1" && count("_migrations") == applied);
+
+	// 改名の前の記録だけがある DB でも、流し直すことにはならない。
+	const auto renames = io::renamed_migrations_in(migrations);
+	LAPILLI_CHECK(!renames.empty());
+	w.db.query("UPDATE _migrations SET version = $1 WHERE version = $2", {renames[0].first, renames[0].second});
+	LAPILLI_CHECK(check(kFreshDbSkip) && has("ok    migrations: none pending"));
+	w.db.query("UPDATE _migrations SET version = $2 WHERE version = $1", {renames[0].first, renames[0].second});
 }
