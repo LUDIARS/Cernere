@@ -79,3 +79,34 @@ jobs:
             echo '::error::live tests were skipped'
             exit 1
           fi
+
+  # コンテナを作り、Node 版との入れ替えを通しで動かす (native/deploy/CUTOVER.md)。
+  # 作った image はこのジョブの中だけで使い、どこにも送らない。
+  container:
+    name: container and cutover rehearsal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.14.1'
+
+      - name: Every setting the server reads is passed to the container
+        run: sh native/deploy/check-env-names.sh
+
+      - name: Build the container
+        run: docker build -f native/Dockerfile -t cernere-native --build-arg CERNERE_REVISION=${{ github.sha }} .
+
+      # compile-check.yml と同じ手順。
+      - name: Build the Node version
+        run: |
+          (cd lib/vestigium && npm ci --ignore-scripts && npm run build)
+          (cd server && npm ci --include=dev --ignore-scripts && npm run build)
+          (cd frontend && npm ci && npm run build)
+
+      - name: Rehearse the cutover and the rollback
+        run: CERNERE_IMAGE=$(docker image inspect -f '{{.Id}}' cernere-native) node native/deploy/rehearsal.mjs --node "$PWD"

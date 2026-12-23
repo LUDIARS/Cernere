@@ -2,6 +2,7 @@
 # C++ 版の Cernere をコンテナで動かす。Excubitor が起動する 1 つのプロセスとして振る舞う (前面で動き、SIGTERM で止まる)。
 #
 #   CERNERE_IMAGE=<image の ID か digest> sh native/deploy/cernere-container.sh serve    migration を流してから起動する
+#   CERNERE_IMAGE=... sh native/deploy/cernere-container.sh check                       設定の点検だけ (書き込まず、待ち受けもしない)
 #   CERNERE_IMAGE=... sh native/deploy/cernere-container.sh migrate                     migration だけ
 #   CERNERE_IMAGE=... sh native/deploy/cernere-container.sh admin <cernere-admin の引数>
 #
@@ -83,7 +84,8 @@ case $command in
     launch=exec # この sh を docker に置き換える。届いた SIGTERM は docker がコンテナへ伝える
     run "$name" cernere-server
     ;;
+  check) run "$name-check" cernere-server --check ;;
   migrate) run "$name-migrate" cernere-migrate /app/migrations ;;
   admin) run "$name-admin-$$" cernere-admin "$@" ;;
-  *) echo "usage: $0 serve | migrate | admin <arguments>" >&2; exit 64 ;;
+  *) echo "usage: $0 serve | check | migrate | admin <arguments>" >&2; exit 64 ;;
 esac

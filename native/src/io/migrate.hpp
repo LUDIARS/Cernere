@@ -59,4 +59,7 @@ std::set<std::string> skipped_migrations_from(const std::filesystem::path& dir, 
 MigrateResult run_migrations(Database& db, const std::filesystem::path& dir, const MigrateLog& log,
                              const std::set<std::string>& skip = {});
 
+/** まだ適用していない version (適用する順)。DB は読むだけ。飛ばす分は除き、改名した分は旧い記録も適用済みとして数える。 */
+std::vector<std::string> pending_migrations(Database& db, const std::filesystem::path& dir, const std::set<std::string>& skip = {});
+
 } // namespace cr::io

@@ -155,6 +155,7 @@ add_library(cr_app STATIC
   src/app/notify.cpp
   src/app/glab.cpp
   src/app/operator_tools.cpp
+  src/app/preflight.cpp
   src/app/site_data.cpp
   src/app/vob.cpp
   src/app/workload.cpp

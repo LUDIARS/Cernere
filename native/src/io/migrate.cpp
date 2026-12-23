@@ -253,4 +253,21 @@ MigrateResult run_migrations(Database& db, const fs::path& dir, const MigrateLog
 	return result;
 }
 
+std::vector<std::string> pending_migrations(Database& db, const fs::path& dir, const std::set<std::string>& skip) {
+	std::set<std::string> done = skip;
+	if (db.query("SELECT to_regclass('public._migrations')::text AS name").at(0, "name")) {
+		const auto rows = db.query("SELECT version FROM _migrations");
+		for (std::size_t i = 0; i < rows.size(); ++i) done.insert(rows.at(i, "version").value_or(""));
+	}
+	for (const auto& [from, to] : renamed_migrations_in(dir)) {
+		if (done.count(from) != 0) done.insert(to);
+	}
+	std::vector<std::string> pending;
+	for (const auto& file : list_migration_files(dir)) {
+		auto version = core::sql::migration_version(file);
+		if (done.count(version) == 0) pending.push_back(std::move(version));
+	}
+	return pending;
+}
+
 } // namespace cr::io

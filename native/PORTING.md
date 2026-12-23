@@ -741,7 +741,10 @@ Portus の `fetch` のみをテスト用定義に差し替える。実 IMDS・�
 
 ### 6.1 切り替える前に要ること
 
-- **動かす場所**: Linux だけ (§7-10)。C++ 版の配布の形 (コンテナの image など) はまだ作っていない。
+手順・戻し方・設定の一覧・決めることは [deploy/CUTOVER.md](deploy/CUTOVER.md)。Node 版との入れ替えの通し稽古は CI で毎回動く。
+
+- **動かす場所**: Linux だけ (§7-10)。コンテナ (`native/Dockerfile`) にして、Excubitor から `deploy/cernere-container.sh serve` で起動する。
+- **点検**: `cernere-server --check` が、設定・DB・Redis・migration・署名鍵を書き込まずに確かめる。
 - **設定**: 名前は Node 版と同じ。`CERNERE_SMTP_*`・`CERNERE_MAIL_FROM`・`CERNERE_DEV_LOG` は読まない。メールは `AWS_SES_ENABLED`・`AWS_SES_FROM_EMAIL`・
   `AWS_REGION` と §7-4 の資格情報で SES へ送る。無ければメールでの確認は使えない。
 - **migration**: 起動時に適用しない。`cernere-migrate` を先に流す。

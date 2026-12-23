@@ -2,6 +2,7 @@
 //
 //   CERNERE_IMAGE=<image> node native/deploy/rehearsal.mjs --node <Node 版と画面をビルド済みの checkout>
 //
+// 先に、動いている Node 版の隣で C++ 版の点検 (check) を流す。
 // Node 版 → C++ 版 (コンテナ) → Node 版 → C++ 版 の順に入れ替え、その度に次を確かめる:
 //   前の版が出したログイン・token・接続・データを次の版が続きとして使えること、新しいログイン、鍵の公開、止まる時間。
 // 画面の配信 (frontend/serve) は動かしたままにする。本番と同じく、利用者の要求はここを通る。
@@ -31,7 +32,7 @@ const quiet = (run) => { try { run(); } catch { /* 無ければそのまま */ }
 
 // ── 使い捨ての DB と設定 (値はこの場で作る) ──
 const secrets = { pg: randomBytes(12).toString("hex"), redis: randomBytes(12).toString("hex") };
-const cleanup = () => { for (const name of ["rh-cernere", "rh-cernere-migrate", "rh-pg", "rh-redis"]) quiet(() => docker("rm", "-f", name)); };
+const cleanup = () => { for (const name of ["rh-cernere", "rh-cernere-migrate", "rh-cernere-check", "rh-pg", "rh-redis"]) quiet(() => docker("rm", "-f", name)); };
 cleanup();
 docker("run", "-d", "--name", "rh-pg", "-p", `127.0.0.1:${PG}:5432`, "-e", "POSTGRES_USER=cernere", "-e", `POSTGRES_PASSWORD=${secrets.pg}`, "-e", "POSTGRES_DB=cernere", "postgres:17-alpine");
 docker("run", "-d", "--name", "rh-redis", "-p", `127.0.0.1:${REDIS}:6379`, "redis:7-alpine", "redis-server", "--requirepass", secrets.redis, "--appendonly", "yes");
@@ -222,6 +223,17 @@ try {
   await sleep(500);
   await seed();
   const initial = state();
+  // Node 版が動いたまま、同じ設定で点検できる。何も書かず、パスワードの違いも見つける。
+  const check = async (env) => {
+    const child = launch("check", "sh", [join(root, "native/deploy/cernere-container.sh"), "check"], root, { ...settings, ...env, CERNERE_IMAGE: process.env.CERNERE_IMAGE, CERNERE_CONTAINER_NAME: "rh-cernere" });
+    return { code: await child.done, output: outputs.check };
+  };
+  const passed = await check({});
+  assert(passed.code === 0 && /migrations: none pending/.test(passed.output) && /stored signing key is readable/.test(passed.output), passed.output);
+  const wrong = await check({ DATABASE_URL: settings.DATABASE_URL.replace(secrets.pg, "wrong-password") });
+  assert(wrong.code !== 0 && /error database/.test(wrong.output) && !wrong.output.includes("wrong-password"), wrong.output);
+  assert.equal(state(), initial);
+  console.log("ok check runs beside node");
   const steps = ["node", "native", "node", "native"];
   let open;
   for (const [index, version] of steps.entries()) {
