@@ -248,7 +248,8 @@ LAPILLI_TEST("資格と許可が揃わなければ発行しない") {
 		LAPILLI_CHECK((r.status == 403 && r.body == Json{{"error", "Workload grant unavailable"}}));
 	}
 	LAPILLI_CHECK(world().db.query("SELECT 1 FROM workload_tokens").empty());
-	for (const auto& s : lapilli::json::parse(workload_samples).at("requests")) {
+	const auto samples = lapilli::json::parse(workload_samples);
+	for (const auto& s : samples.at("requests")) {
 		const auto r = post("/api/workload/" + s.at("kind").get<std::string>(), s.at("payload"));
 		LAPILLI_CHECK_EQ(r.status, s.at("ok") == true ? 401 : 400); // 形が正しければ資格で断る
 		if (r.status == 400) LAPILLI_CHECK((r.body == Json{{"error", "Invalid workload request"}}));
