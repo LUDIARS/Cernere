@@ -178,6 +178,7 @@ Config load_config(const core::EnvSource& env) {
 	c.github = load_oauth_client(env, "GITHUB", c.github);
 	c.google = load_oauth_client(env, "GOOGLE", c.google);
 	c.discord = load_oauth_client(env, "DISCORD", c.discord);
+	c.discord_alert_bot_token = core::env_string(env, "CERNERE_DISCORD_ALERT_BOT_TOKEN", std::string());
 	c.google_hosted_domains = core::env_string(env, "GOOGLE_OIDC_HOSTED_DOMAINS", std::string());
 	return c;
 }

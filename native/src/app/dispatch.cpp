@@ -152,10 +152,6 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
 			}
 		}
 		// 未移植の操作では proof を消費しない (execute が 501 で断る)。proof は監査の params に入れない。
-		if (module == "login_alert" && action == "start" && payload.is_object() && payload.value("channel", Json()) == "discord" &&
-		    implements(module, action)) {
-			throw AppError(501, "Discord delivery is not available in this server build");
-		}
 		if (implements(module, action)) {
 			if (const auto target = ws_proof_target(user_id, module, action, payload)) {
 				if (user_id.empty() || session_id.empty()) throw AppError(403, "Action authentication required");

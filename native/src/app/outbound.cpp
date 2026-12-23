@@ -11,6 +11,8 @@ Outbound make_outbound() {
 		if (!request.url.starts_with("https://")) throw std::invalid_argument("Outbound requests must use https");
 		portus::FetchRequest req;
 		req.method = request.method;
+		// GitHub と Discord の API は User-Agent の無い要求を断る。
+		req.headers.push_back({"User-Agent", "Cernere"});
 		for (const auto& [name, value] : request.headers) req.headers.push_back({name, value});
 		req.body = request.body;
 		req.timeout_ms = request.timeout_ms;

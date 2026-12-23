@@ -13,6 +13,7 @@
 #include "app/mfa.hpp"
 #include "app/oauth_link.hpp"
 #include "app/oidc_http.hpp"
+#include "app/vob.hpp"
 #include "core/client_ip.hpp"
 #include "core/time.hpp"
 #include "lapilli/http/common.hpp"
@@ -222,6 +223,30 @@ void handle_oidc_request(const std::shared_ptr<WsServer::Impl>& server, Request&
 	});
 }
 
+bool is_vob_route(const Request& request) {
+	return (request.method == "POST" && request.path == "/api/discord/vob/interactions") || (request.method == "GET" && request.path == "/api/vob/shared-members");
+}
+
+void handle_vob(const std::shared_ptr<WsServer::Impl>& server, Request&& request, const lapilli::http::Responder& responder) {
+	auto shared = std::make_shared<Request>(std::move(request));
+	asio::post(server->pool(), [server, shared, responder] {
+		const auto& deps = server->deps;
+		Response res;
+		try {
+			res = json_response(deps.config, 200,
+			                    shared->method == "POST"
+			                        ? vob::interactions(deps.db, deps.config, deps.external, header_or_empty(*shared, "x-signature-ed25519"),
+			                                            header_or_empty(*shared, "x-signature-timestamp"), shared->body)
+			                        : vob::shared_members(deps.db, deps.config, header_or_empty(*shared, "authorization")));
+		} catch (const std::exception& error) {
+			const auto failure = classify_error(error, deps.config.is_development);
+			res = json_response(deps.config, failure.status, Json{{"error", failure.message}});
+		}
+		res.headers.emplace_back("Cache-Control", "no-store");
+		responder.send(std::move(res));
+	});
+}
+
 } // namespace
 
 void handle_request(const std::shared_ptr<WsServer::Impl>& server, Request&& request, lapilli::http::Responder responder) {
@@ -235,6 +260,10 @@ void handle_request(const std::shared_ptr<WsServer::Impl>& server, Request&& req
 	}
 	if (request.method == "GET" && oauth_link::is_route(request.path)) {
 		handle_oauth(server, request, responder);
+		return;
+	}
+	if (is_vob_route(request)) {
+		handle_vob(server, std::move(request), responder);
 		return;
 	}
 	if (auto action = routed_action(request)) {

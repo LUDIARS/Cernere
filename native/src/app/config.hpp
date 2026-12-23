@@ -73,6 +73,8 @@ struct Config {
 	OAuthClient discord{{}, {}, "http://localhost:8080/auth/discord/callback"};
 	/** GOOGLE_OIDC_HOSTED_DOMAINS (カンマ区切り)。使うときに形を確かめる。 */
 	std::string google_hosted_domains;
+	/** ログイン通知の DM を送る Bot (CERNERE_DISCORD_ALERT_BOT_TOKEN)。無ければ Discord へは送れない。 */
+	std::string discord_alert_bot_token;
 };
 
 /** 環境変数から読む。足りない・不正なら core::ConfigError (起動を拒否する)。 */

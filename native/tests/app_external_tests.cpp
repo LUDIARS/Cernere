@@ -201,7 +201,7 @@ LAPILLI_TEST("外への通信は https だけで、時間と大きさの上限�
 	const auto response = fetch(request);
 	LAPILLI_CHECK(response.ok() && response.json()->at("ok") == true);
 	LAPILLI_CHECK_EQ(response.header("Cache-Control"), std::string("max-age=1"));
-	LAPILLI_CHECK(seen && seen->method == "POST" && seen->body == "b" && seen->headers == portus::HeaderList({{"X-A", "1"}}));
+	LAPILLI_CHECK(seen && seen->method == "POST" && seen->body == "b" && seen->headers == portus::HeaderList({{"User-Agent", "Cernere"}, {"X-A", "1"}}));
 	LAPILLI_CHECK(seen->timeout_ms == 10'000 && seen->max_response_bytes == 1024 * 1024 && !seen->return_redirects && seen->ca_file.empty());
 	seen.reset();
 	request.url = "http://a.example/x";

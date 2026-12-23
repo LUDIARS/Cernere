@@ -577,7 +577,7 @@ Json revoke_all(CommandContext &ctx, const Json &) {
 	return Json{{"revoked", count}};
 }
 
-// notify/alert-targets.ts. The SES start command is registered separately in alert_mail.cpp.
+// notify/alert-targets.ts. start (確認番号の送信) は notify.cpp。
 Json alert_list(CommandContext &ctx, const Json &) {
 	auto links = ctx.db.query("SELECT discord_id,google_verified_email FROM users WHERE id=$1", {ctx.user_id});
 	if (links.empty()) throw AppError(401, "User not found");
@@ -715,7 +715,7 @@ void register_commands(Dispatcher& d) {
 	d.add("user_access", "withdraw", user_access_withdraw);
 	d.add("user_access", "list", user_access_list);
 
-	d.declare_module("login_alert", "Unknown login_alert action", false, {"start"});
+	d.declare_module("login_alert", "Unknown login_alert action", false, {});
 	d.add("login_alert", "list", alert_list);
 	d.add("login_alert", "remove", [](CommandContext &ctx, const Json &p) { return alert_change(ctx, p, true); });
 	d.add("login_alert", "verify", [](CommandContext &ctx, const Json &p) { return alert_change(ctx, p, false); });
