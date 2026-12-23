@@ -227,7 +227,7 @@ Settings load_settings(io::Database& db, const Config& config) {
 std::optional<VobConfig> load_config(io::Database& db, const Config& config) { return parse_config(load_settings(db, config), config.frontend_url); }
 
 void register_commands(Dispatcher& d, External& external) {
-	d.declare_module("discord_bot", "Unknown discord_bot action", false, {});
+	d.declare_module("discord_bot", "Unknown discord_bot action", false);
 	const auto admin = [&d](const std::string& action, CommandHandler handler) {
 		d.add("discord_bot", action, [action, handler = std::move(handler)](CommandContext& ctx, const Json& p) {
 			if (!is_effective_admin(ctx.db, ctx.user_id)) throw AppError(403, "System admin required");

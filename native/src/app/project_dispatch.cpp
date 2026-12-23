@@ -18,18 +18,10 @@ void ProjectDispatcher::add(const std::string& module, const std::string& action
 	handlers_[module + "." + action] = std::move(handler);
 }
 
-void ProjectDispatcher::add_unported(const std::string& module, const std::string& action) {
-	if (action.empty()) unported_modules_.insert(module);
-	else unported_.insert(module + "." + action);
-}
-
 Json ProjectDispatcher::dispatch(ProjectCommandContext& ctx, const std::string& module, const std::string& action,
                                  const Json& payload) const {
 	const std::string name = module + "." + action;
 	if (const auto it = handlers_.find(name); it != handlers_.end()) return it->second(ctx, payload);
-	if (unported_.count(name) != 0 || unported_modules_.count(module) != 0) {
-		throw AppError(501, "command '" + name + "' is not available in this server build");
-	}
 	throw AppError(400, "Unknown command: " + name + " (project: " + ctx.project_key + ")");
 }
 

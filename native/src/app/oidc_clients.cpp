@@ -242,7 +242,7 @@ void register_client_commands(Dispatcher& d, const OidcKeys& keys) {
 			return handler(ctx, p);
 		});
 	};
-	d.declare_module("oidc_client", "Unknown oidc_client action", true, {});
+	d.declare_module("oidc_client", "Unknown oidc_client action", true);
 	admin("oidc_client", "list", [](CommandContext& ctx, const Json&) {
 		Json out = Json::array();
 		for (const auto& row : ctx.db.query("SELECT client_id FROM oidc_clients ORDER BY created_at, client_id").rows) {
@@ -260,7 +260,7 @@ void register_client_commands(Dispatcher& d, const OidcKeys& keys) {
 	admin("oidc_client", "disable", [](CommandContext& ctx, const Json& p) { return set_active(ctx, p, false); });
 	admin("oidc_client", "update_consent", update_consent);
 
-	d.declare_module("oidc_keys", "Unknown oidc_keys action", true, {});
+	d.declare_module("oidc_keys", "Unknown oidc_keys action", true);
 	admin("oidc_keys", "status", [&keys](CommandContext&, const Json&) { return keys.status(); });
 }
 

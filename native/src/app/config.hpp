@@ -16,6 +16,14 @@
 
 namespace cr::app {
 
+/** workload 専用の TLS の待受 (CERNERE_TLS_CERT_FILE・CERNERE_TLS_KEY_FILE・CERNERE_WORKLOAD_TLS_PORT)。 */
+struct WorkloadTls {
+	std::string cert_file, key_file;
+	int port = 0;
+};
+/** 3 つとも無ければ nullopt。一部だけ・不正なポート・ふつうの待受と同じポートは ConfigError。 */
+std::optional<WorkloadTls> read_workload_tls(const core::EnvSource& env, int listen_port);
+
 /** GLab の在籍管理 (CERNERE_GLAB_*)。GitHub の値が 1 つでも欠けていれば、記録だけ行い反映は保留する。 */
 struct GlabConfig {
 	struct Github {
@@ -87,6 +95,7 @@ struct Config {
 	/** ログイン通知の DM を送る Bot (CERNERE_DISCORD_ALERT_BOT_TOKEN)。無ければ Discord へは送れない。 */
 	std::string discord_alert_bot_token;
 	std::optional<GlabConfig> glab;
+	std::optional<WorkloadTls> workload_tls;
 };
 
 /** 環境変数から読む。足りない・不正なら core::ConfigError (起動を拒否する)。 */

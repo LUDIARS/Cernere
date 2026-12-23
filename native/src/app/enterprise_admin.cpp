@@ -215,7 +215,7 @@ void register_admin_commands(Dispatcher& d) {
 			}
 		});
 	};
-	d.declare_module("enterprise", "Unknown enterprise administration action", false, {});
+	d.declare_module("enterprise", "Unknown enterprise administration action", false);
 	admin("list", [](CommandContext& ctx, const Json&) { return list(ctx); });
 	admin("save_connection", save_connection);
 	admin("save_identity", save_identity);

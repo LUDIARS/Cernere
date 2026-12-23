@@ -15,6 +15,7 @@
 #include "app/oauth_link.hpp"
 #include "app/oidc_http.hpp"
 #include "app/vob.hpp"
+#include "app/workload.hpp"
 #include "core/client_ip.hpp"
 #include "core/time.hpp"
 #include "lapilli/http/common.hpp"
@@ -273,6 +274,10 @@ void handle_request(const std::shared_ptr<WsServer::Impl>& server, Request&& req
 	}
 	if (request.method == "GET" && oauth_link::is_route(request.path)) {
 		handle_oauth(server, request, responder);
+		return;
+	}
+	if (workload::is_route(request)) {
+		responder.send(workload::refuse_plain(server->deps.config));
 		return;
 	}
 	if (const auto integration = integration_for(request)) {

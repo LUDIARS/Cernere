@@ -461,7 +461,7 @@ std::vector<std::string> without_denied_scopes(io::Database &db, const std::stri
 void register_consent(Dispatcher &d) {
 	for (std::string op : {"list_optouts", "optout", "remove_optout"})
 		d.add("managed_project", op, [op](CommandContext &ctx, const Json &p) { return module_optouts(ctx, p, op); });
-	d.declare_module("consent", "Unknown consent action", true, {});
+	d.declare_module("consent", "Unknown consent action", true);
 	for (std::string op : {"list", "get", "decide", "revoke"})
 		d.add("consent", op, [op](CommandContext &ctx, const Json &p) { return command(ctx, p, op); });
 }

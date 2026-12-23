@@ -725,7 +725,7 @@ void revoke_token(Context& ctx, const std::string& client_id, const std::optiona
 }
 
 void register_mcp_commands(Dispatcher& d) {
-	d.declare_module("mcp_connector", "Unknown mcp_connector action", false, {});
+	d.declare_module("mcp_connector", "Unknown mcp_connector action", false);
 	const auto admin = [&d](const char* action, CommandHandler handler) {
 		d.add("mcp_connector", action, [handler = std::move(handler)](CommandContext& ctx, const Json& p) {
 			if (!is_effective_admin(ctx.db, ctx.user_id)) throw AppError(403, "System admin required");
@@ -737,11 +737,11 @@ void register_mcp_commands(Dispatcher& d) {
 	admin("update_permissions", update_permissions);
 	admin("set_active", set_active);
 
-	d.declare_module("mcp_grant", "Unknown mcp_grant action", false, {});
+	d.declare_module("mcp_grant", "Unknown mcp_grant action", false);
 	d.add("mcp_grant", "list", list_grants);
 	d.add("mcp_grant", "revoke", revoke_user_grant);
 
-	d.declare_module("mcp_device", "Unknown mcp_device action", false, {});
+	d.declare_module("mcp_device", "Unknown mcp_device action", false);
 	d.add("mcp_device", "register", register_device);
 	d.add("mcp_device", "revoke", revoke_device);
 	d.add("mcp_device", "list", list_devices);

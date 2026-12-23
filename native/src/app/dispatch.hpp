@@ -36,12 +36,10 @@ public:
 
 	void add(const std::string& module, const std::string& action, CommandHandler handler);
 	/**
-	 * 移植済みモジュールの未知のアクションを Node 版と同じ 400 で断る。
+	 * 知らないアクションを Node 版と同じ 400 で断る。add する module には必ず要る。
 	 * unknown_message は Node 版の文言、append_action なら末尾に ": <action>" を付ける。
-	 * unported は Node 版にあって未移植のアクション (501 で断る)。
 	 */
-	void declare_module(const std::string& module, std::string unknown_message, bool append_action,
-	                    std::vector<std::string> unported);
+	void declare_module(const std::string& module, std::string unknown_message, bool append_action);
 	void set_presence(const SessionRegistry* registry) { presence_ = registry; }
 	void set_project_registry(ProjectRegistry* projects) { projects_ = projects; }
 	[[nodiscard]] bool has_module(const std::string& module) const;
@@ -64,7 +62,6 @@ private:
 	struct ModuleSpec {
 		std::string unknown_message;
 		bool append_action = false;
-		std::set<std::string> unported;
 	};
 	std::map<std::string, std::map<std::string, CommandHandler>> handlers_;
 	std::map<std::string, ModuleSpec> specs_;
