@@ -115,14 +115,19 @@ async function openSocket(path, token) {
  * Node 版のときだけ、利用側と同じくつなぎ直して送り直す。C++ 版が切ったら失敗にする。
  */
 let reconnects = 0;
-const mayReconnect = (reply, tries) => reply.type === "closed" && running.version === "node" && tries < 3 && ++reconnects > 0;
+async function mayReconnect(reply, tries) {
+  if (reply.type !== "closed" || running.version !== "node" || tries >= 20) return false;
+  ++reconnects;
+  await sleep(250); // 続けてつなぐと、また切られることがある
+  return true;
+}
 async function connect(path, token) {
   let link;
   const establish = async () => {
     for (let tries = 0; ; ++tries) {
       link = await openSocket(path, token);
       const first = await link.read();
-      if (mayReconnect(first, tries)) continue;
+      if (await mayReconnect(first, tries)) continue;
       assert.equal(first.type, "connected", JSON.stringify(first));
       return;
     }
@@ -132,7 +137,7 @@ async function connect(path, token) {
     for (let tries = 0; ; ++tries) {
       link.socket.send(JSON.stringify({ type: "module_request", module, action, payload }));
       const reply = await link.read();
-      if (mayReconnect(reply, tries)) { await establish(); continue; }
+      if (await mayReconnect(reply, tries)) { await establish(); continue; }
       assert.equal(reply.type, "module_response", JSON.stringify(reply));
       return reply.payload;
     }
@@ -281,6 +286,7 @@ try {
 } catch (error) {
   for (const [label, text] of Object.entries(outputs)) writeFileSync(join(work, label + ".log"), text);
   console.error(`failed: ${error.stack}\nlogs: ${work}`);
+  if (running) console.error(`last output of ${running.version}:\n${outputs[running.version].split("\n").slice(-20).join("\n")}`); // 秘密は使い捨て
   process.exitCode = 1;
 } finally {
   if (running) { running.child.kill("SIGTERM"); await Promise.race([running.child.done, sleep(15_000)]); }
