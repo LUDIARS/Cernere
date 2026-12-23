@@ -47,6 +47,7 @@ struct World {
 	app::ProjectRegistry projects;
 	app::ProjectDispatcher project_dispatcher;
 	std::unique_ptr<app::Dispatcher> dispatcher;
+	std::unique_ptr<app::glab::Runtime> glab; // prepare で作れば webhook が使える
 	std::unique_ptr<app::WsServer> server;
 	unsigned short port = 0;
 
@@ -69,7 +70,7 @@ struct World {
 		app::register_project_ws_commands(project_dispatcher);
 		if (prepare) prepare(*this);
 		server = std::make_unique<app::WsServer>(
-		    app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, {}, nullptr, &external});
+		    app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, {}, nullptr, &external, glab.get()});
 		port = server->listen("127.0.0.1", 0);
 		server->start();
 	}

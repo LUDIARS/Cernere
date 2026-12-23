@@ -11,6 +11,7 @@
 #include "app/ses.hpp"
 #include "app/dispatch.hpp"
 #include "app/external.hpp"
+#include "app/glab.hpp"
 #include "app/identity.hpp"
 #include "app/notify.hpp"
 #include "app/oidc_clients.hpp"
@@ -64,10 +65,12 @@ int main() {
 		const app::notify::Notifier notifier{db, config, &registry, mail, external.fetch};
 		app::notify::register_alert_start(dispatcher, notifier);
 		app::vob::register_commands(dispatcher, external);
+		app::glab::Runtime glab(config, external.fetch);
+		app::glab::register_commands(dispatcher, glab);
 		app::ProjectDispatcher project_dispatcher;
 		app::register_project_ws_commands(project_dispatcher);
 
-		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, mail, &oidc_keys, &external});
+		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, mail, &oidc_keys, &external, &glab});
 		const auto port = static_cast<unsigned short>(config.listen_port);
 		if (config.listen_hosts.empty()) {
 			server.listen("0.0.0.0", port);

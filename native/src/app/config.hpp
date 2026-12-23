@@ -16,6 +16,17 @@
 
 namespace cr::app {
 
+/** GLab の在籍管理 (CERNERE_GLAB_*)。GitHub の値が 1 つでも欠けていれば、記録だけ行い反映は保留する。 */
+struct GlabConfig {
+	struct Github {
+		std::string org, app_id, installation_id, private_key_pem, webhook_secret, student_team, alumni_team;
+	};
+	std::string organization_id;
+	std::optional<Github> github;
+};
+/** 組織の ID が無い・UUID でないなら nullopt (機能ごと無効)。 */
+std::optional<GlabConfig> read_glab_config(const core::EnvSource& env);
+
 struct Config {
 	std::string database_url;
 	std::string redis_url;
@@ -75,6 +86,7 @@ struct Config {
 	std::string google_hosted_domains;
 	/** ログイン通知の DM を送る Bot (CERNERE_DISCORD_ALERT_BOT_TOKEN)。無ければ Discord へは送れない。 */
 	std::string discord_alert_bot_token;
+	std::optional<GlabConfig> glab;
 };
 
 /** 環境変数から読む。足りない・不正なら core::ConfigError (起動を拒否する)。 */

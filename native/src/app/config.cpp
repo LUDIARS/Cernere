@@ -1,5 +1,7 @@
 #include "app/config.hpp"
 
+#include <regex>
+
 #include "core/client_ip.hpp"
 #include "lapilli/text.hpp"
 #include "lapilli/crypto.hpp"
@@ -178,9 +180,30 @@ Config load_config(const core::EnvSource& env) {
 	c.github = load_oauth_client(env, "GITHUB", c.github);
 	c.google = load_oauth_client(env, "GOOGLE", c.google);
 	c.discord = load_oauth_client(env, "DISCORD", c.discord);
+	c.glab = read_glab_config(env);
 	c.discord_alert_bot_token = core::env_string(env, "CERNERE_DISCORD_ALERT_BOT_TOKEN", std::string());
 	c.google_hosted_domains = core::env_string(env, "GOOGLE_OIDC_HOSTED_DOMAINS", std::string());
 	return c;
+}
+
+std::optional<GlabConfig> read_glab_config(const core::EnvSource& env) {
+	const auto value = [&env](const char* key, const char* fallback = "") { return lapilli::text::js_trim(env(key).value_or(fallback)); };
+	static const std::regex uuid("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", std::regex::icase);
+	static const std::regex slug("[A-Za-z0-9][A-Za-z0-9._-]{0,99}");
+	GlabConfig out{value("CERNERE_GLAB_ORGANIZATION_ID"), {}};
+	if (!std::regex_match(out.organization_id, uuid)) return std::nullopt;
+	// Vault や環境変数では、改行を \n の 2 文字で渡すことがある。
+	std::string pem = env("CERNERE_GLAB_GITHUB_APP_PRIVATE_KEY").value_or("");
+	for (std::size_t at = 0; (at = pem.find("\\n", at)) != std::string::npos; ++at) pem.replace(at, 2, "\n");
+	GlabConfig::Github g{value("CERNERE_GLAB_GITHUB_ORG"), value("CERNERE_GLAB_GITHUB_APP_ID"), value("CERNERE_GLAB_GITHUB_INSTALLATION_ID"), lapilli::text::js_trim(pem),
+	                     value("CERNERE_GLAB_GITHUB_WEBHOOK_SECRET"), value("CERNERE_GLAB_GITHUB_STUDENT_TEAM", "students"), value("CERNERE_GLAB_GITHUB_ALUMNI_TEAM", "alumni")};
+	const auto digits = [](const std::string& s) { return !s.empty() && s.find_first_not_of("0123456789") == std::string::npos; };
+	const auto named = [](const std::string& s) { return std::regex_match(s, slug); };
+	if (named(g.org) && digits(g.app_id) && digits(g.installation_id) && g.private_key_pem.contains("PRIVATE KEY") &&
+	    lapilli::text::js_length(g.webhook_secret) >= 16 && named(g.student_team) && named(g.alumni_team) && g.student_team != g.alumni_team) {
+		out.github = std::move(g);
+	}
+	return out;
 }
 
 } // namespace cr::app
