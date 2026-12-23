@@ -2083,6 +2083,28 @@ LAPILLI_TEST("schema-export: scoped metadata only, active list and explicit inac
 	LAPILLI_CHECK(get(path, project).status == 401);
 }
 
+LAPILLI_TEST("composite/allowed-origins: active projects only, and whether a device proof is possible") {
+	auto &w = world();
+	w.db.query(R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition,is_active)
+	              VALUES('origins-a','origins_a','A','origins-a-client','unused','{"composite_origins":["https://one.example.test","https://two.example.test"]}',true),
+	                    ('origins-b','origins_b','B','origins-b-client','unused','{"composite_origins":["https://two.example.test"]}',true),
+	                    ('origins-c','origins_c','C','origins-c-client','unused','{"composite_origins":["https://off.example.test"]}',false),
+	                    ('origins-d','origins_d','D','origins-d-client','unused','{"composite_origins":["http://plain.example.test"]}',true))");
+	const std::string path = "/api/auth/composite/allowed-origins";
+	const auto reply = get(path);
+	LAPILLI_CHECK(reply.status == 200 && reply.body.size() == 2 && reply.body.at("deviceProof") == false); // 127.0.0.1 から直接
+	int one = 0, two = 0;
+	for (const auto &origin : reply.body.at("origins")) {
+		one += origin == "https://one.example.test";
+		two += origin == "https://two.example.test";
+		LAPILLI_CHECK(origin != "https://off.example.test" && origin != "http://plain.example.test");
+	}
+	LAPILLI_CHECK(one == 1 && two == 1);
+	LAPILLI_CHECK(request(http::verb::get, path, "", "", "", "", "", "", "192.0.2.31").body.at("deviceProof") == true);
+	LAPILLI_CHECK(request(http::verb::post, path, "{}", "").status == 404);
+	w.db.query("DELETE FROM managed_projects WHERE key LIKE 'origins-%'");
+}
+
 LAPILLI_TEST("browser composite: passkey, registered device P-256 proof, service grant and root revocation") {
 	auto &w = world();
 	auto sample = lapilli::json::parse(device_proof_samples);

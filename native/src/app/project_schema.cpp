@@ -11,6 +11,7 @@
 #include "lapilli/text.hpp"
 #include "lapilli/url.hpp"
 #include <charconv>
+#include <optional>
 #include <regex>
 
 namespace cr::app {
@@ -318,11 +319,15 @@ std::string allocate_slug(io::Database &tx, const std::string &key) {
 }
 } // namespace
 Json update_schema(io::Database &db, io::Redis &redis, const Config &config, const std::string &key, Json payload,
-                   const std::string &admin, bool create) {
+                   const SchemaChange &change) {
+	const auto &admin = change.admin;
+	const bool create = change.create, by_admin = change.trusted_operator || !admin.empty();
+	bool reactivated = false;
+	std::optional<ProjectCredentials> issued;
 	Json registration;
 	Json ignored = Json::array(), added;
 	valid(payload.is_object(), "(root)");
-	if (admin.empty()) {
+	if (!by_admin) {
 		if (cmd::js_truthy(get(payload, "key")) && payload.at("key") != key)
 			throw AppError(400, "project key mismatch");
 		for (auto field : admin_fields)
@@ -334,7 +339,7 @@ Json update_schema(io::Database &db, io::Redis &redis, const Config &config, con
 	}
 	db.transaction([&](io::Database &tx) {
 		if (create) {
-			if (admin.empty() || !is_effective_admin(tx, admin))
+			if (!change.trusted_operator && (admin.empty() || !is_effective_admin(tx, admin)))
 				throw AppError(403, "System admin required");
 			static const std::regex allowed("[a-zA-Z][a-zA-Z0-9_-]{1,62}");
 			valid(key.size() <= 63 && std::regex_match(key, allowed), "project.key");
@@ -342,23 +347,26 @@ Json update_schema(io::Database &db, io::Redis &redis, const Config &config, con
 			valid(!str(meta, "name").empty(), "project.name: name is required");
 			if (meta.contains("description"))
 				str(meta, "description");
-			// Serialize slug allocation with other registrars; do not reactivate old credentials implicitly.
+			// Serialize slug allocation with other registrars.
 			tx.query("LOCK TABLE managed_projects IN SHARE ROW EXCLUSIVE MODE");
 			auto previous = tx.query("SELECT is_active FROM managed_projects WHERE key=$1", {key});
 			if (!previous.empty()) {
-				if (previous.rows.front()[0] != "t")
-					throw AppError(501, "Project reactivation is not available in this server build");
-				throw AppError(409, "Project '" + key + "' already exists");
+				if (previous.rows.front()[0] == "t")
+					throw AppError(409, "Project '" + key + "' already exists");
+				// The definition is replaced as a whole; credentials and stored columns stay as they were.
+				tx.query("UPDATE managed_projects SET is_active=true,description='',schema_definition='{}'::jsonb WHERE key=$1", {key});
+				reactivated = true;
+				registration = Json{{"message", "Project reactivated"}, {"key", key}};
+			} else {
+				auto slug = allocate_slug(tx, key);
+				issued = ProjectCredentials{key, "proj_" + key + "_" + random_uuid().substr(0, 8), random_uuid()};
+				tx.query("INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) "
+				         "VALUES($1,$2,$3,$4,$5,'{}'::jsonb)",
+				         {key, slug, str(meta, "name"), issued->client_id, core::bcrypt::hash(issued->client_secret, 12)});
+				registration = Json{{"message", "Project registered"}, {"key", key},
+				                    {"name", str(meta, "name")},       {"clientId", issued->client_id},
+				                    {"clientSecret", issued->client_secret}, {"tableCreated", false}};
 			}
-			auto slug = allocate_slug(tx, key);
-			auto client = "proj_" + key + "_" + random_uuid().substr(0, 8), secret = random_uuid();
-			tx.query(
-			    "INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) "
-			    "VALUES($1,$2,$3,$4,$5,'{}'::jsonb)",
-			    {key, slug, str(meta, "name"), client, core::bcrypt::hash(secret, 12)});
-			registration = Json{{"message", "Project registered"}, {"key", key},
-			                    {"name", str(meta, "name")},       {"clientId", client},
-			                    {"clientSecret", secret},          {"tableCreated", false}};
 		}
 		auto row = tx.query(
 		    "SELECT name,description,storage_slug,schema_definition FROM managed_projects WHERE key=$1 FOR UPDATE",
@@ -442,15 +450,37 @@ Json update_schema(io::Database &db, io::Redis &redis, const Config &config, con
 		    "INSERT INTO project_definition_history(project_key,definition,version,applied_by) SELECT "
 		    "$1,$2::jsonb,coalesce(max(version),0)+1,$3::uuid FROM project_definition_history WHERE project_key=$1",
 		    {key, data, admin.empty() ? io::PgValue() : io::PgValue(admin)});
+		// Deliver last, while the row is still uncommitted: a refused delivery leaves no project behind.
+		if (issued && change.deliver)
+			change.deliver(*issued);
 	});
+	if (!create || reactivated)
+		invalidate(redis, key);
 	if (create) {
 		registration["columnsAdded"] = added;
 		return registration;
 	}
-	invalidate(redis, key);
 	Json response = {{"message", "Schema updated"}, {"key", key}, {"columnsAdded", added}};
 	if (!ignored.empty())
 		response["adminOwnedFieldsPreserved"] = ignored;
 	return response;
+}
+Json rotate_project_secret(io::Database &db, const std::string &key, const DeliverCredentials &deliver) {
+	ProjectCredentials issued{key, {}, random_uuid()};
+	const auto digest = core::bcrypt::hash(issued.client_secret, 12);
+	db.transaction([&](io::Database &tx) {
+		const auto row = tx.query(
+		    "UPDATE managed_projects SET client_secret_hash=$2,updated_at=now() WHERE key=$1 RETURNING client_id",
+		    {key, digest});
+		if (row.empty())
+			throw AppError(404, "Project not found");
+		issued.client_id = *row.rows[0][0];
+		if (deliver)
+			deliver(issued);
+	});
+	return Json{{"message", "Project secret rotated"},
+	            {"key", key},
+	            {"clientId", issued.client_id},
+	            {"clientSecret", issued.client_secret}};
 }
 } // namespace cr::app

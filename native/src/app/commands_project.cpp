@@ -555,7 +555,7 @@ void register_project_commands(Dispatcher &d) {
 		require_system_admin(ctx);
 		auto meta = field(p, "project");
 		if (!meta || !meta->is_object()) throw AppError(400, "Invalid project definition: project");
-		return update_schema(ctx.db, ctx.sessions.redis(), ctx.config, require_str(*meta, "key"), p, ctx.user_id, true);
+		return update_schema(ctx.db, ctx.sessions.redis(), ctx.config, require_str(*meta, "key"), p, {.admin = ctx.user_id, .create = true});
 	});
 	d.add("managed_project", "connections", connections);
 	for (std::string op : {"my_data", "my_data_all", "overview"})
@@ -563,7 +563,7 @@ void register_project_commands(Dispatcher &d) {
 	d.add("managed_project", "list", managed_list);
 	d.add("managed_project", "update_schema", [](CommandContext &ctx, const Json &p) {
 		require_system_admin(ctx);
-		return update_schema(ctx.db, ctx.sessions.redis(), ctx.config, require_str(p, "key"), p, ctx.user_id);
+		return update_schema(ctx.db, ctx.sessions.redis(), ctx.config, require_str(p, "key"), p, {.admin = ctx.user_id});
 	});
 	d.add("managed_project", "delete", [](CommandContext &ctx, const Json &p) {
 		require_system_admin(ctx);
@@ -576,16 +576,7 @@ void register_project_commands(Dispatcher &d) {
 	});
 	d.add("managed_project", "rotate_secret", [](CommandContext &ctx, const Json &p) {
 		require_system_admin(ctx);
-		auto key = require_str(p, "key"), secret = random_uuid();
-		auto row = ctx.db.query(
-		    "UPDATE managed_projects SET client_secret_hash=$2,updated_at=now() WHERE key=$1 RETURNING client_id",
-		    {key, core::bcrypt::hash(secret, 12)});
-		if (row.empty())
-			throw AppError(404, "Project not found");
-		return Json{{"message", "Project secret rotated"},
-		            {"key", key},
-		            {"clientId", *row.rows[0][0]},
-		            {"clientSecret", secret}};
+		return rotate_project_secret(ctx.db, require_str(p, "key"));
 	});
 	d.add("managed_project", "definition_history", [](CommandContext &ctx, const Json &p) {
 		auto rows = ctx.db.query("SELECT id,version,definition,applied_by," + iso("created_at") +

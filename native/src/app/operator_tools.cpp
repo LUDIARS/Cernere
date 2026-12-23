@@ -1,0 +1,345 @@
+#include "app/operator_tools.hpp"
+
+#include <algorithm>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <regex>
+#include <set>
+
+#include "app/config.hpp"
+#include "app/input_uuid.hpp"
+#include "app/oidc_clients.hpp"
+#include "io/pg.hpp"
+#include "io/redis.hpp"
+#include "lapilli/text.hpp"
+#include "lapilli/url.hpp"
+
+namespace cr::app::operators {
+
+namespace {
+
+using lapilli::text::js_trim;
+
+std::string trimmed(const core::EnvSource& env, const char* name) { return js_trim(env(name).value_or("")); }
+
+// ── 引数 ("--name 値" か "--name=値"。知らない名前・値の無い名前は断る) ──
+
+class Options {
+public:
+	Options(const std::vector<std::string>& arguments, const std::set<std::string>& known, const std::set<std::string>& repeated = {}) {
+		for (std::size_t i = 1; i < arguments.size(); ++i) {
+			const auto& raw = arguments[i];
+			const auto split = raw.find('=');
+			const auto name = raw.starts_with("--") ? raw.substr(2, split == std::string::npos ? std::string::npos : split - 2) : std::string();
+			if (!known.contains(name)) throw ToolError(usage());
+			std::string value;
+			if (split != std::string::npos) {
+				value = raw.substr(split + 1);
+			} else {
+				if (++i == arguments.size() || arguments[i].starts_with("--")) throw ToolError(usage());
+				value = arguments[i];
+			}
+			if (js_trim(value).empty() || (values_.contains(name) && !repeated.contains(name))) throw ToolError(usage());
+			values_[name].push_back(value);
+		}
+	}
+	[[nodiscard]] std::string need(const std::string& name) const {
+		if (!values_.contains(name)) throw ToolError(usage());
+		return values_.at(name).front();
+	}
+	[[nodiscard]] std::optional<std::string> maybe(const std::string& name) const { return values_.contains(name) ? std::optional(values_.at(name).front()) : std::nullopt; }
+	[[nodiscard]] std::vector<std::string> all(const std::string& name) const { return values_.contains(name) ? values_.at(name) : std::vector<std::string>{}; }
+
+private:
+	std::map<std::string, std::vector<std::string>> values_;
+};
+
+std::string agent_token(const core::EnvSource& env) {
+	if (const auto injected = trimmed(env, "EXCUBITOR_AGENT_TOKEN"); !injected.empty()) return injected;
+	std::filesystem::path path = trimmed(env, "EXCUBITOR_AGENT_TOKEN_PATH");
+	if (path.empty()) {
+		const auto roaming = env("APPDATA").value_or("");
+		path = (roaming.empty() ? std::filesystem::path(env("HOME").value_or("")) / ".config" : std::filesystem::path(roaming)) / "Excubitor" / "secret-agent.token";
+	}
+	std::ifstream file(path, std::ios::binary);
+	const auto token = js_trim(std::string(std::istreambuf_iterator<char>(file), {}));
+	if (token.empty()) throw ToolError("script-env: no_token");
+	return token;
+}
+
+std::string code_with(const char* code, const std::vector<std::string>& keys) {
+	return std::string("script-env: ") + code + (keys.empty() ? "" : " [" + lapilli::text::js_join(keys, ", ") + "]");
+}
+
+/** DB と Redis に繋ぐ。引数の確かめが済んでから作る。 */
+struct Stores {
+	core::EnvSource env;
+	io::PgPool db;
+	explicit Stores(core::EnvSource source) : env(std::move(source)), db(env("DATABASE_URL").value()) {}
+};
+
+std::string project_credentials(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
+	const bool registering = arguments[0] == "register-project";
+	const Options options(arguments, {registering ? "file" : "project", "service", "vault-project", "env-prefix"});
+	const auto input = options.need(registering ? "file" : "project");
+	const VaultTarget target{options.need("service"), options.maybe("vault-project"), options.maybe("env-prefix")};
+	credential_names("x", target.prefix); // 名前の誤りは、繋ぐ前に断る
+	const auto endpoint = vault_endpoint(env);
+	Json payload;
+	std::string key;
+	if (registering) {
+		std::ifstream file(input, std::ios::binary);
+		if (!file) throw ToolError("The definition file cannot be read");
+		const auto parsed = lapilli::json::try_parse(std::string(std::istreambuf_iterator<char>(file), {}));
+		if (!parsed || !parsed->is_object() || !parsed->contains("project") || !parsed->at("project").is_object() || !parsed->at("project").contains("key") ||
+		    !parsed->at("project").at("key").is_string()) {
+			throw ToolError("The definition file must be a JSON object with project.key");
+		}
+		payload = *parsed;
+		key = payload.at("project").at("key").get<std::string>();
+	}
+	Stores stores(with_injected(env, {"DATABASE_URL", "REDIS_URL"}, loopback));
+	const DeliverCredentials deliver = [&](const ProjectCredentials& issued) { save_credentials(endpoint, issued, target, loopback); };
+	if (!registering) {
+		rotate_project_secret(stores.db, input, deliver);
+	} else {
+		io::Redis redis(io::parse_redis_url(stores.env("REDIS_URL").value(), std::nullopt));
+		Config config;
+		config.is_development = read_is_development(stores.env);
+		SchemaChange change;
+		change.create = change.trusted_operator = true;
+		change.deliver = deliver;
+		if (!update_schema(stores.db, redis, config, key, payload, change).contains("clientSecret")) {
+			return "Project reactivated; existing credentials and Vault bindings unchanged";
+		}
+	}
+	return "Project credentials saved to Excubitor Vault and Cernere DB";
+}
+
+std::string grant_data_sharing(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
+	const Options options(arguments, {"project", "grant-to", "modules", "columns", "access", "description"}, {"modules", "columns"});
+	const auto project = options.need("project"), grantee = options.need("grant-to"), access = options.maybe("access").value_or("read");
+	if (access != "read" && access != "readwrite") throw ToolError(usage());
+	Stores stores(with_injected(env, {"DATABASE_URL", "REDIS_URL"}, loopback));
+	const auto rows = stores.db.query("SELECT schema_definition::text FROM managed_projects WHERE key = $1", {project});
+	if (rows.empty()) throw ToolError("project \"" + project + "\" not found");
+	auto definition = lapilli::json::parse(*rows.rows[0][0]);
+	Json shares = Json::array();
+	if (definition.contains("data_sharing")) {
+		for (const auto& share : definition.at("data_sharing")) {
+			if (share.at("project_key") != grantee) shares.push_back(share);
+		}
+	}
+	Json added{{"project_key", grantee}, {"access", access}};
+	const auto modules = options.all("modules"), columns = options.all("columns");
+	if (!modules.empty()) added["modules"] = modules;
+	if (!columns.empty()) added["columns"] = columns;
+	if (const auto description = options.maybe("description")) added["description"] = *description;
+	shares.push_back(std::move(added));
+	definition["data_sharing"] = std::move(shares);
+	io::Redis redis(io::parse_redis_url(stores.env("REDIS_URL").value(), std::nullopt));
+	Config config;
+	config.is_development = read_is_development(stores.env);
+	SchemaChange change;
+	change.trusted_operator = true;
+	update_schema(stores.db, redis, config, project, std::move(definition), change);
+	return "data_sharing updated: " + project + " -> " + grantee + " (" + access + "; modules: " + (modules.empty() ? "all" : lapilli::text::js_join(modules, ", ")) +
+	       "; columns: " + (columns.empty() ? "all in module scope" : lapilli::text::js_join(columns, ", ")) + ")";
+}
+
+std::string register_oidc_client(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
+	const Options options(arguments, {"name", "redirect", "scopes"}, {"redirect"});
+	Json input{{"name", options.need("name")}, {"redirectUris", options.all("redirect")}};
+	if (options.all("redirect").empty()) throw ToolError(usage());
+	if (const auto scopes = options.maybe("scopes")) {
+		static const std::regex blank("\\s+");
+		Json list = Json::array();
+		for (std::sregex_token_iterator it(scopes->begin(), scopes->end(), blank, -1), end; it != end; ++it) {
+			if (it->length() > 0) list.push_back(it->str());
+		}
+		input["scopes"] = std::move(list);
+	}
+	Stores stores(with_injected(env, {"DATABASE_URL"}, loopback));
+	const auto made = oidc::register_client(stores.db, input, std::nullopt, false);
+	const auto joined = [](const std::vector<std::string>& values, const char* by) { return lapilli::text::js_join(values, by); };
+	// 秘密はここで 1 回だけ画面に出す (DB にはハッシュだけ)。
+	return "OIDC client registered:\n\n  name           : " + made.client.name + "\n  client_id      : " + made.client.client_id + "\n  client_secret  : " +
+	       made.secret.value_or("(none)") + "   <-- shown ONCE, store it now\n  redirect_uris  : " + joined(made.client.redirect_uris, ", ") +
+	       "\n  scopes         : " + joined(made.client.scopes, " ") + "\n\nDiscovery URL: <CERNERE_PUBLIC_URL>/.well-known/openid-configuration";
+}
+
+std::string grant_admin_command(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
+	if (arguments.size() != 2) throw ToolError(usage());
+	const auto user = lapilli::text::ascii_lower(arguments[1]);
+	if (!is_input_uuid(user)) throw ToolError("The user id must be a UUID");
+	Stores stores(with_injected(env, {"DATABASE_URL"}, loopback));
+	const auto result = grant_admin(stores.db, user);
+	const auto passkeys = " (active passkeys: " + std::to_string(result.active_passkeys) + ")";
+	return (result.changed ? "granted admin to " + user : user + " is already admin") + passkeys +
+	       (result.active_passkeys < 2 ? "\nwarning: admin cannot use recovery QR; register a second passkey before relying on this account" : "");
+}
+
+} // namespace
+
+std::string usage() {
+	return "usage:\n"
+	       "  cernere-admin grant-admin <userId>\n"
+	       "  cernere-admin register-project --file <definition.json> --service <code> [--vault-project <id>] [--env-prefix <PREFIX>]\n"
+	       "  cernere-admin rotate-project-secret --project <key> --service <code> [--vault-project <id>] [--env-prefix <PREFIX>]\n"
+	       "  cernere-admin grant-data-sharing --project <key> --grant-to <key> [--columns <column> ...] [--modules <module> ...] [--access read|readwrite] "
+	       "[--description <text>]\n"
+	       "  cernere-admin register-oidc-client --name <name> --redirect <uri> [--redirect <uri> ...] [--scopes \"openid email profile\"]";
+}
+
+std::string vault_endpoint(const core::EnvSource& env) {
+	const auto url = trimmed(env, "EXCUBITOR_URL"), port = env("EXCUBITOR_PORT").value_or("");
+	const bool digits = !port.empty() && port.find_first_not_of("0123456789") == std::string::npos;
+	const auto parsed = !url.empty() ? lapilli::url::parse(url) : digits ? lapilli::url::parse("http://127.0.0.1:" + port) : std::nullopt;
+	const bool local = parsed && (parsed->hostname == "127.0.0.1" || parsed->hostname == "localhost" || parsed->hostname == "[::1]");
+	if (!local || parsed->protocol != "http:" || !parsed->username.empty() || !parsed->password.empty() || !parsed->search.empty() || !parsed->hash.empty() ||
+	    parsed->pathname != "/" || parsed->port == "0") {
+		throw ToolError("Set EXCUBITOR_URL or EXCUBITOR_PORT to the loopback Excubitor management endpoint");
+	}
+	return parsed->origin();
+}
+
+core::EnvSource with_injected(const core::EnvSource& env, const std::vector<std::string>& required, const Outbound& loopback) {
+	std::vector<std::string> missing;
+	std::copy_if(required.begin(), required.end(), std::back_inserter(missing), [&env](const std::string& key) { return trimmed(env, key.c_str()).empty(); });
+	if (missing.empty()) return env;
+	OutboundRequest request;
+	request.method = "POST";
+	try {
+		request.url = vault_endpoint(env) + "/api/v1/secrets/resolve";
+	} catch (const ToolError&) {
+		throw ToolError("script-env: no_endpoint");
+	}
+	request.headers = {{"Content-Type", "application/json"}, {"Authorization", "Bearer " + agent_token(env)}};
+	request.body = R"({"service":"cernere"})";
+	OutboundResponse response;
+	try {
+		response = loopback(request);
+	} catch (const std::exception&) {
+		throw ToolError(code_with("unreachable", missing));
+	}
+	if (!response.ok()) {
+		const char* code = response.status == 401 ? "unauthorized" : response.status == 403 ? "keys_not_bound" : response.status == 404 ? "no_mapping" : response.status == 502 ? "fetch_failed" : "http_error";
+		throw ToolError(code_with(code, missing));
+	}
+	const auto body = response.json();
+	const bool shaped = body && body->is_object() && body->contains("source") && body->at("source") == "vault" && body->contains("secrets");
+	if (!shaped) throw ToolError(code_with("invalid_response", missing));
+	static const std::regex name("[A-Z_][A-Z0-9_]*");
+	std::map<std::string, std::string> added;
+	const auto& secrets = body->at("secrets");
+	if (!secrets.is_object()) throw ToolError(code_with("invalid_response", {}));
+	for (const auto& [key, value] : secrets.items()) {
+		if (!std::regex_match(key, name) || !value.is_string() || value.get_ref<const std::string&>().contains('\0')) throw ToolError(code_with("invalid_response", {}));
+		if (!env(key)) added[key] = value.get<std::string>();
+	}
+	core::EnvSource filled = [env, added = std::move(added)](const std::string& key) -> std::optional<std::string> {
+		if (auto value = env(key)) return value;
+		const auto it = added.find(key);
+		return it == added.end() ? std::nullopt : std::optional(it->second);
+	};
+	std::vector<std::string> unresolved;
+	std::copy_if(required.begin(), required.end(), std::back_inserter(unresolved), [&filled](const std::string& key) { return trimmed(filled, key.c_str()).empty(); });
+	if (!unresolved.empty()) throw ToolError(code_with("missing_env", unresolved));
+	return filled;
+}
+
+std::pair<std::string, std::string> credential_names(const std::string& key, const std::optional<std::string>& prefix) {
+	std::string resolved;
+	if (prefix) {
+		resolved = *prefix;
+	} else if (lapilli::text::ascii_lower(key) == "aedilis") {
+		resolved = "EXCUBITOR"; // Aedilis は Excubitor の起動用の資格情報を使ってきた
+	} else {
+		for (const char c : key) resolved += c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ? c : '_';
+	}
+	static const std::regex shape("[A-Z_][A-Z0-9_]*");
+	if (!std::regex_match(resolved, shape)) throw ToolError("Invalid Vault credential prefix");
+	return {resolved + "_CERNERE_CLIENT_ID", resolved + "_CERNERE_CLIENT_SECRET"};
+}
+
+void save_credentials(const std::string& endpoint, const ProjectCredentials& credentials, const VaultTarget& target, const Outbound& loopback) {
+	// 相手の応答の本文や、内側の例外の文言は出さない。
+	const ToolError failed("Vault credential save failed; Cernere DB was not updated");
+	try {
+		const auto [id_name, secret_name] = credential_names(credentials.key, target.prefix);
+		const auto query = target.project ? "?" + lapilli::url::serialize_query({{"project", *target.project}}) : std::string();
+		const auto call = [&](const char* method, const std::string& path, const Json& body) {
+			OutboundRequest request;
+			request.method = method;
+			request.url = endpoint + "/api/v1/vault" + path;
+			if (!body.is_null()) {
+				request.headers = {{"Content-Type", "application/json"}};
+				request.body = lapilli::json::stringify(body);
+			}
+			auto response = loopback(request);
+			if (!response.ok()) throw failed;
+			return response;
+		};
+		const auto status = call("GET", "", nullptr).json().value();
+		// 知らない project や崩れた応答を、空の紐付けとして上書きしない。
+		const Json* scope = &status;
+		if (target.project) {
+			scope = nullptr;
+			for (const auto& project : status.at("projects")) {
+				if (project.at("id") == *target.project) scope = &project;
+			}
+			if (scope == nullptr) throw failed;
+		} else if (!status.at("projects").is_array()) {
+			throw failed;
+		}
+		std::vector<std::string> names;
+		const auto& bindings = scope->at("bindings");
+		if (!bindings.is_object()) throw failed;
+		if (bindings.contains(target.service)) {
+			for (const auto& entry : bindings.at(target.service)) names.push_back(entry.at("name").get<std::string>());
+		}
+		const auto before = names.size();
+		for (const auto& name : {id_name, secret_name}) {
+			if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+		}
+		if (names.size() != before) call("PUT", "/bindings/" + lapilli::url::encode_uri_component(target.service) + query, Json{{"names", names}});
+		call("PUT", "/entries/" + id_name + query, Json{{"value", credentials.client_id}});
+		call("PUT", "/entries/" + secret_name + query, Json{{"value", credentials.client_secret}});
+	} catch (const std::exception&) {
+		throw failed;
+	}
+}
+
+AdminGrant grant_admin(io::Database& db, const std::string& user_id) {
+	AdminGrant out;
+	db.transaction([&](io::Database& tx) {
+		const auto user = tx.query("SELECT role = 'admin' AND access_status = 'active' FROM users WHERE id = $1 FOR UPDATE", {user_id});
+		if (user.empty()) throw ToolError("User " + user_id + " not found");
+		out.active_passkeys = std::stoi(*tx.query("SELECT count(*)::text FROM passkeys WHERE user_id = $1 AND revoked_at IS NULL", {user_id}).rows[0][0]);
+		if (user.rows[0][0] == "t") return;
+		tx.query("UPDATE users SET role = 'admin', access_status = 'active', access_revision = access_revision + 1, access_changed_at = now(), "
+		         "auth_epoch = auth_epoch + 1, updated_at = now() WHERE id = $1",
+		         {user_id});
+		out.changed = true;
+	});
+	return out;
+}
+
+std::string run(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
+	const auto name = arguments.empty() ? std::string() : arguments[0];
+	if (name == "grant-admin") return grant_admin_command(arguments, env, loopback);
+	if (name == "register-project" || name == "rotate-project-secret") return project_credentials(arguments, env, loopback);
+	if (name == "grant-data-sharing") return grant_data_sharing(arguments, env, loopback);
+	if (name == "register-oidc-client") return register_oidc_client(arguments, env, loopback);
+	throw ToolError(usage());
+}
+
+std::string failure_message(const std::exception& error) {
+	if (dynamic_cast<const ToolError*>(&error) != nullptr) return error.what();
+	// 入力の誤りの文言 (AppError) には、渡した値も秘密も入らない。
+	if (const auto* rejected = dynamic_cast<const AppError*>(&error); rejected != nullptr && rejected->status() < 500) return rejected->what();
+	return "Script operation failed; values are not displayed";
+}
+
+} // namespace cr::app::operators

@@ -859,6 +859,22 @@ HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std
 			throw AppError(503, "Onsite verification is temporarily unavailable");
 		}
 	}
+	if (action == "public/composite-origins") {
+		// 画面が code の送り先を確かめるための一覧 (秘密ではない)。deviceProof は端末の証明を使えるか。
+		const auto& ip = ctx.device_ip;
+		const bool device_proof = deps.config.device_sessions_enabled && ip && *ip != "::1" && !ip->starts_with("127.");
+		try {
+			Json origins = Json::array();
+			for (const auto& r : deps.db.query("SELECT key,schema_definition FROM managed_projects WHERE is_active ORDER BY key").rows) {
+				for (auto& origin : declared_composite_origins(cmd::parse_jsonb(r[1]), *r[0], deps.config.is_development)) {
+					if (std::find(origins.begin(), origins.end(), origin) == origins.end()) origins.push_back(std::move(origin));
+				}
+			}
+			return ok(Json{{"origins", std::move(origins)}, {"deviceProof", device_proof}});
+		} catch (const std::exception&) {
+			throw AppError(503, "Composite policy unavailable");
+		}
+	}
 	if (action == "admin/schema-export") {
 		require_export_auth(deps.db, deps.config, auth_header, "project-schema:read");
 		auto key = lapilli::url::query_get(lapilli::url::parse_query(ctx.query), "key").value_or("");

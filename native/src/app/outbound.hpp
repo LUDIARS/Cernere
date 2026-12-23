@@ -49,5 +49,7 @@ using Outbound = std::function<OutboundResponse(const OutboundRequest&)>;
 
 /** Portus の HTTPS クライアント。 */
 Outbound make_outbound();
+/** 同じ PC の口 (http の 127.0.0.1・localhost・[::1]) だけへ送る。 */
+Outbound make_loopback_outbound();
 
 } // namespace cr::app

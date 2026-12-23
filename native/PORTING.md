@@ -172,6 +172,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 |---|---|---|
 | `GET /health` | なし | 1 (済) |
 | 404 JSON・CORS (`FRONTEND_URL`、資格情報つき)・OPTIONS | — | 1 (済: 404 / OPTIONS) |
+| `GET /api/auth/composite/allowed-origins` | なし | 4 (済) |
 | `GET /.well-known/cernere-public-key` | なし | 2 (済) |
 | `POST /api/auth/:action` (login [client/project credentials]・refresh★・logout★・verify・exchange★・me・link★/unlink★・composite-session-code・project-token・project-launch-credential★・service-token。register は 410) | 各種 | 2 (済: register・login・refresh・logout・verify・me・service-token・project-token・project-launch-credential。段階 3 で exchange・composite-session-code・unlink・link 済) |
 | `GET /api/auth/me` | JWT | 2 (済) |
@@ -293,8 +294,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   - upgrade でトークンを確かめる途中に DB が落ちていたら 503 で断る (Node 版は 401 の `Invalid project token`)。
   - コマンドの DB / Redis の例外は `Project command failed` に置き換えて返す。Node 版は例外の文言をそのまま返していた。
     業務エラー (status 付き) の文言は Node 版と同じ。
-  - Node 版にあって未移植のコマンドは 501 (`... is not available in this server build`)。知らないコマンドは Node 版と同じ
-    `Unknown command: <m>.<a> (project: <key>)`。
+  - 知らないコマンドは Node 版と同じ `Unknown command: <m>.<a> (project: <key>)`。
   - 接続の登録簿はプロセスの中だけ (Node 版と同じ)。複数台で動かすときの見え方も Node 版と同じく台ごと。
   - `get_user_permissions` は管理者の上限・同意宣言・保存済みの判断・後からの拒否を読み取る。認証、宣言更新、同意の決定は以下の対応範囲に限る。profile の公開範囲と identity claim の拒否は連携番号で評価し、値は主から読む。
     アバター URL は Lapilli が解釈できる HTTP(S) に限る。識別子に不正な値がある場合は DB 文言を公開しない。
@@ -421,7 +421,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 - 管理プロジェクト (`app/commands_project`・`app/consent_flow`・`app/project_schema`):
   - 管理者の新規登録は slug の割当て、定義検査、テーブル作成、履歴を同じトランザクションにまとめる。
     既存の物理テーブルを流用しない。Node が CREATE 後に列を数えるため、初回応答も tableCreated=false・columnsAdded=[]。
-    clientSecret は成功応答のみに含める。旧資格情報を再有効化する再登録は 501。Vault 配送は未接続。
+    clientSecret は成功応答のみに含める。無効にした project の再登録は Node と同じく有効へ戻す: 資格情報と保存済みの列は変えず、定義は丸ごと置き換える。
     テンプレートは Node の projectDefinitionSchema で検査した配布時点の 5 件と既定値を埋め込む。
     実行時にリクエストの key からパスを構築しない。更新時は `tests/service_templates.mjs` で再生成する。
   - my_data / my_data_all / overview は現行のサービス利用許可と連携番号を照合。DB を直接読み、
@@ -512,6 +512,16 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
     `LOG_DIR` (無ければ `./logs`) の `auth-YYYY-MM-DD.log` に認証の出来事 (`LOG_AUTH_FILE=false` で書かない)。同じ場所なら両版の行が同じファイルに並ぶ。
   - 書き込みに失敗している間の知らせは 1 回だけ (Node 版は行ごと)。
   - 開発時だけの詳しい記録 (`CERNERE_DEV_LOG`) は移していない。
+- 運用の道具 (`cernere-admin`。`app/operator_tools`): `server/scripts/` の 5 つを 1 つの実行ファイルにまとめた。
+  - `grant-admin`・`register-project`・`rotate-project-secret`・`grant-data-sharing`・`register-oidc-client`。足りない DATABASE_URL / REDIS_URL を
+    同じ PC の Excubitor から受け取る規則と、秘密を Vault にだけ渡す規則は Node 版と同じ。
+  - Vault への配送は DB の取引の最後に行う (Node 版は DB に書く前)。届かなければ DB は変わらず、定義の誤りで Vault だけが変わることも無い。
+  - 引数は全部の操作で厳しく見る (知らない名前・重なり・値の無い名前は使い方を出して終わる)。入力の誤りの理由は画面に出す。
+  - 拠点の間のデータ移行 (`scripts/site/*-data.mjs`、pg_dump / pg_restore の包み) は移していない。Node 版の撤去の前に要る。
+- `GET /api/auth/composite/allowed-origins`: origin は project の key の順に並べる (Node 版は DB の並びのまま)。
+- 利用者の状態 (`ustate:*`): 切断と同時に始まった接続を `session_expired` で上書きしない。Node 版は読んでから書くまでの間に新しい接続が始まると、
+  その接続の要求が全部断られることがある (ping の時刻の更新も同じ)。
+- `CERNERE_IDENTITY_VERIFICATION_DISABLED` (開発用に本人確認を飛ばす) は移していない。設定しても効かない。
 - V.O.B の登録 (`app/vob`・`app/vob_settings`):
   - 判定の順番・文面・トークンの形・表の使い方は Node 版と同じ。Bot のトークンの暗号文は互いに読める。
   - 管理者への知らせは 1 本のスレッドで順に送り、待ち行列は 256 件まで (あふれた分は記録して捨てる)。Node 版は上限なしに並行して送る。
@@ -623,6 +633,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `tests/glab/glab-membership-github.test.ts` | `app_glab_tests`・`live_glab_tests` | Node 版を動かして作った設定 20 例・遷移 9 例・照合・GitHub への要求 18 例・webhook 12 例、installation token の使い回し、権限、反映の失敗と再試行、同時の入会、署名 |
 | `tests/workload/` の 6 本 | `app_workload_tests`・`live_workload_tests` | Node 版を動かして作った登録 28 例・許可 53 例・要求 22 例・中身の判定 23 例・待受の設定 16 例、発行と確認、失効の 6 通り、管理者の権限と記録の伏せ字、自己署名の証明書での TLS の往復、ふつうの待受の 403、回数の上限、DB の失敗の 503 |
 | (Node 版に対応するテストは無い) | `app_logging_tests` | Vestigium の 1 行の形、認証の日別ファイル、同時の書き込み、止める設定、書けない場所 |
+| `tests/scripts/` の `agent-endpoint`・`script-env`、`tests/project/` の `vault-credentials`・`vault-cli`・`vault-project-persistence` | `app_operator_tests`・`live_operator_tests` | 管理の口と token の選び方、足りない設定だけを足すこと、失敗の種類、Vault への 4 つの要求と途中の失敗、DB を変えないこと、再登録、データ共有の追加と置き換え、OIDC の client の登録、同じ PC の口だけへ送ること |
 
 段階 2 の結果: 外部に繋がない 14 本 + 実際の Redis / Postgres を使う 4 本、計 18 本が通常のビルドと
 `-DCR_SANITIZE=address,undefined` の両方ですべて通る (警告 0)。
@@ -693,7 +704,7 @@ Portus の `fetch` のみをテスト用定義に差し替える。実 IMDS・�
 |---|---|---|
 | 本人確認・登録・引き継ぎ・回復 | 対応範囲で合格 | §4 の WebAuthn、端末、会場、連携、回復。旧承認の再利用、待機中の確定、凍結・失効後の再開を拒否 |
 | 組織とメンバー | 合格 | 実 WS で所属、役職、在席、作成・更新、追加、降格と削除を確認。Node の役職判定を 36 通り照合 |
-| サービス、同意、管理、project WS | 一部 | §3 の対応範囲。旧資格情報を有効化する再登録と Vault 配送は未対応。現地 MFA は宣言と検証手段の揃う範囲のみ |
+| サービス、同意、管理、project WS | 一部 | §3 の対応範囲。Vault への配送は運用の道具 (`cernere-admin`) から行う。現地 MFA は宣言と検証手段の揃う範囲のみ |
 | OAuth 連携 | 移植は合格 | §4 と `app_external_tests`・`live_external_tests`。GitHub / Google / Discord の実物との往復は未検証で、切り替え前に登録済みの redirect URI で 1 回ずつ確かめる |
 | パスキーの一括出力 | 判断待ち | project 別の開示根拠がない。対象を確定できない要求は拒否する案を推奨。全件出力の利用先には影響する |
 | メールと通知先の登録 | 隔離試験済み | Portus + SES で MFA、端末確認、Google / Discord の通知先の試験通知、outbox の配送。実物の SES・Discord への到達は未検証 |
@@ -717,7 +728,7 @@ Portus の `fetch` のみをテスト用定義に差し替える。実 IMDS・�
 
 1. C++ 版を別ポートで起動し、同じ Postgres / Redis / `JWT_SECRET` を渡す。
 2. リバースプロキシ (cloudflared → frontend 配信サーバ) で、移植済みの経路だけを C++ 版へ振る。
-   `/auth` WS は段階 2 の一般モジュールが揃うまで Node 版のまま (未移植モジュールを断るため)。
+   残る違い (§4) のうち、使っている経路に当たるものを先に確かめる。
 3. 段階ごとに vitest の同等テストと ctest が両方通ることを確かめてから、振り分けを広げる。
 4. 全経路が移ったら Node 版を止め、`server/` を撤去する (別 PR、人間の判断)。
 
