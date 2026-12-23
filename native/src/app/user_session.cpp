@@ -1,6 +1,7 @@
 #include "app/user_session.hpp"
 
 #include "core/jwt.hpp"
+#include <algorithm>
 
 namespace cr::app {
 
@@ -93,7 +94,8 @@ bool is_effective_admin(io::Database& db, const std::string& user_id) {
 	return r && r->role == "admin";
 }
 
-void assert_user_session_current(io::Database& db, const Config& config, const Json& claims) {
+void assert_user_session_current(io::Database& db, const Config& config, const Json& claims,
+                                 const std::string& service_project) {
 	const auto user = current_user_state(db, claims.at("sub").get<std::string>());
 	const auto num = [&](const char* key) -> std::optional<std::int64_t> {
 		const auto it = claims.find(key);
@@ -112,8 +114,25 @@ void assert_user_session_current(io::Database& db, const Config& config, const J
 	const auto device = claims.find("deviceId");
 	if (device == claims.end() || device->is_null() || (device->is_string() && device->get_ref<const std::string&>().empty())) return;
 	if (!config.device_sessions_enabled) throw Revoked("Device sessions are not enabled");
-	// 端末セッションの照合 (device_credentials × passkeys) は段階 3。それまでは通さない。
-	throw Revoked("Device session was revoked");
+	if (!config.device_keys || !device->is_string() || !is_uuid(device->get<std::string>()) || !claims.contains("authentication"))
+		throw Revoked("Device session was revoked");
+	const auto rows = db.query(
+	    "SELECT d.authentication FROM device_credentials d JOIN passkeys p ON p.id=d.root_passkey_id AND "
+	    "p.user_id=d.user_id AND p.revoked_at IS NULL WHERE d.id=$1 AND d.user_id=$2 AND d.revoked_at IS NULL "
+	    "AND d.expires_at>now() AND d.auth_epoch=$3 AND d.token_key_id=$4 AND d.client_kind='browser' "
+	    "AND ((d.proof_public_key IS NULL AND d.proof_project IS NULL AND d.proof_ip_tag IS NULL) OR "
+	    "($5<>'' AND d.proof_project=$5 AND d.proof_public_key IS NOT NULL AND d.proof_ip_tag IS NOT NULL))",
+	    {device->get<std::string>(), user.sub, std::to_string(user.auth_epoch), config.device_keys->id, service_project});
+	if (rows.empty()) throw Revoked("Device session was revoked");
+	const auto original = lapilli::json::try_parse(rows.rows[0][0].value_or(""));
+	if (!original || !core::jwt::is_authentication_evidence(*original) || !core::jwt::is_authentication_evidence(claims.at("authentication")))
+		throw Revoked("Device session was revoked");
+	for (const auto* field : {"authTime", "authTimeMs", "revision", "amr"})
+		if (claims.at("authentication").at(field) != original->at(field)) throw Revoked("Device session was revoked");
+	const auto& methods = original->at("amr");
+	for (const auto* method : {"pop", "mfa"})
+		if (std::find(methods.begin(), methods.end(), method) == methods.end()) throw Revoked("Device session was revoked");
+
 }
 
 Json verify_user_token(io::Database& db, const Config& config, std::string_view token, std::int64_t now_secs) {

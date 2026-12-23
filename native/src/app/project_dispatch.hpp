@@ -1,4 +1,5 @@
 #pragma once
+#include "app/mfa.hpp"
 // /ws/project の要求の分配 (server/src/ws/project-dispatch.ts) と、project トークンの検証
 // (ws/project-handler.ts resolveProjectWsAuth・project/project-credential-state.ts)。
 //
@@ -13,6 +14,7 @@
 #include "app/config.hpp"
 #include "app/project_registry.hpp"
 #include "io/pg.hpp"
+#include "io/redis.hpp"
 #include "lapilli/json.hpp"
 
 namespace cr::app {
@@ -24,6 +26,8 @@ struct ProjectCommandContext {
 	io::Database& db;
 	const Config& config;
 	ProjectRegistry& projects;
+	io::Redis& redis;
+	MailSender mail{};
 };
 
 using ProjectHandler = std::function<Json(ProjectCommandContext& ctx, const Json& payload)>;
@@ -67,6 +71,10 @@ std::optional<ProjectClaims> resolve_project_auth(io::Database& db, const Config
 std::string public_project_command_error(const std::string& module, const std::exception& error);
 
 /** 移植済みの project コマンドを登録する。 */
+std::string project_table(const std::string& slug);
+void register_project_passkeys(ProjectDispatcher&);
+void register_project_data(ProjectDispatcher& d);
+void register_project_profile(ProjectDispatcher& d);
 void register_project_ws_commands(ProjectDispatcher& dispatcher);
 
 } // namespace cr::app

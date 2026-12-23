@@ -8,6 +8,7 @@
 // socket_ は socket_mu_ で守り、closed_ / opened_ は atomic)。
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -52,6 +53,8 @@ protected:
 	virtual void on_not_opened() {}
 	/** タイマーを止める。タイマーの strand。 */
 	virtual void cancel_timers() {}
+	/** 何も届かないまま切るまでの時間 (経路ごとに変えられる)。 */
+	[[nodiscard]] virtual std::chrono::seconds idle_timeout() const { return server_->limits.ws_idle_timeout; }
 
 	template <class T>
 	std::shared_ptr<T> self_as() {

@@ -11,8 +11,11 @@
 
 #include "app/auth_http.hpp"
 #include "app/mfa.hpp"
+#include "core/client_ip.hpp"
 #include "core/time.hpp"
 #include "lapilli/http/common.hpp"
+#include "lapilli/text.hpp"
+#include "lapilli/url.hpp"
 
 namespace cr::app::front {
 
@@ -48,15 +51,75 @@ Response handle_http(const Config& config, const Request& request) {
 	return json_response(config, 404, Json{{"error", "Not found"}});
 }
 
-// POST /api/auth/:action (1 階層) と /api/auth/exchange/self・/api/auth/code/exchange。それ以外の /api/auth/... は別の受け口 (未移植は 404)。
-std::optional<std::string> auth_action(const Request& request) {
-	if (request.method != "POST") return std::nullopt;
+/** 1 つの経路。path が合えば action の名前で run_auth_route に渡す。 */
+struct Route {
+	std::string_view method;
+	std::string_view path;
+	std::string_view action;
+};
+
+// 決まった 1 本の経路 (app.ts の登録順に依らない。同じ method + path は 1 行だけ)。
+constexpr auto routes = std::to_array<Route>({
+    {"GET", "/api/consent/ticket", "consent/ticket"},
+    {"POST", "/api/consent/decide", "consent/decide"},
+    {"POST", "/api/auth/composite-onsite/available", "composite-onsite/available"},
+    {"POST", "/api/auth/composite-onsite/begin", "composite-onsite/begin"},
+    {"POST", "/api/auth/composite-onsite/finish", "composite-onsite/finish"},
+    {"POST", "/api/mfa/onsite/attestations", "venue/mfa"},
+    {"GET", "/api/auth/venue-registration/status", "venue/status"},
+    {"POST", "/api/auth/venue-registration/start", "venue/start"},
+    {"POST", "/api/auth/venue-registration/attestations", "venue/attestations"},
+    {"GET", "/api/admin/projects/schema-export", "admin/schema-export"},
+    {"GET", "/api/admin/onsite-kiosks", "kiosk/list"},
+    {"POST", "/api/admin/onsite-kiosks", "kiosk/register"},
+    {"GET", "/api/identity/roster", "identity/roster"},
+    {"GET", "/api/identity/face-consent/policy", "identity/face-consent/policy"},
+    {"GET", "/api/identity/face-consent/status", "identity/face-consent/status"},
+    {"GET", "/api/identity/face-consents", "identity/face-consents"},
+    {"GET", "/api/identity/face-revocations", "identity/face-revocations"},
+    {"POST", "/api/identity/face-consent", "identity/face-consent"},
+    {"POST", "/api/identity/face-consent/revoke", "identity/face-consent/revoke"},
+    {"DELETE", "/api/identity/face-consent", "identity/withdraw"},
+});
+
+/** prefix の後ろの 1 階層の名前。空・さらに下の階層なら nullopt。 */
+std::optional<std::string> single_segment(std::string_view path, std::string_view prefix) {
+	if (!path.starts_with(prefix)) return std::nullopt;
+	const auto name = path.substr(prefix.size());
+	if (name.empty() || name.find('/') != std::string_view::npos) return std::nullopt;
+	return std::string(name);
+}
+
+// POST /api/auth/:action (1 階層)・/api/auth/{exchange/self,code/exchange}・/api/auth/{service,device,…}/:action。
+// それ以外の /api/auth/... は別の受け口 (未移植は 404)。
+std::optional<std::string> auth_action(std::string_view path) {
 	constexpr std::string_view prefix = "/api/auth/";
-	if (request.path.rfind(prefix, 0) != 0) return std::nullopt;
-	std::string action = request.path.substr(prefix.size());
-	if (action.empty()) return std::nullopt;
-	if (action.find('/') != std::string::npos && action != "exchange/self" && action != "code/exchange") return std::nullopt;
-	return action;
+	if (auto action = single_segment(path, prefix)) return action;
+	if (path == "/api/auth/exchange/self" || path == "/api/auth/code/exchange") return std::string(path.substr(prefix.size()));
+	for (const std::string_view group : {"service/", "device/", "composite/", "action/", "passkey/"}) {
+		if (auto action = single_segment(path, std::string(prefix) + std::string(group))) return std::string(group) + *action;
+	}
+	return std::nullopt;
+}
+
+// POST /api/admin/onsite-kiosks/:id/revoke
+std::optional<std::string> kiosk_revoke(std::string_view path) {
+	constexpr std::string_view suffix = "/revoke";
+	if (!path.ends_with(suffix)) return std::nullopt;
+	const auto id = single_segment(path.substr(0, path.size() - suffix.size()), "/api/admin/onsite-kiosks/");
+	return id ? std::optional<std::string>("kiosk/revoke/" + *id) : std::nullopt;
+}
+
+/** run_auth_route が受け持つ経路の action。無ければ nullopt。 */
+std::optional<std::string> routed_action(const Request& request) {
+	const std::string_view path = request.path;
+	for (const auto& route : routes) {
+		if (request.method == route.method && path == route.path) return std::string(route.action);
+	}
+	if (request.method != "POST") return std::nullopt;
+	if (auto action = kiosk_revoke(path)) return action;
+	if (auto action = single_segment(path, "/api/federation/")) return "federation/" + *action;
+	return auth_action(path);
 }
 
 // /api/auth/mfa/* (http/mfa-routes.ts): GET status と POST の決まった action だけ。
@@ -89,17 +152,39 @@ void handle_mfa(const std::shared_ptr<WsServer::Impl>& server, Request&& request
 	});
 }
 
-// action が空なら GET /api/auth/me。
-void handle_auth(const std::shared_ptr<WsServer::Impl>& server, Request&& request, std::string action,
-                 const lapilli::http::Responder& responder) {
+/** 要求のヘッダから、認証の経路が使う接続元の情報を作る。 */
+AuthRequestCtx auth_context(const Config& config, const Request& request) {
 	AuthRequestCtx ctx;
-	ctx.ip = client_ip(server->deps.config, request);
+	ctx.ip = client_ip(config, request);
+	// 端末の証明は転送元の IP に結び付くので、信頼するプロキシが 1 つだけ付けた値に限る。
+	const auto forwarded = std::count_if(request.headers.begin(), request.headers.end(), [](const auto& header) {
+		return lapilli::text::ascii_iequals(header.first, "cf-connecting-ip");
+	});
+	if (forwarded <= 1) {
+		const std::string cf = header_or_empty(request, "cf-connecting-ip");
+		ctx.device_ip = core::resolve_client_ip(request.remote_address,
+		                                        cf.empty() ? std::nullopt : std::optional<std::string_view>(cf), config.trusted_proxies, true);
+	}
 	ctx.user_agent = header_or_empty(request, "user-agent");
 	ctx.action_proof = header_or_empty(request, "x-cernere-action-proof");
 	ctx.origin = header_or_empty(request, "origin");
+	if (const auto host = lapilli::url::parse("https://" + header_or_empty(request, "host"))) ctx.hostname = host->hostname;
+	ctx.cookie_header = header_or_empty(request, "cookie");
+	ctx.rotation_id = header_or_empty(request, "x-cernere-rotation-id");
+	ctx.query = request.query;
+	return ctx;
+}
+
+// action が空なら GET /api/auth/me。
+void handle_auth(const std::shared_ptr<WsServer::Impl>& server, Request&& request, std::string action,
+                 const lapilli::http::Responder& responder) {
+	AuthRequestCtx ctx = auth_context(server->deps.config, request);
+	// GET の ticket は本文の代わりに query で届く。
+	if (action == "consent/ticket") request.body = lapilli::url::query_get(lapilli::url::parse_query(request.query), "ticket").value_or("");
 	auto shared = std::make_shared<Request>(std::move(request));
 	asio::post(server->pool(), [server, shared, action = std::move(action), ctx = std::move(ctx), responder] {
-		AuthDeps deps{server->deps.db, server->deps.sessions, server->deps.config, &server->deps.projects};
+		AuthDeps deps{server->deps.db, server->deps.sessions, server->deps.config, &server->deps.projects,
+		              &server->deps.registry, server->deps.mail};
 		const std::string auth_header = header_or_empty(*shared, "authorization");
 		const HttpReply reply = action.empty() ? run_me_get(deps, auth_header) : run_auth_route(deps, action, shared->body, auth_header, ctx);
 		Response res = json_response(server->deps.config, reply.status, reply.body);
@@ -118,7 +203,7 @@ void handle_request(const std::shared_ptr<WsServer::Impl>& server, Request&& req
 		handle_upgrade(server, std::move(request), std::move(responder));
 		return;
 	}
-	if (auto action = auth_action(request)) {
+	if (auto action = routed_action(request)) {
 		handle_auth(server, std::move(request), std::move(*action), responder);
 		return;
 	}

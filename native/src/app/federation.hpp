@@ -18,6 +18,9 @@ struct ServiceSubject {
 /** resolveServiceSubject: 連携のメンバーなら連携番号と主、そうでなければ自分 (番号が他の連携に残っていれば detached)。 */
 ServiceSubject resolve_service_subject(io::Database& db, const std::string& user_id);
 
+/** primaryUserIdForSubject: サービスの利用者番号から主を引く。連携が無ければ番号自身。 */
+std::string primary_user_id_for_subject(io::Database& db, const std::string& subject);
+
 struct ServiceIdentity {
 	std::string subject;
 	std::string primary_user_id;

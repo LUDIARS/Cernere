@@ -52,7 +52,7 @@ struct ServerDeps {
 	SessionRegistry& registry;
 	ProjectRegistry& projects;
 	ProjectDispatcher& project_dispatcher;
-	/** MFA のメールを送る (段階 3 までは空。空ならメールの要素は 501)。 */
+	/** MFA と端末確認のメールを送る。未設定なら送信不可。 */
 	MailSender mail = {};
 };
 

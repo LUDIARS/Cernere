@@ -1,0 +1,81 @@
+# C++ 版 (native/) のビルドとテスト。実際の Redis / Postgres を使う live テストも必ず動かす
+# (接続先の環境変数が無いと live テストは黙って飛ぶので、飛んだテストがあれば失敗にする)。
+name: native
+
+on:
+  push:
+    branches: [main]
+    paths: ['native/**', 'migrations/**', '.github/workflows/native.yml']
+  pull_request:
+    paths: ['native/**', 'migrations/**', '.github/workflows/native.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    name: linux (${{ matrix.config.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - { name: release, flags: '-DCMAKE_BUILD_TYPE=Release' }
+          - { name: asan-ubsan, flags: '-DCMAKE_BUILD_TYPE=Debug -DCR_SANITIZE=address,undefined' }
+    services:
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: cernere
+          POSTGRES_DB: cernere_test
+          # 使い捨ての空の DB。このジョブの中からしか届かない。
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['55432:5432']
+        options: >-
+          --health-cmd "pg_isready -U cernere -d cernere_test" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      CR_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+      CR_TEST_DATABASE_URL: postgres://cernere@127.0.0.1:55432/cernere_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache libssl-dev libpq-dev libcrypt-dev
+
+      # 依存は CMakeLists.txt の固定 (コミット / SHA256) どおりに取得される。鍵にその内容を含める。
+      - name: Cache pinned dependencies and compiler output
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/_deps
+            ~/.cache/ccache
+          key: native-${{ matrix.config.name }}-${{ hashFiles('native/CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            native-${{ matrix.config.name }}-${{ hashFiles('native/CMakeLists.txt') }}-
+
+      - name: Configure
+        run: >-
+          cmake -S native -B build -G Ninja ${{ matrix.config.flags }}
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: |
+          set -o pipefail
+          ctest --test-dir build --output-on-failure --no-tests=error | tee ctest.log
+          if grep -q 'Skipped' ctest.log; then
+            echo '::error::live tests were skipped'
+            exit 1
+          fi

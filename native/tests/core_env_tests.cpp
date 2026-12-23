@@ -3,6 +3,8 @@
 #include <map>
 
 #include "app/config.hpp"
+#include "session_key_sample.hpp"
+#include "lapilli/crypto.hpp"
 #include "core/env.hpp"
 #include "lapilli/test/check.hpp"
 
@@ -53,7 +55,7 @@ LAPILLI_TEST("config: JWT_SECRET has no fallback") {
 	LAPILLI_CHECK_EQ(c.redis_url, std::string("redis://127.0.0.1:6379"));
 }
 
-LAPILLI_TEST("config: production requires LISTEN_HOST; device sessions are refused in this build") {
+LAPILLI_TEST("config: production requires LISTEN_HOST; device sessions require keys") {
 	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of({{"JWT_SECRET", "s"}, {"CERNERE_ENV", "production"}})), core::ConfigError);
 	const auto prod = app::load_config(env_of({{"JWT_SECRET", "s"}, {"CERNERE_ENV", "prod"}, {"LISTEN_HOST", "127.0.0.1"}}));
 	LAPILLI_CHECK(prod.is_production && !prod.is_development);
@@ -75,4 +77,43 @@ LAPILLI_TEST("load_config reads PASETO keys and refuses a broken key set") {
 	LAPILLI_CHECK_EQ(on.paseto->kid, std::string("v1"));
 	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of({{"JWT_SECRET", "s"}, {"CERNERE_PASETO_SECRET_KEY", "AAAA"}, {"CERNERE_PASETO_PUBLIC_KEY", pub_b64}})),
 	                        core::ConfigError);
+}
+
+LAPILLI_TEST("device session keys: require id and 32 bytes, separate verify and rotate as in Node") {
+	std::map<std::string, std::string> env{{"JWT_SECRET", "s"}, {"CERNERE_DEVICE_SESSIONS_ENABLED", "true"},
+	                                       {"CERNERE_AUTH_SESSION_KEY", std::string(43, 'A')}};
+	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of(env)), core::ConfigError);
+	env["CERNERE_AUTH_SESSION_KEY_ID"] = "fixture";
+	const auto config = app::load_config(env_of(env));
+	LAPILLI_CHECK(config.device_keys && config.device_keys->id == "fixture");
+	const auto probe = [](const auto& key) {
+		return lapilli::crypto::hmac_sha256_hex(key, "cdt100000000-0000-4000-8000-000000000001fixture");
+	};
+	LAPILLI_CHECK(probe(config.device_keys->verify) == verify_probe);
+	LAPILLI_CHECK(probe(config.device_keys->rotate) == rotate_probe);
+	env["CERNERE_AUTH_SESSION_KEY"] = "YQ";
+	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of(env)), core::ConfigError);
+}
+
+LAPILLI_TEST("recovery key has no fallback and requires an explicit identifier and 32 bytes") {
+	auto key = lapilli::crypto::base64url_encode(lapilli::crypto::random_bytes(32));
+	LAPILLI_CHECK(!app::load_config(env_of({{"JWT_SECRET","s"}})).recovery_key);
+	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of({{"JWT_SECRET","s"},{"CERNERE_RECOVERY_CODE_KEY",key}})),core::ConfigError);
+	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of({{"JWT_SECRET","s"},{"CERNERE_RECOVERY_CODE_KEY_ID","fixture"},
+	                                                {"CERNERE_RECOVERY_CODE_KEY","short"}})),core::ConfigError);
+	auto c=app::load_config(env_of({{"JWT_SECRET","s"},{"CERNERE_RECOVERY_CODE_KEY_ID","fixture"},
+	                               {"CERNERE_RECOVERY_CODE_KEY",key}}));
+	LAPILLI_CHECK(c.recovery_key && c.recovery_key->id=="fixture" && c.recovery_key->key.size()==32);
+}
+
+LAPILLI_TEST("SES configuration never reads unused SMTP or AWS credentials at startup") {
+	const auto config = app::load_config([](const std::string &key) -> std::optional<std::string> {
+		if (key.starts_with("CERNERE_SMTP_") || key == "CERNERE_MAIL_FROM" ||
+		    (key.starts_with("AWS_") && key != "AWS_SES_ENABLED" && key != "AWS_SES_FROM_EMAIL" && key != "AWS_REGION"))
+			throw std::runtime_error("Unexpected mail credential lookup at startup");
+		if (key == "JWT_SECRET") return "fixture";
+		if (key == "AWS_SES_ENABLED") return "true";
+		return std::nullopt;
+	});
+	LAPILLI_CHECK(config.aws_ses_enabled && config.aws_ses_from_email.empty() && !config.mfa_mail_configured);
 }

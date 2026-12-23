@@ -22,9 +22,17 @@ struct Config {
 	/** 空 = 全インターフェース (Node 版と同じ)。 */
 	std::vector<std::string> listen_hosts;
 	std::string frontend_url;
+	std::string rp_name = "Cernere";
+	std::string rp_id = "localhost";
+	std::vector<std::string> webauthn_origins{"http://localhost:5173"};
+	bool legacy_frame_policy = false;
 	std::string jwt_secret;
 	std::set<std::string> trusted_proxies;
 	bool device_sessions_enabled = false;
+	struct DeviceKeys { std::string id, verify, rotate, master{}; };
+	std::optional<DeviceKeys> device_keys;
+	struct RecoveryKey { std::string id, key; };
+	std::optional<RecoveryKey> recovery_key;
 	bool is_production = false;
 	bool is_development = true;
 	std::string version = "0.2.0";
@@ -32,16 +40,10 @@ struct Config {
 	std::optional<core::paseto::Keyset> paseto;
 	/** CERNERE_SECRET_KEY (secret-box)。無ければ暗号化した値を読み書きする機能は失敗する (Node 版と同じく fail-closed)。 */
 	std::optional<core::secret_box::Key> secret_key;
-	// メール (auth/mailer.ts・auth/mfa-mail.ts)。AWS_SES_ENABLED なら SES、それ以外は SMTP。
+	// SES only. A sender must be configured explicitly. Portus resolves credentials on demand.
 	bool aws_ses_enabled = false;
 	std::string aws_region = "ap-northeast-1";
-	std::string aws_ses_from_email = "noreply@example.com";
-	std::string smtp_host = "localhost";
-	int smtp_port = 1025;
-	std::string smtp_user;
-	std::string smtp_pass;
-	std::string mail_from = "noreply@cernere.local";
-	/** isMfaMailConfigured: 送り元を env で明示したときだけ true (既定値では送らない)。 */
+	std::string aws_ses_from_email;
 	bool mfa_mail_configured = false;
 };
 

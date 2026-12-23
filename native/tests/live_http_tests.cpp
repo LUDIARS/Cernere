@@ -1,3 +1,16 @@
+#include "mail_samples.hpp"
+#include <atomic>
+#include "ses_mock.hpp"
+#include "self_recovery_samples.hpp"
+#include "device_proof_samples.hpp"
+#include "venue_signup_samples.hpp"
+#include "app/onsite.hpp"
+#include <openssl/evp.h>
+#include "kiosk_sample.hpp"
+#include "recovery_sample.hpp"
+#include "signup_samples.hpp"
+#include "webauthn_samples.hpp"
+#include "app/passkey.hpp"
 // POST /api/auth/:action を端から端まで (実際の Postgres / Redis、127.0.0.1 の C++ サーバ、Beast のクライアント):
 // register / login (tool・project・廃止した方式) / refresh (ローテーションと再提示の検出) / logout、
 // 失敗の数え上げ (credential-rate-limit)、未移植の action と知らない action、壊れた本文。
@@ -15,6 +28,7 @@
 #include "app/auth_http.hpp"
 #include "app/mfa.hpp"
 #include "app/config.hpp"
+#include "app/consent_flow.hpp"
 #include "app/dispatch.hpp"
 #include "app/session_registry.hpp"
 #include "app/session_store.hpp"
@@ -69,12 +83,17 @@ struct World {
 	unsigned short port = 0;
 	std::mutex mail_mu;
 	std::vector<app::MailMessage> mails;
-	bool fail_mail = false;
+	std::atomic_bool fail_mail{false};
 
 	World() {
 		config.jwt_secret = "live-http-secret";
 		config.frontend_url = "http://localhost:5173";
 		config.is_development = false;
+		config.recovery_key = app::Config::RecoveryKey{"test",lapilli::crypto::random_bytes(32)};
+		config.device_sessions_enabled = true;
+		config.device_keys = app::Config::DeviceKeys{"fixture", lapilli::crypto::random_bytes(32),
+		                                          lapilli::crypto::random_bytes(32), lapilli::crypto::random_bytes(32)};
+		config.trusted_proxies.insert("127.0.0.1");
 		config.paseto = core::paseto::Keyset{"v1", seed_bytes(), core::paseto::ed25519_public_from_seed(seed_bytes()), {}};
 		config.paseto->verify_keys.push_back({"v1", config.paseto->public_key, true});
 		redis.command({"FLUSHDB"});
@@ -139,11 +158,12 @@ struct World {
 		db.query("INSERT INTO users (id, login, display_name, email, role, access_status, password_hash) "
 		         "VALUES ($1, 'mona', 'mona', 'mona@example.com', 'general', 'active', $2)",
 		         {user_m, core::bcrypt::hash("mona-password", 4)});
-		app::MailSender mail = [this](const app::MailMessage& m) {
+		auto mail = test::mock_mail(config, [this](const app::MailMessage& m) {
 			std::lock_guard lock(mail_mu);
-			if (fail_mail) throw std::runtime_error("smtp down");
+			if (fail_mail) return false;
 			mails.push_back(m);
-		};
+			return true;
+		});
 		server = std::make_unique<app::WsServer>(
 		    app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, mail});
 		port = server->listen("127.0.0.1", 0);
@@ -201,10 +221,12 @@ struct Reply {
 };
 
 Reply request(http::verb verb, const std::string& target, const std::string& body, const std::string& authorization,
-              const std::string& origin = {}, const std::string& action_proof = {}) {
+              const std::string& origin = {}, const std::string& action_proof = {},
+              const std::string& cookie = {}, const std::string& rotation = {},
+              const std::string& forwarded = {}, unsigned short port = 0) {
 	asio::io_context ioc;
 	tcp::socket s(ioc);
-	s.connect(tcp::endpoint(asio::ip::make_address("127.0.0.1"), world().port));
+	s.connect(tcp::endpoint(asio::ip::make_address("127.0.0.1"), port ? port : world().port));
 	http::request<http::string_body> req{verb, target, 11};
 	req.set(http::field::host, "127.0.0.1");
 	req.set(http::field::content_type, "application/json");
@@ -212,6 +234,9 @@ Reply request(http::verb verb, const std::string& target, const std::string& bod
 	if (!authorization.empty()) req.set(http::field::authorization, authorization);
 	if (!origin.empty()) req.set(http::field::origin, origin);
 	if (!action_proof.empty()) req.set("x-cernere-action-proof", action_proof);
+	if (!cookie.empty()) req.set(http::field::cookie, cookie);
+	if (!rotation.empty()) req.set("x-cernere-rotation-id", rotation);
+	if (!forwarded.empty()) req.set("cf-connecting-ip", forwarded);
 	req.body() = body;
 	req.prepare_payload();
 	http::write(s, req);
@@ -529,8 +554,8 @@ LAPILLI_TEST("project-token: PASETO user_for_project token for the federation su
 	LAPILLI_CHECK_EQ(r.body["code"].get<std::string>(), std::string("approval_required"));
 	// 現地確認 MFA を宣言した project は、この版では確認を飛ばさずに断る。
 	r = post("/api/auth/project-token", R"({"project_key":"livetest-onsite","hub_url":"https://h"})", bearer);
-	LAPILLI_CHECK_EQ(r.status, 501);
-	LAPILLI_CHECK_EQ(r.body["code"].get<std::string>(), std::string("onsite_not_supported"));
+	LAPILLI_CHECK_EQ(r.status, 503);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Internal server error"));
 }
 
 // verify の枠 (60 回 / 60 秒) を使い切るので最後に置く。
@@ -761,10 +786,10 @@ namespace {
 // 今の auth_epoch / mfa_revision でのトークン (MFA の変更で前のトークンは失効する)。
 std::string current_token(const std::string& user) {
 	auto& w = world();
-	const auto rows = w.db.query("SELECT auth_epoch, mfa_revision FROM users WHERE id = $1", {user});
+	const auto rows = w.db.query("SELECT auth_epoch, mfa_revision, role FROM users WHERE id = $1", {user});
 	Json c = Json::object();
 	c["sub"] = user;
-	c["role"] = "general";
+	c["role"] = *rows.at(0, "role");
 	c["authEpoch"] = std::stoll(*rows.at(0, "auth_epoch"));
 	c["mfaRevision"] = std::stoll(*rows.at(0, "mfa_revision"));
 	c["tokenType"] = "user_access";
@@ -831,6 +856,12 @@ LAPILLI_TEST("mfa: status, password re-authentication, email then TOTP enrollmen
 	LAPILLI_CHECK(w.mails.back().to == "mona@example.com");
 	const std::string mail_code = last_mail_code();
 	LAPILLI_CHECK_EQ(mail_code.size(), std::size_t(6));
+	{
+		std::lock_guard lock(w.mail_mu);
+		auto text = w.mails.back().text;
+		LAPILLI_CHECK(w.mails.back().subject == sample_mfa_subject);
+		LAPILLI_CHECK(text.replace(text.find(mail_code), 6, "012345") == sample_mfa_body);
+	}
 	r = mfa("email/enable", Json{{"managementToken", management1}, {"code", mail_code == "000000" ? "111111" : "000000"}}, token1);
 	LAPILLI_CHECK_EQ(r.status, 401);
 	LAPILLI_CHECK_EQ(error_of(r), std::string("Invalid or expired MFA code"));
@@ -900,7 +931,7 @@ LAPILLI_TEST("mfa: status, password re-authentication, email then TOTP enrollmen
 	LAPILLI_CHECK_EQ(mfa("verify", Json{{"mfaToken", rest}, {"method", "totp"}, {"code", app::totp_code_at(secret, step + 1)}}).status, 401);
 }
 
-LAPILLI_TEST("mfa: attempt limits, malformed requests, settings change invalidates tickets, phase-3 parts are 501") {
+LAPILLI_TEST("mfa: attempt limits, malformed requests, settings change invalidates tickets, non-onsite ticket is 400 and invalid proof is 403") {
 	auto& w = world();
 	const app::MfaUser mu = app::load_mfa_user(w.db, user_m);
 	Json record = Json{{"userId", user_m}, {"snapshot", app::mfa_snapshot(mu)}, {"purpose", "rest"}, {"binding", nullptr},
@@ -935,9 +966,1548 @@ LAPILLI_TEST("mfa: attempt limits, malformed requests, settings change invalidat
 	LAPILLI_CHECK_EQ(error_of(r), std::string("Authentication settings changed. Start again."));
 	w.db.query("UPDATE users SET email = 'mona@example.com' WHERE id = $1", {user_m});
 
-	// 段階 3 へ回した部分。
+	// 現地確認を要求しない券は開始できない。
 	r = mfa("onsite/start", Json{{"mfaToken", t}});
-	LAPILLI_CHECK_EQ(r.status, 501);
+	LAPILLI_CHECK_EQ(r.status, 400);
 	r = request(http::verb::post, "/api/auth/mfa/manage/begin", "{}", current_token(user_m), "", "proof-from-passkey");
-	LAPILLI_CHECK_EQ(r.status, 501);
+	LAPILLI_CHECK_EQ(r.status, 403);
+}
+
+LAPILLI_TEST("action proof: opaque, short-lived, bound to the operation and consumed atomically") {
+	auto &redis = world().redis;
+	app::ActionTarget target{user_b, "ws:" + app::random_uuid(), "managed_project.delete", "project-1"};
+	auto issued = app::issue_action_proof(redis, target);
+	auto proof = issued.at("proof").get<std::string>();
+	LAPILLI_CHECK(issued.at("expiresIn") == 300 && proof.size() == 43);
+	auto key = "action-proof:" + lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw(proof));
+	auto ttl = redis.command({"TTL", key}).integer;
+	LAPILLI_CHECK(ttl > 295 && ttl <= 300);
+	app::consume_action_proof(redis, proof, target);
+	LAPILLI_CHECK(!redis.get(key));
+	proof = app::issue_action_proof(redis, target).at("proof").get<std::string>();
+	auto wrong = target;
+	wrong.resource = "project-2";
+	auto refused = [&](const app::ActionTarget &expected) {
+		try {
+			app::consume_action_proof(redis, proof, expected);
+		} catch (const app::AppError &e) {
+			return std::string(e.what());
+		}
+		return std::string();
+	};
+	LAPILLI_CHECK(refused(wrong) == "Action proof does not match this operation");
+	LAPILLI_CHECK(refused(target) == "Action proof is missing, expired, or already used");
+}
+
+LAPILLI_TEST("WebAuthn HTTP: register, action, MFA, self login and destination binding") {
+	auto &w = world();
+	auto token = current_token(user_b);
+	const Json sample = lapilli::json::parse(webauthn_samples).at(0);
+	auto challenge = sample.at("challenge").get<std::string>();
+	auto action = Json{{"action", "mfa.manage"}, {"resource", user_b}}.dump();
+	LAPILLI_CHECK(post("/api/auth/action/begin", action, token).status == 403);
+	LAPILLI_CHECK(post("/api/auth/action/begin", R"({"action":"service.operation","resource":"x"})", token).status ==
+	              400);
+	LAPILLI_CHECK(post("/api/auth/passkey/signup-begin", R"({"name":"unused"})").status == 400);
+	auto begin = post("/api/auth/passkey/register-begin", "{}", token);
+	LAPILLI_CHECK(begin.status == 200);
+	auto reg = "passkey:challenge:reg:" + user_b;
+	LAPILLI_CHECK(w.redis.get(reg) == begin.body.at("challenge").get<std::string>());
+	// Substitute only the randomly issued challenge for the signed Node fixture.
+	w.redis.set_ex(reg, challenge, 300);
+	auto finish = [&](const char *fmt) {
+		return post("/api/auth/passkey/register-finish",
+		            Json{{"response", sample.at(fmt)}, {"nickname", " Phone "}}.dump(), token);
+	};
+	LAPILLI_CHECK(finish("other").status == 400);
+	auto added = finish("packed");
+	LAPILLI_CHECK(added.status == 201 && added.body.at("nickname") == "Phone");
+	LAPILLI_CHECK(!w.redis.get(reg));
+	LAPILLI_CHECK(post("/api/auth/passkey/register-begin", "{}", token).status == 403);
+	LAPILLI_CHECK(post("/api/auth/passkey/list", "{}", token).body.at("items").size() == 1);
+	auto start = post("/api/auth/action/begin", action, token);
+	LAPILLI_CHECK(start.status == 200);
+	auto ceremony = start.body.at("ceremonyId").get<std::string>();
+	auto key = "action-auth:challenge:" + ceremony;
+	auto pending = lapilli::json::parse(w.redis.get(key).value());
+	LAPILLI_CHECK(pending.at("challenge") == start.body.at("options").at("challenge"));
+	pending["challenge"] = challenge;
+	w.redis.set_ex(key, pending.dump(), 300);
+	auto body = Json{{"ceremonyId", ceremony}, {"response", sample.at("assertion")}}.dump();
+	auto step = post("/api/auth/action/finish", body, token);
+	LAPILLI_CHECK(step.status == 200 && !w.redis.get(key));
+	auto proof = step.body.at("proof").get<std::string>();
+	auto managed = request(http::verb::post, "/api/auth/mfa/manage/begin", "{}", token, "", proof);
+	LAPILLI_CHECK(managed.status == 200 && managed.body.contains("managementToken"));
+	auto login = post("/api/auth/passkey/login-begin", "{}");
+	LAPILLI_CHECK(login.status == 200 && !login.body.at("options").contains("allowCredentials"));
+	auto owner = login.body.at("challengeOwner").get<std::string>();
+	key = "passkey:challenge:login:" + owner;
+	auto record = lapilli::json::parse(w.redis.get(key).value());
+	LAPILLI_CHECK(record.at("challenge") == login.body.at("options").at("challenge"));
+	body = Json{{"challengeOwner", owner}, {"response", sample.at("assertion")}}.dump();
+	auto wrong = record;
+	wrong["intent"]["request"] = Json::object();
+	w.redis.set_ex(key, wrong.dump(), 300);
+	LAPILLI_CHECK(post("/api/auth/passkey/login-finish", body).status == 500 && !w.redis.get(key));
+	// A separate registered fixture has its own counter.
+	auto second = lapilli::json::parse(webauthn_samples).at(1);
+	auto cose = lapilli::crypto::base64url_decode(second.at("cose").get<std::string>()).value();
+	w.db.query(
+	    "INSERT INTO passkeys(id,user_id,credential_id,public_key) VALUES($1,$2,$3,decode($4,'hex'))",
+	    {app::random_uuid(), user_b, second.at("none").at("id").get<std::string>(), lapilli::crypto::to_hex(cose)});
+	record["challenge"] = second.at("challenge");
+	w.redis.set_ex(key, record.dump(), 300);
+	body = Json{{"challengeOwner", owner}, {"response", second.at("assertion")}}.dump();
+	auto logged = post("/api/auth/passkey/login-finish", body);
+	LAPILLI_CHECK(logged.status == 200 && !w.redis.get(key));
+	LAPILLI_CHECK(logged.body.at("user").at("id").get<std::string>() == user_b && logged.body.contains("refreshToken"));
+	LAPILLI_CHECK(get("/api/auth/me", "Bearer " + logged.body.at("accessToken").get<std::string>()).status == 200);
+	auto keys = post("/api/auth/passkey/list", "{}", token).body.at("items");
+	LAPILLI_CHECK(keys.size() == 2);
+	for (std::size_t i = 0; i < 2; ++i) {
+		auto id = keys.at(i).at("id").get<std::string>();
+		auto binding = app::http_action_binding(token.substr(7));
+		auto deletion = app::issue_action_proof(w.redis, {user_b, binding, "passkey.delete", id});
+		auto result = request(http::verb::post, "/api/auth/passkey/delete", Json{{"id", id}}.dump(), token, "",
+		                      deletion.at("proof").get<std::string>());
+		LAPILLI_CHECK(result.status == (i == 0 ? 200 : 409));
+	}
+	LAPILLI_CHECK(post("/api/auth/passkey/list", "{}", token).body.at("items").size() == 1);
+}
+
+LAPILLI_TEST("passkey login: per-account and source limits, stable decoy and usernameless options") {
+	const auto& w = world();
+	const auto expected = lapilli::crypto::base64url_encode(
+	    lapilli::crypto::hmac_sha256(w.config.jwt_secret, "passkey-login-decoy:absent@example.org"));
+	for (int i = 0; i < 31; ++i) {
+		auto result = post("/api/auth/passkey/login-begin", R"({"email":" Absent@example.org "})");
+		LAPILLI_CHECK(result.status == (i < 30 ? 200 : 429));
+		if (i == 0 || i == 29) {
+			auto entry = result.body.at("options").at("allowCredentials").at(0);
+			LAPILLI_CHECK(entry.at("id").get<std::string>() == expected && !entry.contains("transports"));
+		}
+	}
+	LAPILLI_CHECK(post("/api/auth/passkey/login-begin", "{}").status == 200);
+}
+
+LAPILLI_TEST("consent: service viewer, browser origin, one-shot decisions and PKCE code") {
+	auto &w = world();
+	w.db.query(R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition)
+		VALUES('http-consent','http_consent','Consent service','http-consent-client','unused',
+		'{"consent_mode":"off","composite_origins":["https://consent.example.test"],"profile_access":{"read":["bio"]}}'))");
+	app::AuthDeps deps{w.db, *w.sessions, w.config};
+	const std::string origin = "https://consent.example.test",
+	                  path = "/api/consent/ticket?ticket=", decide = "/api/consent/decide";
+	Json actor{{"userId", user_b}, {"displayName", "Bob"}, {"role", "general"}, {"email", nullptr}};
+	Json binding{{"audience", "service"},
+	             {"projectKey", "http-consent"},
+	             {"origin", origin},
+	             {"codeChallenge", pkce_challenge(pkce_verifier)}};
+	auto ticket = [&](const std::string &channel, const Json &cont) {
+		auto r = app::service_consent_gate(deps, actor, binding, channel, cont);
+		LAPILLI_CHECK(r && r->at("consentRequired") == true);
+		auto url = r->at("consentUrl").get<std::string>();
+		auto id = url.substr(url.find("ticket=") + 7);
+		auto key = "consent-ticket:" + pkce_challenge(id);
+		auto ttl = w.redis.command({"TTL", key}).integer;
+		LAPILLI_CHECK(ttl > 590 && ttl <= 600);
+		return id;
+	};
+	auto token = current_token(user_b);
+	auto id = ticket("browser", Json{{"kind", "redirect"}, {"url", origin + "/next?a=b#frag"}});
+	LAPILLI_CHECK(get(path).status == 400);
+	LAPILLI_CHECK(get(path + id).status == 401);
+	LAPILLI_CHECK(request(http::verb::get, path + id, "", "", w.config.frontend_url).status == 200);
+	auto denied =
+	    request(http::verb::post, decide, Json{{"ticket", id}, {"decision", "deny"}}.dump(), "", w.config.frontend_url);
+	LAPILLI_CHECK(denied.body.at("url") == origin + "/next?a=b&error=consent_denied");
+	LAPILLI_CHECK(get(path + id, token).status == 404);
+	id = ticket("service", nullptr);
+	LAPILLI_CHECK(request(http::verb::get, path + id, "", "", w.config.frontend_url).status == 401);
+	LAPILLI_CHECK(get(path + id, current_token(user_m)).status == 403);
+	auto view = get(path + id, token);
+	LAPILLI_CHECK(view.status == 200 && view.body.at("satisfied") == false &&
+	              view.body.at("view").at("recommended").size() == 1);
+	auto grant = Json{{"ticket", id}, {"decision", "grant"}, {"recommended", Json::array({"profile.email"})}};
+	LAPILLI_CHECK(post(decide, "{", token).status == 400);
+	LAPILLI_CHECK(post(decide, grant.dump()).status == 401);
+	w.db.query("UPDATE managed_projects SET schema_definition=schema_definition||'{\"signup_fields\":{}}' WHERE "
+	           "key='http-consent'");
+	LAPILLI_CHECK(post(decide, grant.dump(), token).status == 501);
+	w.db.query(
+	    "UPDATE managed_projects SET schema_definition=schema_definition-'signup_fields' WHERE key='http-consent'");
+	w.db.query(
+	    R"(UPDATE managed_projects SET schema_definition=schema_definition||'{"consent":{"version":1,"permissions":[]}}' WHERE key='http-consent')");
+	LAPILLI_CHECK(post(decide, grant.dump(), token).status == 409);
+	LAPILLI_CHECK(get(path + id, token).status == 200);
+	w.db.query("UPDATE managed_projects SET schema_definition=schema_definition-'consent' WHERE key='http-consent'");
+	auto reply = post(decide, grant.dump(), token);
+	LAPILLI_CHECK(reply.status == 200 && reply.body.at("origin") == origin);
+	auto code = reply.body.at("message").at("authCode").get<std::string>();
+	auto data = app::consume_auth_code(w.redis, code, {"service", "http-consent", "", pkce_verifier});
+	LAPILLI_CHECK(data && data->at("subject").at("sub") == user_b);
+	LAPILLI_CHECK(post(decide, grant.dump(), token).status == 404);
+	LAPILLI_CHECK(!app::service_consent_gate(deps, actor, binding, "service", nullptr));
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM consent_decisions WHERE subject_key='http-consent'").size() == 2);
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM user_data_optouts WHERE service_id='http-consent' AND "
+	                          "category_key='consent:profile.bio'")
+	                   .empty());
+}
+
+LAPILLI_TEST("consent ticket asks missing fields despite prior grant; invalid input keeps the ticket") {
+	auto &w = world();
+	auto fixture = lapilli::json::parse(signup_samples);
+	auto def = fixture.at("definition");
+	std::string origin = "https://form.example.test", key = "http-form";
+	def["composite_origins"] = Json::array({origin});
+	def["consent_mode"] = "off";
+	w.db.query("INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) "
+	           "VALUES($1,'http_form','Form','http-form-client','unused',$2)",
+	           {key, def.dump()});
+	w.db.query("CREATE TABLE project_data_http_form(user_id uuid PRIMARY KEY,member_type text,name text,nickname "
+	           "text,role_title text,department_name text,grade integer,company text,_deleted_columns jsonb,updated_at "
+	           "timestamptz)");
+	w.db.query(
+	    R"(INSERT INTO user_service_consents(user_id,subject_kind,subject_key,declaration_version,granted,denied,fields_version,fields_seen)
+ VALUES($1,'project',$2,0,'["identity.basic","user_data.module:profile"]','[]',2,$3))",
+	    {user_b, key, fixture.at("seen").at("columns").dump()});
+	app::AuthDeps deps{w.db, *w.sessions, w.config};
+	Json actor{{"userId", user_b}, {"displayName", "Bob"}, {"role", "general"}, {"email", nullptr}};
+	Json binding{{"audience", "service"},
+	             {"projectKey", key},
+	             {"origin", origin},
+	             {"codeChallenge", pkce_challenge(pkce_verifier)}};
+	auto blocked = app::service_consent_gate(deps, actor, binding, "service", nullptr);
+	LAPILLI_CHECK(blocked.has_value());
+	auto url = blocked->at("consentUrl").get<std::string>();
+	auto id = url.substr(url.find("ticket=") + 7), token = current_token(user_b),
+	     path = "/api/consent/ticket?ticket=" + id;
+	auto show = get(path, token);
+	LAPILLI_CHECK(show.status == 200 && show.body.at("satisfied") == true);
+	LAPILLI_CHECK(show.body.at("signupFields").at("fields") == fixture.at("fields"));
+	Json grant{{"decision", "grant"}, {"ticket", id}, {"recommended", Json::array({"user_data.module:profile"})}};
+	auto send = [&](int i) {
+		grant["fields"] = fixture.at("records").at(i).at("input");
+		return post("/api/consent/decide", grant.dump(), token);
+	};
+	auto invalid = send(1);
+	LAPILLI_CHECK(invalid.status == 422 && invalid.body.at("code") == "signup_fields_invalid");
+	LAPILLI_CHECK(invalid.body.at("fieldErrors") == fixture.at("records").at(1).at("output").at("errors"));
+	LAPILLI_CHECK(get(path, token).status == 200);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM consent_decisions WHERE subject_key=$1", {key}).empty());
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM project_data_http_form").empty());
+	auto answer = send(2);
+	LAPILLI_CHECK(answer.status == 200 && answer.body.at("message").contains("authCode"));
+	LAPILLI_CHECK(get(path, token).status == 404);
+	LAPILLI_CHECK(
+	    !w.db.query(
+	             "SELECT 1 FROM project_data_http_form WHERE user_id=$1 AND name='N' AND grade=2 AND company IS NULL",
+	             {user_b})
+	         .empty());
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM user_service_consents WHERE subject_key=$1 AND fields_version=3 AND "
+	                          "jsonb_array_length(fields_seen)=7",
+	                          {key})
+	                   .empty());
+	LAPILLI_CHECK(!app::service_consent_gate(deps, actor, binding, "service", nullptr));
+}
+
+LAPILLI_TEST("pairing: claim, candidate, approval with proof and one-time promotion") {
+	auto &w = world();
+	auto uid = app::random_uuid();
+	w.db.query(
+	    "INSERT INTO users(id,login,display_name,role,access_status) VALUES($1,'pairing','Pairing','general','active')",
+	    {uid});
+	auto token = current_token(uid);
+	auto sample = lapilli::json::parse(webauthn_samples).at(2);
+	auto rejected = post("/api/auth/passkey/device-link", "{}", token).body;
+	auto rejected_id = Json{{"pairingId", rejected.at("pairingId")}}.dump();
+	LAPILLI_CHECK(post("/api/auth/passkey/device-pairing-reject", rejected_id, token).body.at("rejected") == true);
+	LAPILLI_CHECK(post("/api/auth/passkey/device-pairing-status", rejected_id, token).body.at("state") == "rejected");
+	auto create = post("/api/auth/passkey/device-link", "{}", token);
+	LAPILLI_CHECK(create.status == 200 && create.body.at("expiresIn") == 180);
+	auto url = create.body.at("url").get<std::string>();
+	auto id = create.body.at("pairingId").get<std::string>();
+	auto start = Json{{"token", url.substr(url.find("#t=") + 3)}}.dump();
+	auto begin = post("/api/auth/passkey/device-register-begin", start);
+	LAPILLI_CHECK(begin.status == 200 && begin.body.at("account").at("label") == "Pairing");
+	LAPILLI_CHECK(post("/api/auth/passkey/device-register-begin", start).status == 401);
+	auto cid = begin.body.at("ceremonyId").get<std::string>(), key = "passkey:pairing-ceremony:" + cid;
+	auto ceremony = lapilli::json::parse(w.redis.get(key).value());
+	LAPILLI_CHECK(ceremony.at("userId") == uid && ceremony.at("pairingId") == id &&
+	              ceremony.at("challenge") == begin.body.at("options").at("challenge"));
+	ceremony["challenge"] = sample.at("challenge");
+	w.redis.set_ex(key, ceremony.dump(), 300);
+	auto result = post("/api/auth/passkey/device-register-finish",
+	                   Json{{"ceremonyId", cid}, {"response", sample.at("packed")}}.dump());
+	LAPILLI_CHECK(result.status == 202 && result.body.at("pending") == true && !w.redis.get(key));
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM passkeys WHERE user_id=$1", {uid}).empty());
+	auto status = [&]() {
+		return post("/api/auth/passkey/device-pairing-status", Json{{"pairingId", id}}.dump(), token).body;
+	};
+	auto pending = status();
+	LAPILLI_CHECK(pending.at("state") == "candidate" && !pending.contains("matchCode"));
+	auto code = result.body.at("matchCode").get<std::string>();
+	auto approval = [&](const std::string &number, bool proof) {
+		std::string credential;
+		if (proof)
+			credential = app::issue_action_proof(w.redis, {uid, app::http_action_binding(token.substr(7)),
+			                                               "passkey.pairing_approve",
+			                                               pending.at("approvalResource").get<std::string>()})
+			                 .at("proof")
+			                 .get<std::string>();
+		return request(http::verb::post, "/api/auth/passkey/device-pairing-approve",
+		               Json{{"pairingId", id}, {"matchCode", number}}.dump(), token, "", credential);
+	};
+	LAPILLI_CHECK(approval(code, false).status == 403);
+	LAPILLI_CHECK(approval(code == "0000" ? "0001" : "0000", true).body.at("code") == "pairing_match_mismatch");
+	LAPILLI_CHECK(approval(code, true).status == 200 && status().at("state") == "approved");
+	LAPILLI_CHECK(approval(code, true).status == 409);
+	LAPILLI_CHECK(
+	    w.db.query("SELECT 1 FROM passkeys WHERE user_id=$1 AND discoverable AND revoked_at IS NULL", {uid}).size() ==
+	    1);
+	const std::string origin = "http://localhost:5173";
+	auto login = post("/api/auth/passkey/login-begin", "{}");
+	auto owner = login.body.at("challengeOwner").get<std::string>();
+	auto login_key = "passkey:challenge:login:" + owner;
+	auto record = lapilli::json::parse(w.redis.get(login_key).value());
+	record["challenge"] = sample.at("challenge");
+	w.redis.set_ex(login_key, record.dump(), 300);
+	auto issued =
+	    request(http::verb::post, "/api/auth/passkey/login-finish",
+	            Json{{"challengeOwner", owner}, {"response", sample.at("assertion")}, {"deviceSession", true}}.dump(),
+	            "", origin);
+	LAPILLI_CHECK(issued.status == 200 && issued.body.at("deviceSession") == true &&
+	              issued.body.at("refreshToken") == "");
+	auto initial = std::string(issued.raw[http::field::set_cookie]);
+	LAPILLI_CHECK(initial.starts_with("__Host-cernere-device=cdt1.") &&
+	              initial.contains("; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="));
+	auto old = initial.substr(0, initial.find(';'));
+	auto rotate = [&](std::string cookie, std::string rotation) {
+		return request(http::verb::post, "/api/auth/device/session", "{}", "", origin, "", cookie, rotation);
+	};
+	auto rotation = app::random_uuid();
+	auto fresh = rotate(old, rotation);
+	LAPILLI_CHECK(fresh.status == 200);
+	auto updated = std::string(fresh.raw[http::field::set_cookie]);
+	auto current = updated.substr(0, updated.find(';'));
+	LAPILLI_CHECK(old != current &&
+	              std::string(rotate(old, rotation).raw[http::field::set_cookie]).starts_with(current + ";"));
+	LAPILLI_CHECK(rotate(current, app::random_uuid()).status == 200);
+	auto conflict = rotate(old, app::random_uuid());
+	LAPILLI_CHECK(conflict.status == 409 && conflict.body.at("code") == "DEVICE_ROTATION_CONFLICT" &&
+	              conflict.raw[http::field::set_cookie].empty());
+	auto bearer = "Bearer " + fresh.body.at("accessToken").get<std::string>();
+	auto list = post("/api/auth/device/list", "{}", bearer);
+	LAPILLI_CHECK(list.status == 200 && list.body.at("devices").at(0).at("deviceId") == fresh.body.at("deviceId"));
+	auto logout = request(http::verb::post, "/api/auth/device/logout", "{}", "", origin, "", old);
+	LAPILLI_CHECK(logout.status == 200 && std::string(logout.raw[http::field::set_cookie]).ends_with("Max-Age=0"));
+	LAPILLI_CHECK(post("/api/auth/device/list", "{}", bearer).status == 401);
+	LAPILLI_CHECK(rotate(current, rotation).body.at("code") == "DEVICE_CREDENTIAL_REVOKED");
+}
+
+LAPILLI_TEST("device: Origin, rotation header and missing credential; composite MFA requires a trusted origin") {
+	const std::string path = "/api/auth/device/session", origin = "http://localhost:5173";
+	LAPILLI_CHECK(post(path, "{}").status == 403);
+	LAPILLI_CHECK(request(http::verb::post, path, "{}", "", "https://example.org").status == 403);
+	LAPILLI_CHECK(request(http::verb::post, path, "{}", "", origin).status == 400);
+	LAPILLI_CHECK(request(http::verb::post, path, "{}", "", origin, "", "", "bad").status == 400);
+	auto missing = request(http::verb::post, path, "{}", "", origin, "", "", app::random_uuid());
+	LAPILLI_CHECK(missing.status == 401 && missing.body.at("code") == "DEVICE_CREDENTIAL_MISSING" &&
+	              missing.raw[http::field::set_cookie].empty());
+	LAPILLI_CHECK(post("/api/auth/device/revoke", "{}").status == 403);
+	LAPILLI_CHECK(post("/api/auth/composite/login", "{}").status == 410);
+	LAPILLI_CHECK(post("/api/auth/composite/mfa-verify", "{}").status == 401);
+	LAPILLI_CHECK(post("/api/auth/composite/mfa-send-code", "{}").status == 401);
+}
+
+LAPILLI_TEST("recovery: operator grant, single-use ceremony, session and old key invalidation") {
+	auto &w = world();
+	auto uid = app::random_uuid(), admin = app::random_uuid(), id = app::random_uuid(), old = app::random_uuid();
+	w.db.query(
+	    "INSERT INTO users(id,login,display_name,role,access_status) "
+	    "VALUES($1,'recovered','Recover','general','active'),($2,'recovery-admin','Recovery admin','admin','active')",
+	    {uid, admin});
+	w.db.query("INSERT INTO passkeys(id,user_id,credential_id,public_key) VALUES($1,$2,'recovery-old','unused')",
+	           {old, uid});
+	auto token = lapilli::crypto::base64url_encode(lapilli::crypto::random_bytes(32));
+	w.db.query("INSERT INTO "
+	           "registration_grants(id,purpose,subject_user_id,created_by_user_id,revoke_all_existing_passkeys,token_"
+	           "hash,expires_at,target_auth_epoch,issuer_auth_epoch,issuer_mfa_revision) "
+	           "VALUES($1,'recover_user',$2,$3,true,$4,now()+interval '15 minutes',0,0,0)",
+	           {id, uid, admin, lapilli::crypto::sha256_hex(token)});
+	auto bearer = current_token(uid);
+	Json p = {{"token", token}};
+	auto begin = post("/api/auth/passkey/recovery-begin", p.dump());
+	LAPILLI_CHECK(begin.status == 200 && begin.body.at("options").at("pubKeyCredParams").size() == 2);
+	auto cid = begin.body.at("ceremonyId").get<std::string>(), key = "recovery-ceremony:" + cid;
+	auto pending = lapilli::json::parse(w.redis.get(key).value());
+	LAPILLI_CHECK(pending.at("grantHash") == lapilli::crypto::sha256_hex(token) && pending.at("userId") == uid);
+	auto sample = lapilli::json::parse(recovery_sample);
+	pending["challenge"] = sample.at("challenge");
+	w.redis.set_ex(key, pending.dump(), 300);
+	p["ceremonyId"] = cid;
+	p["response"] = sample.at("response");
+	auto finish = post("/api/auth/passkey/recovery-finish", p.dump());
+	LAPILLI_CHECK(finish.status == 200 && finish.body.at("recovered") == true && !w.redis.get(key));
+	LAPILLI_CHECK(post("/api/auth/passkey/recovery-finish", p.dump()).status == 401);
+	LAPILLI_CHECK(get("/api/auth/me", bearer).status == 401);
+	LAPILLI_CHECK(
+	    !w.db.query("SELECT 1 FROM users WHERE id=$1 AND auth_epoch=1 AND mfa_revision=1 AND recovery_generation=1",
+	                {uid})
+	         .empty());
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM passkeys WHERE id=$1 AND revoked_at IS NOT NULL", {old}).empty());
+	LAPILLI_CHECK(
+	    !w.db.query(
+	             "SELECT 1 FROM security_events WHERE user_id=$1 AND kind='recovery.operator' AND severity='critical'",
+	             {uid})
+	         .empty());
+}
+
+LAPILLI_TEST("service: browser session code, current grant, binding, single-use operation, revocation") {
+	auto &w = world();
+	const auto user = app::random_uuid();
+	w.db.query("INSERT INTO users(id,login,email,display_name,role,access_status) "
+	           "VALUES($1,'svc','private@example.test','Service','general','active')",
+	           {user});
+	w.db.query(R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition)
+	VALUES('http-svc','http_svc','Service','http-client','unused',
+	'{"hub_url":"https://hub.example.test","composite_origins":["https://svc.example.test"],
+	"service_operations":[{"action":"delegate.dest.media.put","risk":"important","permissions":["service_operation.record.edit"]},{"action":"delegate.dest.record.view","risk":"read","permissions":["identity.basic"]},{"action":"record.view","risk":"read","permissions":["identity.basic"]},
+	{"action":"record.edit","risk":"important","permissions":["service_operation.record.edit"]},
+	{"action":"identity.organizations.read","risk":"sensitive_read","permissions":["service_operation.record.edit"]}]}'))");
+	auto project = "Bearer " + w.project_token("http-client", "http-svc", 0);
+	auto browser = current_token(user);
+	auto issue = [&]() {
+		return post("/api/auth/composite-session-code",
+		            Json{{"target", "https://svc.example.test"},
+		                 {"client_id", "http-client"},
+		                 {"code_challenge", pkce_challenge(pkce_verifier)}}
+		                .dump(),
+		            browser);
+	};
+	w.db.query(R"(INSERT INTO user_service_consents(user_id,subject_kind,subject_key,declaration_version,granted,denied)
+	VALUES($1,'project','http-svc',1,'["identity.basic","service_operation.record.edit"]','[]'))",
+	           {user});
+	auto exchange = [&]() {
+		auto code = issue();
+		LAPILLI_CHECK(code.status == 200);
+		auto body = Json{{"code", code.body.at("authCode")}, {"code_verifier", pkce_verifier}}.dump();
+		auto stale = "Bearer " + w.project_token("http-client", "http-svc", 2);
+		LAPILLI_CHECK(post("/api/auth/exchange", body, stale).status == 401);
+		auto result = post("/api/auth/exchange", body, project);
+		LAPILLI_CHECK(result.status == 200 && result.body.at("user").at("email").is_null() &&
+		              result.body.at("user").at("id") == user);
+		LAPILLI_CHECK(post("/api/auth/exchange", body, project).status == 401);
+		return Json{{"projectToken", result.body.at("projectToken")}, {"sessionBinding", std::string(43, 'b')}};
+	};
+	auto session = exchange();
+	auto call = [&](const std::string &op, const Json &p) {
+		return post("/api/auth/service/" + op, p.dump(), project);
+	};
+	LAPILLI_CHECK(call("check", session).status == 401);
+	LAPILLI_CHECK(call("bind", session).status == 200 && call("bind", session).status == 200);
+	auto wrong = session;
+	wrong["sessionBinding"] = std::string(43, 'c');
+	LAPILLI_CHECK(call("bind", wrong).status == 401);
+	LAPILLI_CHECK(call("check", session).body.at("projectKey") == "http-svc");
+	auto target = session;
+	target["requestId"] = app::random_uuid();
+	target["resource"] = "資料/1";
+	target["contentDigest"] = std::string(43, 'd');
+	target["action"] = "unknown";
+	LAPILLI_CHECK(call("authorize", target).status == 403);
+	target["action"] = "record.edit";
+	auto permit = call("authorize", target);
+	LAPILLI_CHECK(permit.status == 200 && permit.body.at("risk") == "important" && permit.body.at("expiresIn") == 30);
+	LAPILLI_CHECK(call("authorize", target).status == 409);
+	target["permit"] = permit.body.at("permit");
+	LAPILLI_CHECK(call("consume", target).body.at("allowed") == true && call("consume", target).status == 403);
+	target["requestId"] = app::random_uuid();
+	target.erase("permit");
+	target["permit"] = call("authorize", target).body.at("permit");
+	target["resource"] = "資料/2";
+	LAPILLI_CHECK(call("consume", target).status == 403);
+	target.erase("permit");
+	target["action"] = "identity.organizations.read";
+	target["requestId"] = app::random_uuid();
+	target["resource"] = "self:organizations";
+	target["contentDigest"] = lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw("{}"));
+	auto scoped = session;
+	scoped["requestId"] = target.at("requestId");
+	scoped["permit"] = call("authorize", target).body.at("permit");
+	scoped["payload"] = Json{{"userId", user_b}}.dump();
+	LAPILLI_CHECK(call("identity-organizations", scoped).status == 400);
+	scoped["payload"] = "{}";
+	LAPILLI_CHECK(call("identity-organizations", scoped).body.at("data").at("items").empty());
+	LAPILLI_CHECK(call("identity-organizations", scoped).status == 403);
+	w.db.query(
+	    R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition)
+ VALUES('dest','dest','Destination','dest-client','unused','{"hub_url":"https://dest.example.test","service_operations":[{"action":"media.put","risk":"important","permissions":["service_operation.media.put"],"upload":{"maximumBytes":1024,"timeoutSeconds":60}},{"action":"record.view","risk":"read","permissions":["identity.basic"]}]}'))");
+	auto destination = "Bearer " + w.project_token("dest-client", "dest", 0);
+	Json op = {{"method", "GET"},
+	           {"path", "/records/1?v=1"},
+	           {"resource", "/records/1?v=1"},
+	           {"contentDigest", std::string(43, 'd')},
+	           {"headersDigest", std::string(43, 'e')},
+	           {"action", "record.view"},
+	           {"requestId", app::random_uuid()}};
+	auto delegation = op;
+	delegation.update(session);
+	delegation["targetProject"] = "dest";
+	delegation["targetAudience"] = "https://dest.example.test";
+	LAPILLI_CHECK(call("delegate", delegation).status == 403);
+	w.db.query(
+	    R"(INSERT INTO user_service_consents(user_id,subject_kind,subject_key,declaration_version,granted,denied)
+ VALUES($1,'project','dest',1,'["identity.basic","service_operation.media.put"]','[]'))",
+	    {user});
+	auto wrong_path = delegation;
+	wrong_path["path"] = wrong_path["resource"] = "/x/../records";
+	LAPILLI_CHECK(call("delegate", wrong_path).status == 400);
+	auto issued = call("delegate", delegation);
+	LAPILLI_CHECK(issued.status == 200 && call("delegate", delegation).status == 409);
+	op["delegationToken"] = issued.body.at("delegationToken");
+	auto consume = [&]() { return post("/api/auth/service/consume-delegation", op.dump(), destination); };
+	LAPILLI_CHECK(call("consume-delegation", op).status == 403);
+	op["method"] = "POST";
+	LAPILLI_CHECK(consume().status == 403);
+	op["method"] = "GET";
+	auto accepted = consume();
+	LAPILLI_CHECK(accepted.status == 200 && accepted.body.at("user").at("id") == user &&
+	              accepted.body.at("sourceProject") == "http-svc");
+	LAPILLI_CHECK(consume().status == 403);
+	auto renew = [&]() {
+		auto rid = app::random_uuid();
+		op["requestId"] = rid;
+		delegation["requestId"] = rid;
+		op["delegationToken"] = call("delegate", delegation).body.at("delegationToken");
+	};
+	auto transfer = delegation;
+	transfer["action"] = "media.put";
+	transfer["method"] = "PUT";
+	transfer["byteLength"] = 1025;
+	transfer["requestId"] = app::random_uuid();
+	LAPILLI_CHECK(call("delegate-upload", transfer).status == 403);
+	transfer["byteLength"] = 16;
+	auto target_call = [&](std::string route, const Json &q) {
+		return post("/api/auth/service/" + route, q.dump(), destination);
+	};
+	auto reserve = [&]() {
+		transfer["requestId"] = app::random_uuid();
+		auto arrival = call("delegate-upload", transfer);
+		LAPILLI_CHECK(arrival.status == 200 && call("delegate-upload", transfer).status == 409);
+		auto q = transfer;
+		for (auto key :
+		     {"projectToken", "sessionBinding", "targetProject", "targetAudience", "byteLength", "contentDigest"})
+			q.erase(key);
+		q["arrivalToken"] = arrival.body.at("arrivalToken");
+		q["requestBinding"] = std::string(43, 'z');
+		q["risk"] = "important";
+		q["limits"] = Json{{"maximumBytes", 32}, {"timeoutSeconds", 120}};
+		auto b = target_call("begin-upload", q);
+		LAPILLI_CHECK(b.status == 200 && b.body.at("limits").at("maximumBytes") == 32 &&
+		              b.body.at("limits").at("timeoutSeconds") == 60);
+		LAPILLI_CHECK(target_call("begin-upload", q).status == 403);
+		q.erase("arrivalToken");
+		q.erase("limits");
+		q["receipt"] = b.body.at("receipt");
+		q["byteLength"] = 16;
+		q["contentDigest"] = transfer.at("contentDigest");
+		return q;
+	};
+	auto finish = reserve();
+	LAPILLI_CHECK(target_call("finalize-upload", finish).body.at("allowed") == true &&
+	              target_call("finalize-upload", finish).status == 403);
+	finish = reserve();
+	auto different = finish;
+	different["byteLength"] = 15;
+	LAPILLI_CHECK(target_call("finalize-upload", different).status == 403 &&
+	              target_call("finalize-upload", finish).status == 403);
+	finish = reserve();
+	different = finish;
+	different["requestBinding"] = std::string(43, 'k');
+	LAPILLI_CHECK(target_call("finalize-upload", different).status == 403 &&
+	              target_call("finalize-upload", finish).status == 403);
+	finish = reserve();
+	Json cancel = {{"receipt", finish.at("receipt")}, {"requestBinding", finish.at("requestBinding")}};
+	LAPILLI_CHECK(target_call("cancel-upload", cancel).status == 200 &&
+	              target_call("finalize-upload", finish).status == 403);
+	finish = reserve();
+	renew();
+	w.db.query("UPDATE user_service_consents SET decided_at=decided_at+interval "
+	           "'1 second' WHERE user_id=$1 AND subject_key='dest'",
+	           {user});
+	LAPILLI_CHECK(consume().status == 403 && target_call("finalize-upload", finish).status == 403);
+	renew();
+	LAPILLI_CHECK(call("revoke", session).status == 200 && call("bind", session).status == 401);
+	LAPILLI_CHECK(consume().status == 401);
+	session = exchange();
+	LAPILLI_CHECK(call("bind", session).status == 200);
+	w.db.query("UPDATE user_service_consents SET "
+	           "decided_at=decided_at+interval '1 second' WHERE user_id=$1",
+	           {user});
+	LAPILLI_CHECK(call("check", session).status == 401);
+	session = exchange();
+	LAPILLI_CHECK(call("bind", session).status == 200);
+	w.db.query("UPDATE users SET auth_epoch=auth_epoch+1 WHERE id=$1", {user});
+	LAPILLI_CHECK(call("check", session).status == 401);
+	LAPILLI_CHECK(call("delegate", session).status == 400 && call("delegate-upload", session).status == 400);
+}
+
+LAPILLI_TEST("federation: two account proofs, one-time claim, revision, handoff and closure") {
+	auto &w = world();
+	auto a = app::random_uuid(), b = app::random_uuid();
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status) "
+	           "VALUES($1,'fa','A','general','active'),($2,'fb','B','general','active')",
+	           {a, b});
+	auto call = [&](const std::string &user, const std::string &action, const Json &p, std::string proof_action = "",
+	                std::string resource = "") {
+		auto bearer = current_token(user);
+		std::string proof;
+		if (!proof_action.empty())
+			proof = app::issue_action_proof(w.redis, {user, app::http_action_binding(bearer.substr(7)),
+			                                          "federation." + proof_action, resource})
+			            .at("proof")
+			            .get<std::string>();
+		return request(http::verb::post, "/api/federation/" + action, p.dump(), bearer, "", proof);
+	};
+	auto created = call(b, "request-create", Json::object());
+	LAPILLI_CHECK(created.status == 200);
+	auto url = created.body.at("approveUrl").get<std::string>(), id = created.body.at("requestId").get<std::string>();
+	Json token = {{"token", url.substr(url.find("#t=") + 3)}};
+	auto claimed = call(a, "request-claim", token);
+	LAPILLI_CHECK(claimed.status == 200 && claimed.body.at("joinerUserId").is_null() &&
+	              claimed.body.at("approvalResource") == id && !claimed.body.contains("code"));
+	LAPILLI_CHECK(call(a, "request-claim", token).body.at("code") == "federation_join_expired");
+	auto code = created.body.at("code").get<std::string>();
+	Json approval = {{"requestId", id}, {"code", code == "0000" ? "0001" : "0000"}};
+	LAPILLI_CHECK(call(a, "request-approve", approval).status == 403);
+	LAPILLI_CHECK(call(a, "request-approve", approval, "approve", id).body.at("code") ==
+	              "federation_join_code_mismatch");
+	approval["code"] = code;
+	LAPILLI_CHECK(call(a, "request-approve", approval, "approve", id).body.at("state") == "approved");
+	Json finish = {{"requestId", id}, {"deviceSecret", created.body.at("deviceSecret")}};
+	LAPILLI_CHECK(call(b, "request-status", finish).body.at("state") == "approved");
+	LAPILLI_CHECK(call(b, "join-complete", finish).status == 403);
+	auto joined = call(b, "join-complete", finish, "join", id);
+	LAPILLI_CHECK(joined.status == 200 && joined.body.at("members").size() == 2 && joined.body.at("revision") == 1);
+	auto fid = joined.body.at("federationId").get<std::string>();
+	LAPILLI_CHECK(call(b, "request-status", finish).body.at("state") == "completed");
+	LAPILLI_CHECK(call(b, "join-complete", finish, "join", id).status == 409);
+	Json update = {{"userId", b}, {"expectedRevision", 0}};
+	LAPILLI_CHECK(call(a, "set-primary", update, "set_primary", fid).status == 409);
+	update["expectedRevision"] = 1;
+	LAPILLI_CHECK(call(b, "set-primary", update, "set_primary", fid).status == 403);
+	LAPILLI_CHECK(call(a, "set-primary", update, "set_primary", fid).body.at("primaryUserId") == b);
+	Json remove = {{"userId", a}, {"expectedRevision", 2}};
+	LAPILLI_CHECK(call(b, "remove", remove, "remove", fid + ":" + a).body.at("federationId").is_null());
+	LAPILLI_CHECK(call(a, "describe", Json::object()).body.at("members").empty());
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM account_federation_events WHERE federation_id=$1", {fid}).size() == 4);
+}
+
+LAPILLI_TEST("public composite MFA: origin, purpose, expiry, email, session scope and one-time consumption") {
+	auto &w = world();
+	auto uid = app::random_uuid(), other = app::random_uuid();
+	w.db.query(R"(INSERT INTO users(id,login,display_name,email,role,access_status,mfa_enabled,mfa_methods)
+	VALUES($1,'mfa-composite','MFA','challenge@example.test','general','active',true,'["email"]'),
+	($2,'mfa-composite-two','Other','other@example.test','general','active',true,'["email"]'))",
+	           {uid, other});
+	auto ticket = [&](const std::string &id, std::string purpose = "composite") {
+		auto u = app::load_mfa_user(w.db, id);
+		return app::issue_mfa_ticket(w.redis, Json{{"userId", id},
+		                                           {"snapshot", app::mfa_snapshot(u)},
+		                                           {"purpose", purpose},
+		                                           {"binding", nullptr},
+		                                           {"projectKey", nullptr},
+		                                           {"mfaRevision", u.mfa_revision}});
+	};
+	const std::string origin = "http://localhost:5173";
+	auto call = [&](const Json &p, bool send = false, std::string source = "http://localhost:5173") {
+		return request(http::verb::post, send ? "/api/auth/composite/mfa-send-code" : "/api/auth/composite/mfa-verify",
+		               p.dump(), "", source);
+	};
+	auto token = ticket(uid);
+	auto key = "mfa-ticket:" + lapilli::crypto::sha256_hex(token);
+	Json send = {{"method", "email"}, {"mfaToken", token}};
+	LAPILLI_CHECK(call(send, true, "https://other.example.test").status == 401);
+	LAPILLI_CHECK(call(send, true).status == 200);
+	auto code = last_mail_code();
+	LAPILLI_CHECK(code.size() == 6 && call(send, true).status == 429);
+	Json input = send;
+	input["code"] = code;
+	input["code_challenge"] = pkce_challenge(pkce_verifier);
+	auto wrong = input;
+	wrong["target"] = "https://other.example.test";
+	LAPILLI_CHECK(call(wrong).status == 401);
+	wrong = input;
+	wrong["code"] = "invalid";
+	LAPILLI_CHECK(call(wrong).status == 401);
+	wrong = input;
+	wrong["userId"] = other;
+	LAPILLI_CHECK(call(wrong).status == 400);
+	wrong = input;
+	wrong["mfaToken"] = ticket(other);
+	LAPILLI_CHECK(call(wrong).status == 401);
+	wrong["mfaToken"] = ticket(uid, "rest");
+	LAPILLI_CHECK(call(wrong).status == 401);
+	auto expired = ticket(uid);
+	auto stale = "mfa-ticket:" + lapilli::crypto::sha256_hex(expired);
+	auto record = lapilli::json::parse(w.redis.get(stale).value());
+	record["expiresAt"] = core::now_ms() - 1000;
+	w.redis.set_ex(stale, record.dump(), 60);
+	wrong["mfaToken"] = expired;
+	LAPILLI_CHECK(call(wrong).status == 401);
+	LAPILLI_CHECK(w.redis.get(key).has_value());
+	auto result = call(input);
+	LAPILLI_CHECK(result.status == 200 && !w.redis.get(key));
+	auto session = "auth_session:" + result.body.at("ticket").get<std::string>();
+	auto saved = lapilli::json::parse(w.redis.get(session).value());
+	LAPILLI_CHECK(saved.at("user").at("userId") == uid && saved.at("authCodeBinding").at("origin") == origin &&
+	              saved.at("authCodeBinding").at("codeChallenge") == input.at("code_challenge") &&
+	              !saved.contains("projectKey"));
+	LAPILLI_CHECK(call(input).status == 401);
+}
+
+LAPILLI_TEST("identity: consent, facility, reviewer, current tool scopes, revocations and minimal roster") {
+	auto &w = world();
+	auto uid = app::random_uuid(), facility = app::random_uuid(), reviewer = app::random_uuid();
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status) VALUES($1,'roster-user','Aki "
+	           "Mori','general','active'),($2,'reviewer','Reviewer','general','active')",
+	           {uid, reviewer});
+	w.db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'School','school-live',$2)",
+	           {facility, uid});
+	const std::string root = "/api/identity/", base = root + "face-consent", q = "?facilityId=" + facility;
+	auto self = current_token(uid);
+	auto policy = get(base + "/policy");
+	LAPILLI_CHECK(policy.status == 200 && policy.body.at("version") == "face-local-v1" &&
+	              policy.body.at("policies").size() == 3);
+	Json input = {{"policyVersion", "face-photo-v1"}, {"facilityId", facility}};
+	LAPILLI_CHECK(post(base, input.dump(), self).status == 409);
+	input["policyVersion"] = "face-local-v1";
+	LAPILLI_CHECK(post(base, input.dump(), self).status == 403);
+	w.db.query(
+	    "INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,'member'),($1,$3,'maintainer')",
+	    {facility, uid, reviewer});
+	auto created = post(base, input.dump(), self);
+	LAPILLI_CHECK(created.status == 201 &&
+	              created.body.at("consentId") == post(base, input.dump(), self).body.at("consentId"));
+	LAPILLI_CHECK(get(base + "/status", self).body.at("items").size() == 1);
+	LAPILLI_CHECK(get(base + "s" + q, self).status == 403);
+	auto tool = app::random_uuid();
+	w.db.query(
+	    R"(INSERT INTO tool_clients(id,name,client_id,client_secret_hash,owner_user_id,scopes) VALUES($1,'Reader','face-reader','unused',$2,'["face-consent:read","face-consent:revoke","face-revocation:read"]'))",
+	    {tool, reviewer});
+	auto token = "Bearer " +
+	             core::jwt::sign_hs256(
+	                 Json{{"sub", tool},
+	                      {"owner", reviewer},
+	                      {"scopes", Json::array({"face-consent:read", "face-consent:revoke", "face-revocation:read"})},
+	                      {"tokenType", "tool"}},
+	                 w.config.jwt_secret, core::now_ms() / 1000, 900);
+	LAPILLI_CHECK(get(base + "s" + q, token).body.at("consents").size() == 1);
+	LAPILLI_CHECK(get(base + "/status", token).status == 401);
+	Json withdrawal = {{"facilityId", facility}, {"userId", uid}, {"revokedBy", uid}};
+	LAPILLI_CHECK(post(base + "/revoke", withdrawal.dump(), token).status == 403);
+	withdrawal["revokedBy"] = reviewer;
+	LAPILLI_CHECK(post(base + "/revoke", withdrawal.dump(), token).body.at("revoked") == 1);
+	LAPILLI_CHECK(get(base + "/status", self).body.at("items").empty());
+	LAPILLI_CHECK(get(root + "face-revocations" + q, token).body.at("revocations").at(0).at("reason") == "withdrawn");
+	LAPILLI_CHECK(post(base, input.dump(), self).status == 201);
+	w.db.query("UPDATE face_consents SET at=now()-interval '366 days' WHERE user_id=$1 AND revoked_at IS NULL", {uid});
+	LAPILLI_CHECK(get(base + "/status", self).body.at("items").empty());
+	LAPILLI_CHECK(get(root + "face-revocations" + q, token).body.at("revocations").size() == 2);
+	LAPILLI_CHECK(request(http::verb::delete_, base + q, "", self).body.at("revoked") == 0);
+	w.db.query("UPDATE tool_clients SET scopes='[]' WHERE id=$1", {tool});
+	LAPILLI_CHECK(get(base + "s" + q, token).status == 403);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM operation_logs WHERE session_id='identity:face' AND "
+	                         "params->>'delegatedUserId'=$1 AND params->>'actorServiceId'=$2",
+	                         {reviewer, tool})
+	                  .size() == 1);
+	w.db.query(
+	    R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) VALUES('roster','roster','Roster','roster-client','unused','{"service_scopes":["identity-roster:read"]}'))");
+	auto project = "Bearer " + w.project_token("roster-client", "roster", 0);
+	LAPILLI_CHECK(get(base + "s" + q, project).status == 403);
+	auto roster = get(root + "roster" + q, project);
+	LAPILLI_CHECK(roster.status == 200 && roster.body.at("users").size() == 2);
+	LAPILLI_CHECK(roster.body.dump().find("A.M. / ") != std::string::npos &&
+	              roster.body.dump().find("Aki Mori") == std::string::npos);
+	w.db.query("UPDATE managed_projects SET credential_generation=1 WHERE key='roster'");
+	LAPILLI_CHECK(get(root + "roster" + q, project).status == 401);
+}
+
+LAPILLI_TEST("onsite: admin registry, Node SPKI and URL normalization, "
+             "permanent revocation") {
+	auto &w = world();
+	auto uid = app::random_uuid(), admin = app::random_uuid();
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status) "
+	           "VALUES($1,'localstaff','Staff','general','active'),($2,'"
+	           "localadmin','Admin','admin','active')",
+	           {uid, admin});
+	auto token = current_token(admin);
+	std::string root = "/api/admin/onsite-kiosks";
+	auto expected = lapilli::json::parse(kiosk_sample);
+	auto p = expected;
+	auto id = "lan:" + app::random_uuid();
+	p["lanId"] = id;
+	p["placeId"] = "site1";
+	p["label"] = " 入口 ";
+	p["lanUrl"] = "https://LAN.example.test:443/check///";
+	LAPILLI_CHECK(get(root).status == 401 && get(root, current_token(uid)).status == 403);
+	LAPILLI_CHECK(post(root, p.dump(), "Bearer " + w.project_token("http-client", "http-svc", 0)).status == 401);
+	auto bad = p;
+	bad["publicKeyPem"] = "invalid";
+	LAPILLI_CHECK(post(root, bad.dump(), token).status == 400);
+	bad = p;
+	bad["lanUrl"] = "https://lan.example.test/check?x";
+	LAPILLI_CHECK(post(root, bad.dump(), token).status == 400);
+	auto registered = post(root, p.dump(), token);
+	LAPILLI_CHECK(registered.status == 200);
+	auto kiosk = registered.body.at("kiosk");
+	LAPILLI_CHECK(kiosk.at("publicKeyPem") == expected.at("publicKeyPem") &&
+	              kiosk.at("lanUrl") == expected.at("lanUrl") && kiosk.at("label") == "入口");
+	p.erase("label");
+	LAPILLI_CHECK(post(root, p.dump(), token).body.at("kiosk").at("label").is_null());
+	LAPILLI_CHECK(get(root, token).body.at("kiosks").dump().find(id) != std::string::npos);
+	auto path = root + "/lan%3A" + id.substr(4) + "/revoke";
+	LAPILLI_CHECK(post(path, "{}", current_token(uid)).status == 403);
+	auto revoked = post(path, "{}", token).body.at("kiosk");
+	LAPILLI_CHECK(revoked.at("status") == "revoked" && !revoked.at("revokedAt").is_null());
+	LAPILLI_CHECK(post(path, "{}", token).body.at("kiosk").at("revokedAt") == revoked.at("revokedAt"));
+	LAPILLI_CHECK(post(root, p.dump(), token).status == 409);
+	w.db.query("UPDATE users SET access_status='pending' WHERE id=$1", {admin});
+	LAPILLI_CHECK(get(root, token).status == 403);
+	w.db.query("UPDATE users SET role='general',access_status='active' WHERE id=$1", {admin});
+	LAPILLI_CHECK(get(root, token).status == 401 && get(root, current_token(admin)).status == 403);
+	LAPILLI_CHECK(post("/api/mfa/onsite/attestations", "{}", token).status == 401);
+}
+
+LAPILLI_TEST("recovery: inspect and cancel a pending request with an existing "
+             "key proof") {
+	auto &w = world();
+	auto user = app::random_uuid(), candidate = app::random_uuid(), id = app::random_uuid();
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status) "
+	           "VALUES($1,'pendingrecovery','Pending','general','active')",
+	           {user});
+	auto bearer = current_token(user);
+	std::string root = "/api/auth/passkey/recovery-";
+	auto status = [&]() { return post(root + "code-status", "{}", bearer).body; };
+	LAPILLI_CHECK(status().at("canIssueWithoutProof") == true);
+	w.db.query("INSERT INTO "
+	           "passkey_candidates(id,user_id,purpose,credential_id,public_key,nickname)"
+	           " VALUES($1,$2,'recovery','candidate-recovery','unused','phone')",
+	           {candidate, user});
+	w.db.query("INSERT INTO "
+	           "user_recovery_codes(id,user_id,secret_digest,key_id,generation) "
+	           "VALUES($1,$2,'unused','test',0)",
+	           {id, user});
+	w.db.query("INSERT INTO "
+	           "recovery_requests(id,user_id,recovery_code_id,candidate_id,auth_"
+	           "epoch,recovery_generation,eligible_at) "
+	           "VALUES($1,$2,$3,$4,0,0,now()+interval '24 hours')",
+	           {id, user, id, candidate});
+	auto info = status();
+	LAPILLI_CHECK(info.at("hasActiveCode") == true && info.at("canIssueWithoutProof") == false &&
+	              info.at("pendingRecovery").at("device") == "phone");
+	auto cancel = [&](const std::string &proof) {
+		return request(http::verb::post, root + "request-cancel", Json{{"requestId", id}}.dump(), bearer, "", proof);
+	};
+	auto issue = [&]() {
+		return app::issue_action_proof(
+		           w.redis, {user, app::http_action_binding(bearer.substr(7)), "recovery_request.cancel", id})
+		    .at("proof")
+		    .get<std::string>();
+	};
+	LAPILLI_CHECK(cancel("").status == 403);
+	auto proof = issue();
+	LAPILLI_CHECK(cancel(proof).status == 200 && cancel(proof).status == 403 && cancel(issue()).status == 409);
+	LAPILLI_CHECK(status().at("pendingRecovery").is_null() && status().at("hasActiveCode") == false);
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM passkey_candidates c JOIN security_events e "
+	                          "ON c.user_id=e.user_id WHERE c.id=$1 AND c.revoked_at IS "
+	                          "NOT NULL AND e.kind='recovery.cancelled'",
+	                          {candidate})
+	                   .empty());
+	LAPILLI_CHECK(post(root + "code-issue", "{}", bearer).status == 201);
+}
+
+LAPILLI_TEST("venue: scoped Ed25519 LAN statement, purpose, binding, one-use challenge, status privacy") {
+	auto &w = world();
+	auto user = app::random_uuid(), place = app::random_uuid(), lan = app::random_uuid();
+	w.db.query(
+	    "INSERT INTO users(id,login,display_name,role,access_status) VALUES($1,'venueadmin','Venue','admin','active')",
+	    {user});
+	w.db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'Site','venue-site',$2)", {place, user});
+	w.db.query(R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition)
+ VALUES('venue','venue','Venue','venue-client','unused','{"service_scopes":["venue-registration:submit","onsite-mfa:submit"]}'))");
+	auto admin = current_token(user), project = "Bearer " + w.project_token("venue-client", "venue", 0);
+	std::string root = "/api/auth/venue-registration/";
+	auto start = [&]() { return post(root + "start", "{}"); };
+	LAPILLI_CHECK(start().status == 503);
+	auto seed = lapilli::crypto::random_bytes(32);
+	auto pub = core::paseto::ed25519_public_from_seed(seed);
+	std::string der = "\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21";
+	der.push_back(0);
+	der += pub;
+	auto pem = "-----BEGIN PUBLIC KEY-----\n" + lapilli::crypto::base64_encode(der) + "\n-----END PUBLIC KEY-----\n";
+	Json kiosk = {{"lanId", lan}, {"placeId", place}, {"publicKeyPem", pem}, {"lanUrl", "https://venue.test"}};
+	LAPILLI_CHECK(post("/api/admin/onsite-kiosks", kiosk.dump(), admin).status == 200);
+	auto challenge = start().body;
+	LAPILLI_CHECK(challenge.at("kiosks").size() == 1 && !challenge.at("kiosks").at(0).contains("publicKeyPem"));
+	auto id = challenge.at("challengeId").get<std::string>();
+	auto status = [&]() { return get(root + "status?challengeId=" + id).body; };
+	LAPILLI_CHECK(status().at("state") == "pending");
+	auto nonce = challenge.at("nonce").get<std::string>();
+	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM venue_registration_challenges WHERE id=$1 AND nonce_hash=$2 AND "
+	                          "expires_at-created_at=interval '5 minutes'",
+	                          {id, lapilli::crypto::sha256_hex(nonce)})
+	                   .empty());
+	Json p = {{"lanId", lan},    {"placeId", place},           {"sub", nullptr},
+	          {"nonce", nonce},  {"issuedAt", core::now_ms()}, {"purpose", "registration"},
+	          {"method", "lan"}, {"assurance", "network"}};
+	auto sign = [&]() {
+		auto body = lapilli::crypto::base64url_encode(p.dump());
+		std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(
+		    EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr,
+		                                 reinterpret_cast<const unsigned char *>(seed.data()), seed.size()),
+		    EVP_PKEY_free);
+		std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+		std::string signature(64, '\0');
+		auto len = signature.size();
+		LAPILLI_CHECK(key && ctx && EVP_DigestSignInit(ctx.get(), nullptr, nullptr, nullptr, key.get()) == 1);
+		LAPILLI_CHECK(EVP_DigestSign(ctx.get(), reinterpret_cast<unsigned char *>(signature.data()), &len,
+		                             reinterpret_cast<const unsigned char *>(body.data()), body.size()) == 1);
+		return Json{{"attestation", body + "." + lapilli::crypto::base64url_encode(signature)}}.dump();
+	};
+	auto submit = [&]() { return post(root + "attestations", sign(), project); };
+	LAPILLI_CHECK(post(root + "attestations", sign()).status == 401);
+	LAPILLI_CHECK(
+	    post(root + "attestations", sign(), "Bearer " + w.project_token("http-client", "http-svc", 0)).status == 403);
+	auto original = seed;
+	seed = lapilli::crypto::random_bytes(32);
+	LAPILLI_CHECK(submit().body.at("error") == "invalid_signature");
+	seed = original;
+	p["purpose"] = "mfa";
+	LAPILLI_CHECK(submit().body.at("error") == "purpose_mismatch");
+	p["purpose"] = "registration";
+	p["sub"] = user;
+	LAPILLI_CHECK(submit().body.at("error") == "subject_mismatch");
+	p["sub"] = nullptr;
+	p["issuedAt"] = core::now_ms() - 121000;
+	LAPILLI_CHECK(submit().body.at("error") == "stale");
+	p["issuedAt"] = core::now_ms();
+	p["placeId"] = app::random_uuid();
+	LAPILLI_CHECK(submit().body.at("error") == "place_not_allowed");
+	p["placeId"] = place;
+	LAPILLI_CHECK(submit().body.at("accepted") == true && submit().status == 409);
+	LAPILLI_CHECK(status().size() == 1 && status().at("state") == "verified");
+	// Bind the public Node fixtures to real signup records by replacing only the random challenge.
+	auto samples = lapilli::json::parse(venue_signup_samples);
+	std::string signup = "/api/auth/passkey/signup-";
+	auto enroll = [&](int index) {
+		auto b = post(signup + "begin", "{}");
+		LAPILLI_CHECK(b.status == 200);
+		auto sid = b.body.at("signupId").get<std::string>();
+		auto key = "passkey:signup:" + sid;
+		auto record = lapilli::json::parse(w.redis.get(key).value());
+		auto uid = record.at("userId").get<std::string>();
+		LAPILLI_CHECK(record.size() == 2 && record.at("challenge") == b.body.at("options").at("challenge"));
+		LAPILLI_CHECK(b.body.at("options").at("user").at("name") == "Cernere " + uid.substr(0, 8));
+		LAPILLI_CHECK(w.db.query("SELECT id FROM users WHERE id=$1", {uid}).empty());
+		record["challenge"] = samples.at(index).at("challenge");
+		w.redis.set_ex(key, record.dump(), 300);
+		return Json{{"signupId", sid}, {"response", samples.at(index).at("response")}};
+	};
+	auto finish = [&](const Json &body) { return post(signup + "finish", body.dump()); };
+	auto account = enroll(0);
+	account["venueChallengeId"] = app::random_uuid();
+	LAPILLI_CHECK(finish(account).status == 422);
+	account["venueChallengeId"] = id;
+	auto created = finish(account);
+	LAPILLI_CHECK(created.status == 201 && created.body.at("user").at("registrationOrigin") == "venue");
+	auto uid = created.body.at("user").at("id").get<std::string>();
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users u JOIN organization_members m ON u.id=m.user_id "
+	                         "JOIN access_decisions a ON u.id=a.target_user_id JOIN passkeys k ON k.user_id=u.id "
+	                         "JOIN refresh_sessions r ON r.user_id=u.id WHERE u.id=$1 AND u.access_status='active' "
+	                         "AND u.access_revision=1 AND u.role='general' AND m.role='member' AND m.organization_id=$2 "
+	                         "AND a.reason_code='venue_registration' AND a.actor_user_id IS NULL", {uid, place}).size()==1);
+	LAPILLI_CHECK(finish(account).status == 422);
+	account.erase("venueChallengeId");
+	LAPILLI_CHECK(finish(account).status == 400);
+	auto other = enroll(1);
+	other["venueChallengeId"] = id;
+	LAPILLI_CHECK(finish(other).status == 422);
+	other.erase("venueChallengeId");
+	auto pending = finish(other);
+	LAPILLI_CHECK(pending.status == 201 && pending.body.at("user").at("registrationOrigin") == "outside_venue");
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users u WHERE id=$1 AND access_status='pending' AND role='general' "
+	                         "AND NOT EXISTS(SELECT 1 FROM organization_members WHERE user_id=u.id)",
+	                         {pending.body.at("user").at("id").get<std::string>()}).size()==1);
+	LAPILLI_CHECK(status().at("state") == "expired");
+	auto mu = app::load_mfa_user(w.db, user);
+	auto record = Json{{"userId", user},
+	                   {"snapshot", app::mfa_snapshot(mu)},
+	                   {"purpose", "rest"},
+	                   {"binding", nullptr},
+	                   {"projectKey", nullptr},
+	                   {"mfaRevision", mu.mfa_revision},
+	                   {"onsite", Json{{"allowedPlaceIds", Json::array({place})}, {"minAssurance", "medium"}}}};
+	auto ticket = app::issue_mfa_ticket(w.redis, record);
+	auto begin = [&]() { return mfa("onsite/start", Json{{"mfaToken", ticket}}).body; };
+	auto verify = [&]() { return mfa("verify", Json{{"mfaToken", ticket}, {"method", "onsite"}}); };
+	auto prove = [&]() { return post("/api/mfa/onsite/attestations", sign(), project); };
+	p["nonce"] = begin().at("nonce");
+	p["purpose"] = "mfa";
+	p["sub"] = user;
+	auto active = begin();
+	LAPILLI_CHECK(active.at("kiosks").size() == 1 && verify().status == 409);
+	LAPILLI_CHECK(prove().body.at("error") == "nonce_unknown");
+	p["nonce"] = active.at("nonce");
+	LAPILLI_CHECK(prove().body.at("error") == "assurance_insufficient");
+	p["method"] = "passkey";
+	p["assurance"] = "medium";
+	p["sub"] = app::random_uuid();
+	LAPILLI_CHECK(prove().body.at("error") == "subject_mismatch");
+	p["sub"] = user;
+	p["assurance"] = "high";
+	LAPILLI_CHECK(prove().body.at("error") == "assurance_insufficient");
+	p["assurance"] = "medium";
+	LAPILLI_CHECK(prove().status == 200 && prove().status == 409);
+	LAPILLI_CHECK(verify().status == 200 && verify().status == 401);
+ w.db.query(R"(UPDATE managed_projects SET schema_definition=schema_definition || '{"hub_url":"https://venue.test","onsite_mfa":{"required":true,"min_assurance":"medium"}}'::jsonb WHERE key='venue')");
+	w.db.query(R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition)
+	    VALUES('glab','glab','School','test-glab','unused',
+	    '{"hub_url":"https://school.example.test","composite_origins":["https://school.example.test"],
+	      "onsite_mfa":{"required":true,"min_assurance":"medium"}}'))");
+	w.db.query(R"(INSERT INTO user_service_consents(user_id,subject_kind,subject_key,declaration_version,granted,denied)
+	    VALUES($1,'project','glab',1,'["identity.basic"]','[]'))", {user});
+	Json input{{"target","https://school.example.test"}, {"targetMode","post_message"}, {"client_id","test-glab"},
+	           {"state",std::string(32,'s')}, {"code_challenge",pkce_challenge(pkce_verifier)}};
+	auto onsite = [&](const std::string &action, const Json &body) {
+		return request(http::verb::post,"/api/auth/composite-onsite/"+action,body.dump(),admin,"http://localhost:5173");
+	};
+	LAPILLI_CHECK(post("/api/auth/composite-onsite/begin",input.dump(),admin).status==403);
+	LAPILLI_CHECK(onsite("available",input).body.at("available")==true);
+	auto step = onsite("begin",input);
+	LAPILLI_CHECK(step.status==200);
+	p["nonce"]=step.body.at("nonce");
+	input["mfaToken"]=step.body.at("mfaToken");
+	LAPILLI_CHECK(onsite("finish",input).body.at("pending")==true);
+	auto changed=input;
+	changed["state"]=std::string(32,'t');
+	LAPILLI_CHECK(onsite("finish",changed).status==401);
+	changed=input;
+	changed["code_challenge"]=pkce_challenge(std::string(43,'z'));
+	LAPILLI_CHECK(onsite("finish",changed).status==401);
+	p["issuedAt"]=core::now_ms();
+	LAPILLI_CHECK(prove().status==200);
+	auto code=onsite("finish",input);
+	LAPILLI_CHECK(code.status==200 && code.body.contains("authCode"));
+	LAPILLI_CHECK(onsite("finish",input).status==401);
+	auto client="Bearer "+w.project_token("test-glab","glab",0);
+	auto exchange_body=Json{{"code",code.body.at("authCode")},{"code_verifier",pkce_verifier}}.dump();
+	auto result=post("/api/auth/exchange",exchange_body,client);
+	LAPILLI_CHECK(result.status==200 && result.body.at("user").at("id")==user);
+	LAPILLI_CHECK(post("/api/auth/exchange",exchange_body,client).status==401);
+	auto session=Json{{"projectToken",result.body.at("projectToken")},{"sessionBinding",std::string(43,'b')}}.dump();
+	LAPILLI_CHECK(post("/api/auth/service/bind",session,client).status==200);
+	LAPILLI_CHECK(post("/api/auth/service/check",session,client).status==200);
+	w.db.query("UPDATE managed_projects SET schema_definition=jsonb_set(schema_definition,"
+	           "'{onsite_mfa,min_assurance}','\"high\"') WHERE key='glab'");
+	LAPILLI_CHECK(post("/api/auth/service/check",session,client).status==401);
+ Json request_token = {{"project_key", "venue"}, {"hub_url", "https://venue.test"}};
+ auto issue_project = [&]() { return post("/api/auth/project-token", request_token.dump(), admin); };
+ auto required = issue_project();
+ LAPILLI_CHECK(required.status == 403 && required.body.at("error") == "onsite_mfa_required" &&
+	           !required.body.contains("accessToken"));
+ ticket = required.body.at("mfaToken").get<std::string>();
+ request_token["mfaToken"] = ticket;
+ LAPILLI_CHECK(verify().status == 401 && issue_project().status == 409);
+ request_token["hub_url"] = "https://elsewhere.test";
+ LAPILLI_CHECK(issue_project().status == 403);
+ request_token["hub_url"] = "https://venue.test";
+ p["nonce"] = begin().at("nonce");
+ LAPILLI_CHECK(prove().status == 200);
+ w.db.query(
+	 R"(UPDATE managed_projects SET schema_definition=jsonb_set(schema_definition,'{onsite_mfa,min_assurance}','"high"') WHERE key='venue')");
+ LAPILLI_CHECK(issue_project().status == 403);
+ request_token.erase("mfaToken");
+ ticket = issue_project().body.at("mfaToken").get<std::string>();
+ request_token["mfaToken"] = ticket;
+ p["nonce"] = begin().at("nonce");
+ LAPILLI_CHECK(prove().status == 403);
+ p["method"] = "face";
+ p["assurance"] = "high";
+ LAPILLI_CHECK(prove().status == 200);
+ auto signed_token = issue_project();
+ LAPILLI_CHECK(signed_token.status == 200 && signed_token.body.at("audience") == "https://venue.test" &&
+	           issue_project().status == 401);
+ p["method"] = "passkey";
+ p["assurance"] = "medium";
+ ticket = app::issue_mfa_ticket(w.redis, record);
+ p["nonce"] = begin().at("nonce");
+ LAPILLI_CHECK(prove().status == 200);
+ LAPILLI_CHECK(post("/api/admin/onsite-kiosks/" + lan + "/revoke", "{}", admin).status == 200);
+ LAPILLI_CHECK(verify().status == 401);
+ w.db.query("UPDATE managed_projects SET credential_generation=1 WHERE key='venue'");
+ w.db.query("UPDATE venue_registration_challenges SET expires_at=now()-interval '25 hours' WHERE id=$1", {id});
+ app::purge_venue_challenges(w.db);
+ LAPILLI_CHECK(w.db.query("SELECT id FROM venue_registration_challenges WHERE id=$1", {id}).empty());
+ LAPILLI_CHECK(submit().status == 401);
+}
+
+LAPILLI_TEST("schema-export: scoped metadata only, active list and explicit inactive key") {
+	auto &w = world();
+	auto admin = app::random_uuid(), uid = app::random_uuid();
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status) VALUES"
+	           "($1,'expadmin','Owner','admin','active'),($2,'expuser','Reader','general','active')", {admin, uid});
+	w.db.query(R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition,is_active)
+	              VALUES('exptest','exptest','Export','exptest-client','unused','{}',true),
+	                    ('oldexport','oldexport','Archived','oldexport-client','unused','{"modules":[]}',false))");
+	std::string path = "/api/admin/projects/schema-export";
+	auto project = "Bearer " + w.project_token("exptest-client", "exptest", 0);
+	LAPILLI_CHECK(get(path).status == 401 && get(path, current_token(uid)).status == 403);
+	LAPILLI_CHECK(get(path, project).status == 403);
+	w.db.query(R"(UPDATE managed_projects SET schema_definition='{"service_scopes":["project-schema:read"]}' WHERE key='exptest')");
+	auto all = get(path, project);
+	LAPILLI_CHECK(all.status == 200 && all.body.dump().find("oldexport") == std::string::npos);
+	bool found = false;
+	for (auto &entry : all.body.at("projects")) {
+		if (entry.at("key") == "exptest") found = true;
+		LAPILLI_CHECK(entry.size() == 4 && entry.contains("schemaDefinition") && entry.contains("name") && entry.contains("description"));
+	}
+	LAPILLI_CHECK(found);
+	auto detail = get(path + "?key=old%65xport", current_token(admin));
+	auto expected = lapilli::json::parse(R"({"projects":[{"key":"oldexport","name":"Archived","description":"","schemaDefinition":{"modules":[]}}]})");
+	LAPILLI_CHECK(detail.status == 200 && detail.body == expected);
+	LAPILLI_CHECK(get(path + "?key=absent-project", project).status == 404);
+	w.db.query("UPDATE managed_projects SET credential_generation=1 WHERE key='exptest'");
+	LAPILLI_CHECK(get(path, project).status == 401);
+}
+
+LAPILLI_TEST("browser composite: passkey, registered device P-256 proof, service grant and root revocation") {
+	auto &w = world();
+	auto sample = lapilli::json::parse(device_proof_samples);
+	const std::string root = "/api/auth/passkey/", origin = "http://localhost:5173", ip = "192.0.2.31";
+	auto call = [&](const std::string &op, const Json &p, std::string address = "192.0.2.31") {
+		return request(http::verb::post, root + op, p.dump(), "", origin, "", "", "", address);
+	};
+	auto enroll = call("signup-begin", Json::object()).body;
+	auto sid = enroll.at("signupId").get<std::string>();
+	auto key = "passkey:signup:" + sid;
+	auto pending = lapilli::json::parse(w.redis.get(key).value());
+	auto user = pending.at("userId").get<std::string>();
+	pending["challenge"] = sample.at("registration");
+	w.redis.set_ex(key, pending.dump(), 300);
+	auto challenge = pkce_challenge(pkce_verifier);
+	auto signup = call("composite-signup-finish",
+	                   Json{{"signupId", sid}, {"response", sample.at("create")}, {"code_challenge", challenge}});
+	LAPILLI_CHECK(signup.status == 201 && signup.body.size() == 1 && signup.body.contains("authCode"));
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM refresh_sessions WHERE user_id=$1", {user}).empty());
+	auto exchange = [&](const Json &result) {
+		return Json{{"code", result.at("authCode")}, {"code_verifier", pkce_verifier}}.dump();
+	};
+	auto self = request(http::verb::post, "/api/auth/exchange/self", exchange(signup.body), "", origin);
+	LAPILLI_CHECK(self.status == 200 && self.body.contains("refreshToken"));
+	w.db.query("UPDATE users SET access_status='active' WHERE id=$1", {user});
+	w.db.query(R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition)
+	    VALUES('pop','pop','Proof','pop-client','unused',
+	    '{"hub_url":"https://hub.example.test","composite_origins":["https://pop.example.test"]}'))");
+	w.db.query(R"(INSERT INTO user_service_consents(user_id,subject_kind,subject_key,declaration_version,granted,denied)
+	    VALUES($1,'project','pop',1,'["identity.basic"]','[]'))",
+	           {user});
+	Json input{{"client_id", "pop-client"},    {"target", "https://pop.example.test"},
+	           {"targetMode", "post_message"}, {"state", std::string(32, 's')},
+	           {"code_challenge", challenge},  {"devicePublicKey", sample.at("devicePublicKey")}};
+	LAPILLI_CHECK(call("composite-login-begin", input, "").status == 403);
+	LAPILLI_CHECK(call("composite-login-begin", input, "127.0.0.1").status == 403);
+	auto bad = input;
+	bad["devicePublicKey"] = std::string(122, 'a');
+	LAPILLI_CHECK(call("composite-login-begin", bad).status == 400);
+	auto start = call("composite-login-begin", input);
+	LAPILLI_CHECK(start.status == 200);
+	auto owner = start.body.at("challengeOwner").get<std::string>();
+	key = "passkey:challenge:login:" + owner;
+	auto login = lapilli::json::parse(w.redis.get(key).value());
+	LAPILLI_CHECK(login.at("intent").at("devicePublicKey") == input.at("devicePublicKey"));
+	login["challenge"] = sample.at("login");
+	w.redis.set_ex(key, login.dump(), 300);
+	auto finish = input;
+	finish["challengeOwner"] = owner;
+	finish["response"] = sample.at("assertion");
+	auto result = call("composite-login-finish", finish);
+	LAPILLI_CHECK(result.status == 200 && result.body.contains("deviceId") && result.body.contains("authCode"));
+	LAPILLI_CHECK(!result.body.contains("accessToken") && result.raw[http::field::set_cookie].empty());
+	input.erase("devicePublicKey");
+	input["deviceId"] = result.body.at("deviceId");
+	auto nonce = sample.at("nonce").get<std::string>();
+	auto issue = [&]() {
+		auto b = call("device-proof-begin", input);
+		LAPILLI_CHECK(b.status == 200);
+		std::string prefix = "composite:device:proof:";
+		auto intent = w.redis.getdel(prefix + b.body.at("challenge").get<std::string>()).value();
+		auto tag = lapilli::crypto::base64url_encode(
+		    lapilli::crypto::hmac_sha256(w.config.device_keys->master, std::string("composite-device-ip") + '\0' + ip));
+		auto expected = Json::array({input.at("deviceId"), tag, "pop", input.at("target"), challenge,
+		                             input.at("target"), "post_message", input.at("state")});
+		LAPILLI_CHECK(lapilli::json::parse(intent) == expected);
+		w.redis.set_ex(prefix + nonce, intent, 60);
+		auto proof = input;
+		proof["challenge"] = nonce;
+		proof["signature"] = sample.at("signature");
+		return proof;
+	};
+	// A proof-backed row is only valid for its service. It never authorizes an ordinary user JWT.
+	auto deviceId = input.at("deviceId").get<std::string>();
+	auto authRow = w.db.query("SELECT authentication FROM device_credentials WHERE id=$1", {deviceId});
+	Json claims{{"sub", user},
+	            {"role", "general"},
+	            {"tokenType", "user_access"},
+	            {"authEpoch", 0},
+	            {"mfaRevision", 0},
+	            {"deviceId", deviceId},
+	            {"authentication", lapilli::json::parse(*authRow.rows.front()[0])}};
+	auto userJwt = core::jwt::sign_hs256(claims, w.config.jwt_secret, core::now_ms() / 1000, 900);
+	LAPILLI_CHECK(get("/api/auth/me", "Bearer " + userJwt).status == 401);
+	w.db.query("INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) "
+	           "SELECT 'pop-other','pop_other','Other','pop-other-client','unused',schema_definition "
+	           "FROM managed_projects WHERE key='pop'");
+	auto wrongProject = issue();
+	wrongProject["client_id"] = "pop-other-client";
+	LAPILLI_CHECK(call("device-proof-finish", wrongProject).status == 401);
+	auto expired = issue();
+	w.redis.del({"composite:device:proof:" + nonce});
+	LAPILLI_CHECK(call("device-proof-finish", expired).status == 401);
+	auto proof = issue();
+	LAPILLI_CHECK(call("device-proof-finish", proof, "192.0.2.32").status == 401);
+	LAPILLI_CHECK(call("device-proof-finish", proof).status == 401);
+	proof = issue();
+	proof["state"] = std::string(32, 't');
+	LAPILLI_CHECK(call("device-proof-finish", proof).status == 401);
+	proof = issue();
+	proof["signature"] = std::string(86, 'A');
+	LAPILLI_CHECK(call("device-proof-finish", proof).status == 401);
+	proof = issue();
+	auto verified = call("device-proof-finish", proof);
+	LAPILLI_CHECK(verified.status == 200 && verified.body.contains("authCode"));
+	LAPILLI_CHECK(call("device-proof-finish", proof).status == 401);
+	auto client = "Bearer " + w.project_token("pop-client", "pop", 0);
+	auto service = post("/api/auth/exchange", exchange(verified.body), client);
+	LAPILLI_CHECK(service.status == 200 && service.body.at("user").at("id") == user);
+	auto session =
+	    Json{{"projectToken", service.body.at("projectToken")}, {"sessionBinding", std::string(43, 'd')}}.dump();
+	LAPILLI_CHECK(post("/api/auth/service/bind", session, client).status == 200);
+	proof = issue();
+	w.db.query("UPDATE passkeys SET revoked_at=now() WHERE user_id=$1", {user});
+	LAPILLI_CHECK(call("device-proof-finish", proof).status == 401);
+	LAPILLI_CHECK(post("/api/auth/service/check", session, client).status == 401);
+}
+
+LAPILLI_TEST("new device: proof, stale approval, failed registration retry and single join") {
+	auto &w = world();
+	auto owner = app::random_uuid();
+	w.db.query(
+	    "INSERT INTO users(id,login,display_name,role,access_status) VALUES($1,'newdev','Home','general','active')",
+	    {owner});
+	std::string base = "/api/federation/", signup = "/api/auth/passkey/signup-";
+	auto sample = lapilli::json::parse(self_recovery_samples).at(0);
+	auto approve = [&]() {
+		auto auth = current_token(owner);
+		auto created = post(base + "request-create", "{}").body;
+		auto url = created.at("approveUrl").get<std::string>(), id = created.at("requestId").get<std::string>();
+		LAPILLI_CHECK(
+		    post(base + "request-claim", Json{{"token", url.substr(url.find("#t=") + 3)}}.dump(), auth).status == 200);
+		auto action = Json{{"requestId", id}, {"code", created.at("code")}}.dump();
+		LAPILLI_CHECK(post(base + "request-approve", action, auth).status == 403);
+		auto proof = app::issue_action_proof(
+		    w.redis, {owner, app::http_action_binding(auth.substr(7)), "federation.approve", id});
+		LAPILLI_CHECK(
+		    request(http::verb::post, base + "request-approve", action, auth, "", proof.at("proof").get<std::string>())
+		        .status == 200);
+		return Json{{"requestId", id}, {"deviceSecret", created.at("deviceSecret")}};
+	};
+	auto transfer = approve();
+	auto attempt = [&]() {
+		auto start = post(signup + "begin", "{}").body;
+		auto sid = start.at("signupId").get<std::string>(), key = "passkey:signup:" + sid;
+		auto reg = lapilli::json::parse(w.redis.get(key).value());
+		reg["challenge"] = sample.at("create");
+		w.redis.set_ex(key, reg.dump(), 300);
+		return Json{{"signupId", sid}, {"response", sample.at("registration")}, {"federation", transfer}};
+	};
+	auto finish = [&](const Json &body) { return post(signup + "finish", body.dump()); };
+	auto first = attempt();
+	auto bad = first;
+	bad["federation"]["deviceSecret"] = std::string(43, 'x');
+	LAPILLI_CHECK(finish(bad).status == 404);
+	bad = first;
+	bad["venueChallengeId"] = app::random_uuid();
+	LAPILLI_CHECK(finish(bad).status == 400);
+	auto oldkey = "passkey:signup:" + first.at("signupId").get<std::string>();
+	LAPILLI_CHECK(w.redis.get(oldkey).has_value());
+	auto req = "federation:join:req:" + transfer.at("requestId").get<std::string>();
+	auto saved = w.redis.get(req).value();
+	auto legacy = lapilli::json::parse(saved);
+	legacy.erase("approvalState");
+	w.redis.set_ex(req, legacy.dump(), 600);
+	LAPILLI_CHECK(finish(first).status == 409 && w.redis.get(oldkey).has_value());
+	LAPILLI_CHECK(w.redis.get(req) == legacy.dump());
+	LAPILLI_CHECK(!w.redis.get("federation:join:done:" + transfer.at("requestId").get<std::string>()));
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM account_federation_members WHERE user_id=$1", {owner}).empty());
+	legacy["expiresAt"] = core::now_ms() - 1;
+	w.redis.set_ex(req, legacy.dump(), 600);
+	// Node app.ts omits 410 from STATUS_TEXT. Preserve the HTTP mapping and the specific error code.
+	auto expired = finish(first);
+	LAPILLI_CHECK(expired.status == 500 && expired.body.at("code") == "federation_join_expired");
+	LAPILLI_CHECK(w.redis.get(oldkey).has_value());
+	w.redis.set_ex(req, saved, 600);
+	w.db.query("UPDATE users SET auth_epoch=auth_epoch+1 WHERE id=$1", {owner});
+	LAPILLI_CHECK(finish(first).status == 409);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM account_federation_members WHERE user_id=$1", {owner}).empty());
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM passkeys WHERE credential_id=$1",
+	                         {sample.at("registration").at("id").get<std::string>()})
+	                  .empty());
+	transfer = approve();
+	auto invalid = attempt();
+	invalid["response"] = Json::object();
+	LAPILLI_CHECK(finish(invalid).status == 400);
+	auto id = transfer.at("requestId").get<std::string>();
+	LAPILLI_CHECK(!w.redis.get("federation:join:done:" + id));
+	auto valid = attempt();
+	auto result = finish(valid);
+	LAPILLI_CHECK(result.status == 201);
+	auto user = result.body.at("user");
+	LAPILLI_CHECK(user.at("displayName") == "Home" && user.at("federated") == true &&
+	              user.at("needsProfile") == false && user.at("registrationOrigin").is_null());
+	LAPILLI_CHECK(get("/api/auth/me", "Bearer " + result.body.at("accessToken").get<std::string>()).status == 200);
+	LAPILLI_CHECK(
+	    w.db.query("SELECT 1 FROM users u JOIN account_federation_members m ON u.id=m.user_id "
+	               "JOIN account_federations f ON f.id=m.federation_id WHERE u.id=$1 AND m.joined_via='qr_new_device' "
+	               "AND f.primary_user_id=$2 AND u.display_name_source='federation' AND u.registration_origin IS NULL",
+	               {user.at("id").get<std::string>(), owner})
+	        .size() == 1);
+	LAPILLI_CHECK(finish(valid).status == 409);
+	LAPILLI_CHECK(post(base + "request-status", transfer.dump()).body.at("state") == "completed");
+}
+
+LAPILLI_TEST("unlink: provider and bearer proof, revoked credential, one final alert and no replay") {
+	auto &w = world();
+	auto user = app::random_uuid();
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status,github_id,google_id,google_verified_email,"
+	           "google_scopes,discord_id,discord_username) VALUES($1,'unlink','Local','general','active',"
+	           "42420,'local-google','local@example.test','[]','local-discord','local')", {user});
+	w.db.query("INSERT INTO login_alert_targets(id,user_id,channel,address,verified_at) "
+	           "VALUES(gen_random_uuid(),$1,'google','local@example.test',now()),"
+	           "(gen_random_uuid(),$1,'discord','local-discord',NULL)", {user});
+	auto add_key = [&]() {
+		w.db.query("INSERT INTO passkeys(id,user_id,credential_id,public_key) VALUES(gen_random_uuid(),$1,$2,"
+		           "decode('00','hex'))", {user, app::random_uuid()});
+	};
+	add_key();
+	auto token = current_token(user);
+	auto proof = [&](const std::string &provider) {
+		return app::issue_action_proof(w.redis, {user, app::http_action_binding(token.substr(7)), "oauth.unlink", provider})
+		    .at("proof").get<std::string>();
+	};
+	auto unlink = [&](const std::string &provider, const std::string &ticket) {
+		return request(http::verb::post, "/api/auth/unlink", Json{{"provider", provider}}.dump(), token, "", ticket);
+	};
+	LAPILLI_CHECK(post("/api/auth/unlink", "{}").status == 401);
+	LAPILLI_CHECK(unlink("unsupported", "").status == 400);
+	LAPILLI_CHECK(unlink("google", "").status == 403);
+	LAPILLI_CHECK(unlink("google", proof("discord")).status == 403);
+	auto stale = proof("google");
+	w.db.query("UPDATE passkeys SET revoked_at=now() WHERE user_id=$1", {user});
+	LAPILLI_CHECK(unlink("google", stale).status == 403);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users u JOIN login_alert_targets t ON t.user_id=u.id WHERE u.id=$1 "
+	                         "AND u.google_id IS NOT NULL AND t.removed_at IS NULL", {user}).size() == 2);
+	add_key();
+	LAPILLI_CHECK(unlink("google", stale).status == 403);
+	auto valid = proof("google");
+	LAPILLI_CHECK(unlink("google", valid).status == 200 && unlink("google", valid).status == 403);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users WHERE id=$1 AND google_id IS NULL AND google_verified_email IS NULL "
+	                         "AND google_scopes IS NULL AND github_id IS NOT NULL AND discord_id IS NOT NULL", {user}).size() == 1);
+	LAPILLI_CHECK(unlink("github", proof("github")).status == 200);
+	LAPILLI_CHECK(unlink("discord", proof("discord")).status == 200);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users WHERE id=$1 AND github_id IS NULL AND discord_id IS NULL "
+	                         "AND discord_username IS NULL", {user}).size() == 1);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM login_alert_targets WHERE user_id=$1 AND removed_at IS NULL", {user}).empty());
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM security_events e JOIN notification_outbox o ON o.event_id=e.id "
+	                         "WHERE e.user_id=$1 AND e.kind='alert_target.removed' AND o.channel='google'", {user}).size() == 1);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM security_events WHERE user_id=$1 AND kind='alert_target.removed'",
+	                         {user}).size() == 1);
+}
+
+LAPILLI_TEST("recovery without a dedicated key: no issuance, registration, confirmation or state changes") {
+	auto &w = world();
+	auto config = w.config;
+	config.recovery_key.reset();
+	app::SessionStore sessions(w.redis, w.db, config);
+	app::Dispatcher dispatcher(w.db, sessions, config);
+	app::SessionRegistry registry;
+	app::ProjectRegistry projects;
+	app::ProjectDispatcher project_dispatcher;
+	app::WsServer server({config, w.db, w.redis, sessions, dispatcher, registry, projects, project_dispatcher});
+	auto port = server.listen("127.0.0.1", 0);
+	server.start();
+	auto user = app::random_uuid();
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status) VALUES($1,'nokey','Test','general','active')",
+	           {user});
+	auto auth = current_token(user);
+	auto send = [&](const std::string &op) {
+		return request(http::verb::post, "/api/auth/passkey/recovery-" + op, "{}", auth, "", "", "", "", "", port);
+	};
+	for (auto op : {"code-issue", "code-begin", "code-finish", "confirm-begin", "confirm-finish"}) {
+		auto reply = send(op);
+		LAPILLI_CHECK(reply.status == 501 && !reply.body.contains("options") && !reply.body.contains("accessToken"));
+	}
+	LAPILLI_CHECK(send("code-status").status == 200);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users WHERE id=$1 AND auth_epoch=0 AND recovery_generation=0 "
+	                         "AND NOT EXISTS(SELECT 1 FROM user_recovery_codes WHERE user_id=$1) "
+	                         "AND NOT EXISTS(SELECT 1 FROM recovery_requests WHERE user_id=$1)", {user}).size() == 1);
+}
+
+LAPILLI_TEST("self recovery: issue, reissue, conflict, waiting, hold, generation, promotion and revocation") {
+	auto &w = world();
+	auto user = app::random_uuid(), prior = app::random_uuid(), device = app::random_uuid();
+	w.db.query(
+	    "INSERT INTO users(id,login,display_name,role,access_status) VALUES($1,'recoverme','Test','general','active')",
+	    {user});
+	w.db.query("INSERT INTO passkeys(id,user_id,credential_id,public_key) VALUES($1,$2,'prior-key','unused')",
+	           {prior, user});
+	w.db.query("INSERT INTO "
+	           "device_credentials(id,user_id,root_passkey_id,client_kind,token_key_id,current_secret_hash,expires_at) "
+	           "VALUES($1,$2,$3,'browser','fixture','unused',now()+interval '1 day')",
+	           {device, user, prior});
+	w.db.query("INSERT INTO refresh_sessions(id,user_id,refresh_token,expires_at) "
+	           "VALUES($1,$2,'prior-session',now()+interval '1 day')",
+	           {app::random_uuid(), user});
+	auto token = current_token(user);
+	std::string root = "/api/auth/passkey/recovery-";
+	auto issue = [&](const std::string &proof = "") {
+		return request(http::verb::post, root + "code-issue", "{}", token, "", proof);
+	};
+	auto begin = [&](const Json &code) { return post(root + "code-begin", Json{{"code", code}}.dump()); };
+	LAPILLI_CHECK(post(root + "code-issue", "{}").status == 401);
+	auto initial = issue();
+	LAPILLI_CHECK(initial.status == 201 && issue().status == 403);
+	auto proof =
+	    app::issue_action_proof(w.redis, {user, app::http_action_binding(token.substr(7)), "recovery_code.issue", user})
+	        .at("proof")
+	        .get<std::string>();
+	// A valid ceremony cached before rotation cannot create a candidate after rotation.
+	auto pending = begin(initial.body.at("code"));
+	auto stale_id = pending.body.at("ceremonyId").get<std::string>();
+	auto stale_key = "passkey:recovery-code:" + stale_id;
+	auto stale = lapilli::json::parse(w.redis.get(stale_key).value());
+	auto fixture = lapilli::json::parse(self_recovery_samples).at(1);
+	stale["challenge"] = fixture.at("create");
+	w.redis.set_ex(stale_key, stale.dump(), 300);
+	auto replacement = issue(proof);
+	LAPILLI_CHECK(replacement.status == 201 && issue(proof).status == 403);
+	LAPILLI_CHECK(begin(initial.body.at("code")).status == 401);
+	Json old{{"ceremonyId", stale_id}, {"response", fixture.at("registration")}};
+	LAPILLI_CHECK(post(root + "code-finish", old.dump()).status == 401 && !w.redis.get(stale_key));
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM passkey_candidates WHERE user_id=$1", {user}).empty());
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM recovery_requests WHERE user_id=$1", {user}).empty());
+	auto samples = lapilli::json::parse(self_recovery_samples);
+	auto start = [&](const Json &code, const Json &sample) {
+		auto b = begin(code);
+		LAPILLI_CHECK(b.status == 200);
+		auto id = b.body.at("ceremonyId").get<std::string>(), key = "passkey:recovery-code:" + id;
+		auto record = lapilli::json::parse(w.redis.get(key).value());
+		LAPILLI_CHECK(record.size() == 5 && record.at("userId") == user &&
+		              record.at("challenge") == b.body.at("options").at("challenge"));
+		record["challenge"] = sample.at("create");
+		w.redis.set_ex(key, record.dump(), 300);
+		auto body = Json{{"ceremonyId", id}, {"response", sample.at("registration")}}.dump();
+		auto done = post(root + "code-finish", body);
+		LAPILLI_CHECK(done.status == 202 && done.body.at("pending") == true && !done.body.contains("accessToken"));
+		LAPILLI_CHECK(post(root + "code-finish", body).status == 401);
+	};
+	start(replacement.body.at("code"), samples.at(1));
+	auto conflict = begin(replacement.body.at("code"));
+	LAPILLI_CHECK(conflict.status == 409 && conflict.body.at("code") == "recovery_conflict");
+	LAPILLI_CHECK(begin(replacement.body.at("code")).status == 401);
+	LAPILLI_CHECK(
+	    w.db.query(
+	            "SELECT 1 FROM recovery_requests r JOIN passkey_candidates c ON c.id=r.candidate_id WHERE r.user_id=$1 "
+	            "AND r.cancelled_at IS NOT NULL AND c.revoked_at IS NOT NULL",
+	            {user})
+	        .size() == 1);
+	auto next = issue();
+	LAPILLI_CHECK(next.status == 201);
+	start(next.body.at("code"), samples.at(2));
+	auto same = [&]() {
+		return w.db.query(
+		               "SELECT 1 FROM users u JOIN recovery_requests r ON u.id=r.user_id JOIN passkey_candidates c ON "
+		               "c.id=r.candidate_id "
+		               "JOIN passkeys p ON p.user_id=u.id JOIN device_credentials d ON d.user_id=u.id "
+		               "JOIN user_recovery_codes q ON q.id=r.recovery_code_id WHERE u.id=$1 AND r.cancelled_at IS NULL "
+		               "AND r.completed_at IS NULL AND c.promoted_at IS NULL AND c.revoked_at IS NULL AND p.revoked_at "
+		               "IS NULL "
+		               "AND d.revoked_at IS NULL AND q.used_at IS NULL AND q.revoked_at IS NULL AND u.auth_epoch=0",
+		               {user})
+		           .size() == 1;
+	};
+	auto confirmation = [&](int index = 2) {
+		auto b = post(root + "confirm-begin", "{}");
+		auto id = b.body.at("confirmId").get<std::string>(), key = "passkey:recovery-confirm:" + id;
+		LAPILLI_CHECK(w.redis.get(key) == b.body.at("options").at("challenge").get<std::string>());
+		w.redis.set_ex(key, samples.at(index).at("confirm").get<std::string>(), 300);
+		return Json{{"confirmId", id}, {"response", samples.at(index).at("assertion")}};
+	};
+	auto confirm = [&](const Json &p) { return post(root + "confirm-finish", p.dump()); };
+	LAPILLI_CHECK(confirm(confirmation(1)).status == 401 && same());
+	auto early = confirmation();
+	auto waiting = confirm(early);
+	LAPILLI_CHECK(waiting.status == 409 && waiting.body.at("code") == "recovery_waiting" && same());
+	LAPILLI_CHECK(confirm(early).status == 401 && same());
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM recovery_requests WHERE user_id=$1 AND eligible_at-created_at=interval '24 "
+	                         "hours' AND cancelled_at IS NULL",
+	                         {user})
+	                  .size() == 1);
+	w.db.query("UPDATE recovery_requests SET eligible_at=now()-interval '1 second',frozen_at=now() WHERE user_id=$1 "
+	           "AND cancelled_at IS NULL",
+	           {user});
+	LAPILLI_CHECK(confirm(confirmation()).status == 403 && same());
+	w.db.query("UPDATE recovery_requests SET frozen_at=NULL,recovery_generation=recovery_generation+1 WHERE user_id=$1 "
+	           "AND cancelled_at IS NULL",
+	           {user});
+	LAPILLI_CHECK(confirm(confirmation()).status == 401 && same());
+	w.db.query("UPDATE recovery_requests SET recovery_generation=recovery_generation-1 WHERE user_id=$1 AND "
+	           "cancelled_at IS NULL",
+	           {user});
+	auto bad = confirmation();
+	bad["response"]["response"]["signature"] = samples.at(1).at("assertion").at("response").at("signature");
+	LAPILLI_CHECK(confirm(bad).status == 401 && same());
+	auto valid = confirmation();
+	auto cached = app::random_uuid();
+	w.sessions->put_session(cached, user, core::now_ms() + 60000, token.substr(7));
+	LAPILLI_CHECK(w.sessions->resolve_ws_auth(std::nullopt, cached).has_value());
+	auto result = confirm(valid);
+	LAPILLI_CHECK(w.redis.get("session:" + cached).has_value());
+	LAPILLI_CHECK(!w.sessions->resolve_ws_auth(std::nullopt, cached));
+	LAPILLI_CHECK(result.status == 200 && result.body.at("recovered") == true &&
+	              result.body.at("user").at("id") == user);
+	LAPILLI_CHECK(confirm(valid).status == 401 && confirm(confirmation()).status == 401);
+	LAPILLI_CHECK(get("/api/auth/me", token).status == 401);
+	LAPILLI_CHECK(get("/api/auth/me", "Bearer " + result.body.at("accessToken").get<std::string>()).status == 200);
+	LAPILLI_CHECK(begin(next.body.at("code")).status == 401);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users u JOIN recovery_requests r ON r.user_id=u.id JOIN passkey_candidates "
+	                         "c ON c.id=r.candidate_id "
+	                         "JOIN user_recovery_codes q ON q.id=r.recovery_code_id JOIN passkeys p ON "
+	                         "p.credential_id=c.credential_id "
+	                         "WHERE u.id=$1 AND u.auth_epoch=1 AND u.mfa_revision=1 AND r.completed_at IS NOT NULL AND "
+	                         "q.used_at IS NOT NULL "
+	                         "AND c.promoted_at IS NOT NULL AND p.revoked_at IS NULL AND p.counter=1 AND "
+	                         "u.recovery_generation=q.generation+1",
+	                         {user})
+	                  .size() == 1);
+	LAPILLI_CHECK(w.db.query("SELECT id FROM passkeys WHERE id=$1 AND revoked_at IS NOT NULL", {prior}).size() == 1);
+	LAPILLI_CHECK(
+	    w.db.query("SELECT id FROM device_credentials WHERE id=$1 AND revoked_reason='recovery'", {device}).size() ==
+	    1);
+	LAPILLI_CHECK(w.db.query("SELECT id FROM refresh_sessions WHERE user_id=$1 AND auth_epoch=1", {user}).size() == 1);
+	LAPILLI_CHECK(
+	    w.db.query("SELECT id FROM refresh_sessions WHERE user_id=$1 AND refresh_token='prior-session'", {user})
+	        .empty());
 }

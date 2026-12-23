@@ -2,9 +2,7 @@
 // MFA (auth/mfa-records.ts・mfa-user.ts・mfa-totp.ts・mfa-mail.ts・mfa-challenge.ts・mfa-settings.ts・mfa-contract.ts・
 // http/mfa-handler.ts)。
 //
-// 段階 2 の範囲: 券 (Redis)・TOTP・メールの OTP の照合・管理の開始 (パスワード)・要素の追加と削除・REST と guest の
-// verify と send-code (composite は composite-ws と一緒に段階 3)。メールの送信そのもの (SES / SMTP) は段階 3 なので MailSender として外から渡す
-// (無ければ、送り元を設定していても送れないので 501)。passkey の action proof による管理の開始・onsite の開始も段階 3 (501)。
+// OTP の送信は ServerDeps::mail 経由で app/ses に渡す。送信できなければ OTP を無効化する。
 
 #include <functional>
 #include <optional>
@@ -20,6 +18,7 @@ namespace cr::app {
 
 using Json = lapilli::json::Json;
 
+std::string verification_code();
 struct MailMessage {
 	std::string to;
 	std::string subject;

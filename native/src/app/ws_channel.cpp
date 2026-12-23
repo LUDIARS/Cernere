@@ -31,7 +31,7 @@ void WsChannel::open(const lapilli::http::Responder& responder, std::optional<st
 	options.limits.max_message_bytes = max_message_bytes_;
 	options.limits.max_queued_bytes = server_->limits.ws_max_queued_bytes;
 	options.limits.handshake_timeout = std::chrono::seconds(30);
-	options.limits.idle_timeout = server_->limits.ws_idle_timeout;
+	options.limits.idle_timeout = idle_timeout();
 	// 値を含む生ヘッダは返さず、認識したスキーム名だけを echo する (app.ts と同じ)。
 	options.subprotocol = std::move(echo_protocol);
 	auto self = shared_from_this();

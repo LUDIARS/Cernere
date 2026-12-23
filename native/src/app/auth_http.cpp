@@ -1,4 +1,14 @@
+#include "lapilli/url.hpp"
+#include "app/onsite.hpp"
+#include "app/identity.hpp"
+#include "app/composite.hpp"
+#include "app/service.hpp"
+#include "app/federation_http.hpp"
+#include "app/device.hpp"
+#include "app/consent_flow.hpp"
 #include "app/auth_http.hpp"
+#include "app/passkey.hpp"
+#include "app/security_event.hpp"
 
 #include <iostream>
 #include <map>
@@ -33,10 +43,10 @@ constexpr std::int64_t service_paseto_ttl_sec = 15 * 60;
 
 const char* const retired_message = "This sign-in method has been retired. Sign in with a passkey.";
 
-// app.ts の STATUS_TEXT にある status だけをそのまま返す (無いものは 500)。
+// app.ts の STATUS_TEXT と未移植時の 501 をそのまま返す。
 bool known_status(int status) {
 	switch (status) {
-	case 400: case 401: case 403: case 404: case 409: case 422: case 429: case 500: case 503:
+	case 400: case 401: case 403: case 404: case 409: case 422: case 429: case 500: case 501: case 503:
 		return true;
 	default:
 		return false;
@@ -336,6 +346,44 @@ HttpReply verify(AuthDeps& d, const Json& p, const AuthRequestCtx& ctx) {
 	return ok(std::move(body));
 }
 
+HttpReply unlink_provider(AuthDeps &d, const Json &body, const std::string &header, const AuthRequestCtx &ctx) {
+	const auto token = core::jwt::extract_bearer(header);
+	if (!token)
+		throw unauthorized("Unauthorized: No token provided");
+	auto provider = string_field(body, "provider").value_or("");
+	if (provider != "github" && provider != "google" && provider != "discord")
+		throw AppError(400, "Unsupported OAuth provider");
+	auto claims = verify_user_token(d.db, d.config, *token, core::now_ms() / 1000);
+	auto user = claims.at("sub").get<std::string>();
+	consume_action_proof(d.sessions.redis(), ctx.action_proof, {user, http_action_binding(*token), "oauth.unlink", provider});
+	d.db.transaction([&](io::Database &tx) {
+		tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", {user});
+		assert_user_session_current(tx, d.config, claims);
+		if (tx.query("SELECT id FROM passkeys WHERE user_id=$1 AND revoked_at IS NULL LIMIT 1 FOR SHARE", {user}).empty())
+			throw AppError(403, "Action authentication required");
+		if (provider == "github") {
+			tx.query("UPDATE users SET github_id=NULL,updated_at=now() WHERE id=$1", {user});
+			return;
+		}
+		// Queue the last alert before removing the verified destination. No provider credentials are read.
+		auto targets = tx.query("SELECT id,verified_at FROM login_alert_targets WHERE user_id=$1 AND channel=$2 "
+		                        "AND removed_at IS NULL FOR UPDATE", {user, provider});
+		for (const auto &row : targets.rows) {
+			if (row[1])
+				record_security_event(tx, user, "alert_target.removed", Json{{"channel", provider}});
+			tx.query("UPDATE login_alert_targets SET removed_at=now() WHERE id=$1", {row[0]});
+		}
+		if (provider == "google")
+			tx.query("UPDATE users SET google_id=NULL,google_verified_email=NULL,google_access_token=NULL,"
+			         "google_refresh_token=NULL,google_token_expires_at=NULL,google_scopes=NULL,updated_at=now() WHERE id=$1",
+			         {user});
+		else
+			tx.query("UPDATE users SET discord_id=NULL,discord_username=NULL,updated_at=now() WHERE id=$1", {user});
+	});
+	log_auth_event("user.oauth", Json{{"userId", user}, {"provider", provider}, {"linked", false}}, &ctx);
+	return ok(Json{{"ok", true}});
+}
+
 HttpReply me(AuthDeps& d, const std::string& auth_header) {
 	const auto token = core::jwt::extract_bearer(auth_header);
 	if (!token) throw unauthorized("Unauthorized: No token provided");
@@ -374,17 +422,6 @@ HttpReply me(AuthDeps& d, const std::string& auth_header) {
 	body["hasPasskey"] = to_int(rows.at(0, "passkeys")) > 0;
 	body["googleScopes"] = std::move(scopes);
 	return ok(std::move(body));
-}
-
-// onsite_mfa の宣言 (onsiteRequirementOf の「要求するか」まで)。required === true なら要求あり。
-bool declares_onsite_mfa(const io::PgValue& raw_definition) {
-	if (!raw_definition) return false;
-	const Json def = lapilli::json::parse(*raw_definition);
-	if (!def.is_object()) return false;
-	const auto it = def.find("onsite_mfa");
-	if (it == def.end() || !it->is_object()) return false;
-	const auto req = it->find("required");
-	return req != it->end() && req->is_boolean() && req->get<bool>();
 }
 
 HttpReply service_token(AuthDeps& d, const Json& p, const AuthRequestCtx& ctx) {
@@ -473,13 +510,9 @@ HttpReply project_user_token(AuthDeps& d, const Json& p, const std::string& auth
 		throw std::runtime_error(
 		    "project-token signing unavailable: PASETO keys not configured (set CERNERE_PASETO_SECRET_KEY / _PUBLIC_KEY)");
 	}
-	// 現地確認 MFA を宣言した project は、onsite MFA を移すまでこの版では扱わない (確認を飛ばして発行しない)。
-	if (declares_onsite_mfa(project.at(0, "schema_definition"))) {
-		Json refused = Json::object();
-		refused["error"] = "onsite MFA is not available in this server build";
-		refused["code"] = "onsite_not_supported";
-		return ok(std::move(refused), 501);
-	}
+	if (auto challenge = project_onsite(d, cmd::parse_jsonb(project.at(0, "schema_definition")), *project_key,
+	                                    hub_url, user_id, *token, string_field(p, "mfaToken").value_or("")))
+		return ok(std::move(*challenge), 403);
 	constexpr std::int64_t token_ttl = 15 * 60;
 	core::paseto::ProjectTokenParams params;
 	params.user_id = identity->subject;
@@ -737,7 +770,7 @@ HttpReply logout(AuthDeps& d, const Json& p) {
 
 // Node 版にあって、この版でまだ移していない action。
 const std::vector<std::string> unported_actions = {
-    "exchange", "link", "unlink", "composite-session-code",
+    "link",
 };
 
 } // namespace
@@ -819,6 +852,48 @@ ClassifiedError classify_error(const std::exception& err, bool is_development) {
 
 HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std::string& body,
                             const std::string& auth_header, const AuthRequestCtx& ctx) {
+	if (action.starts_with("composite-onsite/")) {
+		try {
+			return service::composite_onsite(deps, action.substr(17), body, auth_header, ctx);
+		} catch (const AppError &) {
+			throw;
+		} catch (const std::exception &) {
+			throw AppError(503, "Onsite verification is temporarily unavailable");
+		}
+	}
+	if (action == "admin/schema-export") {
+		require_export_auth(deps.db, deps.config, auth_header, "project-schema:read");
+		auto key = lapilli::url::query_get(lapilli::url::parse_query(ctx.query), "key").value_or("");
+		if (key.contains('\0')) throw AppError(404, "Project not found");
+		// Only definition metadata. Never query any project_data_* table.
+		const std::string select = "SELECT key,name,description,schema_definition FROM managed_projects WHERE ";
+		auto rows = key.empty() ? deps.db.query(select + "is_active") : deps.db.query(select + "key=$1", {key});
+		if (!key.empty() && rows.empty()) throw AppError(404, "Project not found");
+		auto projects = Json::array();
+		for (const auto &r : rows.rows)
+			projects.push_back(Json{{"key", *r[0]}, {"name", *r[1]}, {"description", *r[2]},
+			                        {"schemaDefinition", cmd::parse_jsonb(r[3])}});
+		return ok(Json{{"projects", projects}});
+	}
+	if (action == "consent/ticket" || action == "consent/decide") return consent_route(deps, action, body, auth_header, ctx);
+	if (action == "unlink") return unlink_provider(deps, parse_body(body), auth_header, ctx);
+	if (action == "exchange") return service::exchange(deps, parse_body(body), auth_header);
+	if (action == "composite-session-code") return service::session_code(deps, parse_body(body), auth_header);
+	if (action.starts_with("service/")) return service::authority(deps, action.substr(8), body, auth_header);
+	if (action.starts_with("venue/")) return venue_route(deps, action.substr(6), body, auth_header, ctx);
+	if (action.starts_with("kiosk/")) return kiosk_route(deps, action.substr(6), body, auth_header, ctx);
+	if (action.starts_with("identity/")) return identity::route(deps, action.substr(9), body, auth_header, ctx.query);
+	if (action.starts_with("federation/")) return federation_route(deps, action.substr(11), body, auth_header, ctx);
+	if (action.starts_with("device/")) return browser_device::route(deps, action.substr(7), auth_header, ctx);
+	if (action.starts_with("composite/")) {
+		if (action == "composite/login" || action == "composite/register") return retired_login_result("password");
+		if (action == "composite/mfa-verify" || action == "composite/mfa-send-code") {
+			MfaDeps mfa{deps.db, deps.sessions.redis(), deps.config, deps.mail};
+			return ok(composite::public_action(mfa, action == "composite/mfa-send-code", parse_body(body), std::nullopt, ctx));
+		}
+		throw AppError(404, "Unknown composite action: " + action.substr(10));
+	}
+	if (action.starts_with("action/") || action.starts_with("passkey/")) return passkey_route(deps, action, body, auth_header, ctx);
 	if (action == "register") return retired_login_result("password");
 	if (action == "login") return client_credential_login(deps, parse_body(body), ctx);
 	if (action == "refresh") return refresh(deps, parse_body(body));

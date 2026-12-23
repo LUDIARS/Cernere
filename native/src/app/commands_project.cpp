@@ -1,7 +1,13 @@
+#include "app/session_registry.hpp"
+#include "app/service_templates.hpp"
+#include "app/federation.hpp"
+#include "app/project_dispatch.hpp"
+#include "app/project_schema.hpp"
+#include "core/bcrypt.hpp"
 // /auth WS の project_definition / org_project (server/src/commands.ts projectDefCmd / orgProjectCmd)。
-//
-// 削除系 (project_definition.delete・org_project.disable) は action proof が要るので段階 3 まで 501。
+// 削除・無効化の action proof は Dispatcher で照合済み。
 
+#include "app/auth_code.hpp"
 #include "app/command_util.hpp"
 #include "app/commands_self.hpp"
 #include "core/time.hpp"
@@ -114,7 +120,7 @@ Json org_project_list(CommandContext& ctx, const Json& p) {
 	return out;
 }
 
-Json org_project_enable(CommandContext& ctx, const Json& p) {
+Json org_project_change(CommandContext& ctx, const Json& p, bool enable) {
 	const std::string org_id = require_str(p, "organizationId");
 	// requireOrgManager: owner / admin / maintainer / leader か、非メンバーの system admin。
 	const auto role = member_role(ctx, org_id);
@@ -124,6 +130,10 @@ Json org_project_enable(CommandContext& ctx, const Json& p) {
 	const std::string definition_id = require_str(p, "projectDefinitionId");
 	if (!is_uuid(org_id)) throw AppError(404, "Organization not found");
 	if (!is_uuid(definition_id)) throw AppError(404, "Project definition not found");
+	if (!enable) {
+		ctx.db.query("DELETE FROM organization_projects WHERE organization_id=$1 AND project_definition_id=$2", {org_id, definition_id});
+		return Json{{"ok", true}};
+	}
 	try {
 		ctx.db.query("INSERT INTO organization_projects (organization_id, project_definition_id) VALUES ($1, $2)", {org_id, definition_id});
 	} catch (const io::DbError& e) {
@@ -149,6 +159,108 @@ Json frontend_url(const Json& def) {
 	return *url;
 }
 
+// The service definitions are validated at generation time. A request key is never a filesystem path.
+const Json &templates() {
+	static const Json definitions = lapilli::json::parse(service_templates);
+	return definitions;
+}
+Json list_templates(CommandContext &, const Json &) {
+	Json result = Json::array();
+	for (auto &[key, definition] : templates().items()) {
+		if (key != "_template") result.push_back(definition.at("project"));
+	}
+	return result;
+}
+Json get_template(CommandContext &, const Json &p) {
+	auto key = require_str(p, "key");
+	const auto &definitions = templates();
+	return definitions.at(definitions.contains(key) ? key : "_template");
+}
+
+Json connections(CommandContext &ctx, const Json &p) {
+	auto key = require_str(p, "projectKey");
+	if (ctx.db.query("SELECT key FROM managed_projects WHERE key=$1", {key}).empty())
+		throw AppError(404, "Project not found");
+	auto status = ctx.projects ? ctx.projects->status(key) : ProjectStatus{};
+	Json entries = Json::array();
+	if (ctx.projects)
+		for (auto &c : ctx.projects->connections(key))
+			entries.push_back(Json{{"connectionId", c.connection_id},
+			                       {"clientId", c.client_id},
+			                       {"connectedAt", core::to_iso8601(c.connected_at_ms)}});
+	return Json{{"connectionCount", entries.size()},
+	            {"lastConnectedAt", iso_or_null(status.last_connected_at_ms)},
+	            {"lastDisconnectedAt", iso_or_null(status.last_disconnected_at_ms)},
+	            {"connections", entries}};
+}
+// Never return audit backups, undeclared columns, or a cached pre-opt-out value.
+Json own_project_data(CommandContext &ctx, const Json &p, const std::string &op) {
+	auto user = require_service_access(ctx.db, ctx.user_id).subject;
+	bool single = op == "my_data", overview = op == "overview";
+	io::PgValue filter;
+	if (single)
+		filter = require_str(p, "projectKey");
+	Json result = Json::array();
+	ctx.db.transaction([&](io::Database &db) {
+		auto rows = db.query("SELECT key,name,description,storage_slug,schema_definition FROM managed_projects WHERE "
+		                     "($1::text IS NULL AND is_active) OR key=$1 ORDER BY key FOR SHARE",
+		                     {filter});
+		if (single && rows.empty())
+			throw AppError(404, "Project not found");
+		for (auto &r : rows.rows) {
+			auto key = *r[0], name = *r[1];
+			auto def = parse_jsonb(r[4]);
+			Json schema = Json::object();
+			if (auto ud = field(def, "user_data"))
+				if (auto cols = field(*ud, "columns"); cols && cols->is_object()) {
+					for (auto &[k, v] : cols->items()) {
+						if (!v.is_object() || (v.contains("_deleted") && js_truthy(v.at("_deleted"))) ||
+						    k.starts_with('_') || k == "user_id" || k == "created_at" || k == "updated_at")
+							continue;
+						schema[k] = v;
+					}
+				}
+			if (overview && schema.empty())
+				continue;
+			Json data = nullptr;
+			std::size_t filled = 0;
+			if (!schema.empty()) {
+				auto table = project_table(r[3].value_or(""));
+				if (!db.query("SELECT 1 WHERE to_regclass($1) IS NOT NULL", {table}).empty()) {
+					auto values = db.query(
+					    "SELECT to_jsonb(t)-'_deleted_columns' FROM " + table + " t WHERE user_id=$1 LIMIT 1", {user});
+					if (!values.empty()) {
+						auto raw = parse_jsonb(values.rows.front()[0]);
+						data = Json::object();
+						for (auto &[k, v] : schema.items()) {
+							if (!raw.contains(k))
+								continue;
+							auto &value = raw.at(k);
+							data[k] = value;
+							if (!value.is_null() && value != "")
+								++filled;
+						}
+					}
+				}
+			}
+			if (overview) {
+				auto s = ctx.projects ? ctx.projects->status(key) : ProjectStatus{};
+				result.push_back(Json{{"key", key},
+				                      {"name", name},
+				                      {"description", r[2].value_or("")},
+				                      {"isActive", true},
+				                      {"totalColumns", schema.size()},
+				                      {"filledColumns", filled},
+				                      {"inUse", filled > 0},
+				                      {"connectionCount", s.connection_count},
+				                      {"lastConnectedAt", iso_or_null(s.last_connected_at_ms)},
+				                      {"frontendUrl", frontend_url(def)}});
+			} else
+				result.push_back(Json{{"projectKey", key}, {"projectName", name}, {"schema", schema}, {"data", data}});
+		}
+	});
+	return single ? result.at(0) : result;
+}
 Json managed_list(CommandContext& ctx, const Json&) {
 	const auto rows = ctx.db.query("SELECT key, name, description, is_active, " + iso("created_at") +
 	                               " AS created_at, schema_definition::text AS schema_definition FROM managed_projects");
@@ -216,25 +328,308 @@ Json managed_get(CommandContext& ctx, const Json& p) {
 	return out;
 }
 
+// org/role-policy.ts. A membership takes precedence over a system role.
+int rank_of(const std::string &role) {
+	if (role == "owner")
+		return 4;
+	if (role == "maintainer" || role == "admin")
+		return 3;
+	if (role == "leader")
+		return 2;
+	if (role == "member")
+		return 1;
+	return 0;
+}
+const std::string org_columns =
+    "o.id,o.name,o.slug,o.description,o.created_by," + iso("o.created_at") + "," + iso("o.updated_at");
+
+Json org_json(const std::vector<io::PgValue> &r) {
+	return Json{{"id", *r[0]}, {"name", *r[1]}, {"slug", *r[2]}, {"description", *r[3]},
+	            {"createdBy", *r[4]}, {"createdAt", *r[5]}, {"updatedAt", *r[6]}};
+}
+
+Json org_list(CommandContext &ctx, const Json &) {
+	auto rows = ctx.db.query("SELECT " + org_columns + ",m.role FROM organizations o JOIN organization_members m "
+	                         "ON m.organization_id=o.id WHERE m.user_id=$1", {ctx.user_id});
+	auto out = Json::array();
+	for (const auto &r : rows.rows) {
+		if (!rank_of(*r[7]))
+			continue;
+		auto org = org_json(r);
+		org["myRole"] = *r[7];
+		out.push_back(std::move(org));
+	}
+	return out;
+}
+
+Json org_write(CommandContext &ctx, const Json &p, bool create) {
+	require_system_admin(ctx);
+	auto id = create ? random_uuid() : require_str(p, "organizationId");
+	auto name = require_str(p, "name");
+	auto desc = field(p, "description");
+	io::PgValue description;
+	if (desc && desc->is_string())
+		description = desc->get<std::string>();
+	if (!create) {
+		if (!is_uuid(id))
+			throw AppError(404, "Organization not found");
+		ctx.db.query("UPDATE organizations SET name=$2,description=coalesce($3,description),updated_at=now() "
+		             "WHERE id=$1", {id, name, description});
+		return Json{{"ok", true}};
+	}
+	auto slug = require_str(p, "slug");
+	Json out;
+	ctx.db.transaction([&](io::Database &tx) {
+		auto rows = tx.query("INSERT INTO organizations AS o(id,name,slug,description,created_by) "
+		                     "VALUES($1,$2,$3,$4,$5) RETURNING " + org_columns,
+		                     {id, name, slug, description.value_or(""), ctx.user_id});
+		tx.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,'owner')",
+		         {id, ctx.user_id});
+		out = org_json(rows.rows.at(0));
+		out.erase("updatedAt");
+	});
+	return out;
+}
+
+// Serialize visibility checks with role changes. A local membership takes precedence over system admin.
+int org_rank(io::Database &tx, const std::string &id, const std::string &user, bool write) {
+	auto row = tx.query("SELECT role FROM organization_members WHERE organization_id=$1 AND user_id=$2 FOR SHARE",
+	                    {id, user});
+	if (!row.empty()) {
+		int rank = rank_of(*row.rows.front()[0]);
+		if (rank || write)
+			return rank;
+		throw AppError(404, "Organization not found");
+	}
+	if (is_effective_admin(tx, user))
+		return 5;
+	if (write)
+		throw AppError(403, "Insufficient organization permissions");
+	throw AppError(404, "Organization not found");
+}
+
+Json org_view(CommandContext &ctx, const Json &p, std::string_view action) {
+	auto id = require_str(p, "organizationId");
+	if (!is_uuid(id))
+		throw AppError(404, "Organization not found");
+	Json out = Json::array();
+	ctx.db.transaction([&](io::Database &tx) {
+		// Also serialize the non-member administrator case with member.add.
+		tx.query("SELECT id FROM organizations WHERE id=$1 FOR SHARE", {id});
+		auto rank = org_rank(tx, id, ctx.user_id, false);
+		if (action == "get") {
+			auto rows = tx.query("SELECT " + org_columns + " FROM organizations o WHERE o.id=$1", {id});
+			if (rows.empty())
+				throw AppError(404, "Organization not found");
+			out = org_json(rows.rows.front());
+			return;
+		}
+		if (action == "presence") {
+			if (!ctx.presence)
+				throw AppError(501, "Organization presence is not available in this server build");
+			auto rows = tx.query("SELECT user_id FROM organization_members WHERE organization_id=$1", {id});
+			for (const auto &r : rows.rows)
+				out.push_back(Json{{"userId", *r[0]}, {"online", ctx.presence->is_online(*r[0])}});
+			return;
+		}
+		std::string columns = "m.user_id,m.role," + iso("m.joined_at") + ",u.login,u.display_name,u.avatar_url";
+		if (rank >= 2)
+			columns += ",u.email";
+		auto rows = tx.query("SELECT " + columns + " FROM organization_members m JOIN users u ON u.id=m.user_id "
+		                     "WHERE m.organization_id=$1", {id});
+		for (const auto &r : rows.rows) {
+			Json item{{"userId", *r[0]}, {"role", *r[1]}, {"joinedAt", *r[2]}, {"login", nullable(r[3])},
+			          {"displayName", nullable(r[4])}, {"avatarUrl", nullable(r[5])}};
+			if (rank >= 2)
+				item["email"] = nullable(r[6]);
+			out.push_back(std::move(item));
+		}
+	});
+	return out;
+}
+
+Json add_member(CommandContext &ctx, const Json &p) {
+	auto org = require_str(p, "organizationId"), target = require_str(p, "userId");
+	auto value = field(p, "role");
+	auto role = value && value->is_string() ? value->get<std::string>() : "member";
+	if (!is_uuid(org) || !is_uuid(target))
+		throw AppError(403, "Insufficient organization permissions");
+	ctx.db.transaction([&](io::Database &tx) {
+		tx.query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE", {org});
+		int rank = org_rank(tx, org, ctx.user_id, true);
+		if (rank < 2)
+			throw AppError(403, "Insufficient organization permissions");
+		if (!rank_of(role))
+			throw AppError(403, "Unknown organization role: " + role);
+		if (rank_of(role) > rank)
+			throw AppError(403, "Cannot assign a role above your own");
+		tx.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,$3)",
+		         {org, target, role});
+	});
+	return Json{{"ok", true}};
+}
+
+void revoke_facility(io::Database &tx, const std::string &user, const std::string &org) {
+	tx.query("SELECT pg_advisory_xact_lock(hashtextextended('face-consent:'||$1::uuid::text,0))", {user});
+	tx.query("UPDATE face_consents SET revoked_at=now() WHERE user_id=$1 AND facility_id=$2 AND revoked_at IS NULL",
+	         {user, org});
+	tx.query(
+	    "INSERT INTO face_revocations(id,user_id,facility_id,reason) VALUES(gen_random_uuid(),$1,$2,'left_facility')",
+	    {user, org});
+}
+Json delete_organization(CommandContext &ctx, const Json &p) {
+	require_system_admin(ctx);
+	auto org = require_str(p, "organizationId");
+	if (!is_uuid(org))
+		throw AppError(404, "Organization not found");
+	ctx.db.transaction([&](io::Database &tx) {
+		tx.query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE", {org});
+		auto affected =
+		    tx.query("SELECT DISTINCT user_id FROM face_consents WHERE facility_id=$1 ORDER BY user_id", {org});
+		for (auto &row : affected.rows)
+			revoke_facility(tx, *row[0], org);
+		tx.query("DELETE FROM organizations WHERE id=$1", {org});
+	});
+	return Json{{"ok", true}};
+}
+Json change_member(CommandContext &ctx, const Json &p, bool remove) {
+	auto org = require_str(p, "organizationId"), target = require_str(p, "userId");
+	auto role = remove ? std::string() : require_str(p, "role");
+	if (!is_uuid(org) || !is_uuid(target))
+		throw AppError(404, "Member not found");
+	ctx.db.transaction([&](io::Database &tx) {
+		tx.query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE", {org});
+		auto membership = [&](const std::string &user) {
+			auto rows =
+			    tx.query("SELECT role FROM organization_members WHERE organization_id=$1 AND user_id=$2 FOR UPDATE",
+			             {org, user});
+			return rows.empty() ? std::string() : *rows.rows[0][0];
+		};
+		if (!remove || target != ctx.user_id) {
+			auto actor = membership(ctx.user_id);
+			int rank = actor.empty() && is_effective_admin(tx, ctx.user_id) ? 5 : rank_of(actor);
+			auto current = membership(target);
+			if (current.empty())
+				throw AppError(404, "Member not found");
+			if (rank < 2)
+				throw AppError(403, "Insufficient organization permissions");
+			if (!remove) {
+				if (!rank_of(role))
+					throw AppError(403, "Unknown organization role: " + role);
+				if (rank_of(role) > rank)
+					throw AppError(403, "Cannot assign a role above your own");
+			}
+			if (rank_of(current) > rank)
+				throw AppError(403, remove ? "Cannot remove a member ranked above you"
+				                           : "Cannot change a member ranked above you");
+		}
+		if (remove) {
+			revoke_facility(tx, target, org);
+			tx.query("DELETE FROM organization_members WHERE organization_id=$1 AND user_id=$2", {org, target});
+		} else
+			tx.query("UPDATE organization_members SET role=$3 WHERE organization_id=$1 AND user_id=$2",
+			         {org, target, role});
+	});
+	return Json{{"ok", true}};
+}
+
 } // namespace
 
-void register_project_commands(Dispatcher& d) {
-	// templates / get_template は service/ のファイルと ProjectDefinition の検査、それ以外は admin・proof・データ操作で後の段階。
-	d.declare_module("managed_project", "Unknown managed_project action", true,
-	                 {"templates", "get_template", "register", "delete", "update_schema", "rotate_secret", "definition_history",
-	                  "list_optouts", "optout", "remove_optout", "my_data", "my_data_all", "overview", "open_url", "connections"});
+void register_project_commands(Dispatcher &d) {
+	d.declare_module("organization", "Unknown organization action", true, {});
+	d.add("organization", "list", org_list);
+	for (const auto *op : {"get", "presence"})
+		d.add("organization", op, [op](CommandContext &ctx, const Json &p) { return org_view(ctx, p, op); });
+	d.add("organization", "create", [](CommandContext &ctx, const Json &p) { return org_write(ctx, p, true); });
+	d.add("organization", "update", [](CommandContext &ctx, const Json &p) { return org_write(ctx, p, false); });
+	d.add("organization", "delete", delete_organization);
+	d.declare_module("member", "Unknown member action", true, {});
+	d.add("member", "list", [](CommandContext &ctx, const Json &p) { return org_view(ctx, p, "members"); });
+	d.add("member", "add", add_member);
+	d.add("member", "remove", [](CommandContext &ctx, const Json &p) { return change_member(ctx, p, true); });
+	d.add("member", "update_role", [](CommandContext &ctx, const Json &p) { return change_member(ctx, p, false); });
+	d.declare_module("managed_project", "Unknown managed_project action", true, {});
+	d.add("managed_project", "templates", list_templates);
+	d.add("managed_project", "get_template", get_template);
+	d.add("managed_project", "register", [](CommandContext &ctx, const Json &p) {
+		require_system_admin(ctx);
+		auto meta = field(p, "project");
+		if (!meta || !meta->is_object()) throw AppError(400, "Invalid project definition: project");
+		return update_schema(ctx.db, ctx.sessions.redis(), ctx.config, require_str(*meta, "key"), p, ctx.user_id, true);
+	});
+	d.add("managed_project", "connections", connections);
+	for (std::string op : {"my_data", "my_data_all", "overview"})
+		d.add("managed_project", op, [op](CommandContext &ctx, const Json &p) { return own_project_data(ctx, p, op); });
 	d.add("managed_project", "list", managed_list);
+	d.add("managed_project", "update_schema", [](CommandContext &ctx, const Json &p) {
+		require_system_admin(ctx);
+		return update_schema(ctx.db, ctx.sessions.redis(), ctx.config, require_str(p, "key"), p, ctx.user_id);
+	});
+	d.add("managed_project", "delete", [](CommandContext &ctx, const Json &p) {
+		require_system_admin(ctx);
+		auto key = require_str(p, "key");
+		if (ctx.db
+		        .query("UPDATE managed_projects SET is_active=false,updated_at=now() WHERE key=$1 RETURNING key", {key})
+		        .empty())
+			throw AppError(404, "Project not found");
+		return Json{{"message", "Project deactivated"}, {"key", key}};
+	});
+	d.add("managed_project", "rotate_secret", [](CommandContext &ctx, const Json &p) {
+		require_system_admin(ctx);
+		auto key = require_str(p, "key"), secret = random_uuid();
+		auto row = ctx.db.query(
+		    "UPDATE managed_projects SET client_secret_hash=$2,updated_at=now() WHERE key=$1 RETURNING client_id",
+		    {key, core::bcrypt::hash(secret, 12)});
+		if (row.empty())
+			throw AppError(404, "Project not found");
+		return Json{{"message", "Project secret rotated"},
+		            {"key", key},
+		            {"clientId", *row.rows[0][0]},
+		            {"clientSecret", secret}};
+	});
+	d.add("managed_project", "definition_history", [](CommandContext &ctx, const Json &p) {
+		auto rows = ctx.db.query("SELECT id,version,definition,applied_by," + iso("created_at") +
+		                             " FROM project_definition_history WHERE project_key=$1 ORDER BY version DESC",
+		                         {require_str(p, "key")});
+		Json out = Json::array();
+		for (auto &r : rows.rows)
+			out.push_back(Json{{"id", *r[0]},
+			                   {"version", std::stoi(*r[1])},
+			                   {"definition", parse_jsonb(r[2])},
+			                   {"appliedBy", nullable(r[3])},
+			                   {"createdAt", *r[4]}});
+		return out;
+	});
+	// The destination starts PKCE. The dashboard only returns a registered URL.
+	d.add("managed_project", "open_url", [](CommandContext &ctx, const Json &p) {
+		const auto project = managed_get(ctx, Json{{"key", require_str(p, "projectKey")}});
+		if (project.at("isActive") != true)
+			throw AppError(400, "Project is inactive");
+		const Json url = frontend_url(project.at("schemaDefinition"));
+		if (url.is_null())
+			throw AppError(400, "Project has no frontend_url configured");
+		project_composite_target(ctx.db, ctx.config, project.at("clientId").get<std::string>(), url.get<std::string>());
+		return Json{{"url", url}};
+	});
 	d.add("managed_project", "get", managed_get);
 
-	d.declare_module("project_definition", "Unknown project_definition action", true, {"delete"});
+	d.declare_module("project_definition", "Unknown project_definition action", true, {});
+	d.add("project_definition", "delete", [](CommandContext& ctx, const Json& p) {
+		require_system_admin(ctx);
+		const auto id = require_str(p, "id");
+		if (!is_uuid(id)) throw AppError(404, "Project definition not found");
+		ctx.db.query("DELETE FROM project_definitions WHERE id=$1", {id});
+		return Json{{"ok", true}};
+	});
 	d.add("project_definition", "list", definition_list);
 	d.add("project_definition", "get", definition_get);
 	d.add("project_definition", "create", definition_create);
 	d.add("project_definition", "update", definition_update);
 
-	d.declare_module("org_project", "Unknown org_project action", true, {"disable"});
+	d.declare_module("org_project", "Unknown org_project action", true, {});
 	d.add("org_project", "list", org_project_list);
-	d.add("org_project", "enable", org_project_enable);
+	d.add("org_project", "enable", [](CommandContext& ctx, const Json& p) { return org_project_change(ctx, p, true); });
+	d.add("org_project", "disable", [](CommandContext& ctx, const Json& p) { return org_project_change(ctx, p, false); });
 }
 
 } // namespace cr::app

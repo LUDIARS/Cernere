@@ -1,3 +1,12 @@
+#include "lapilli/crypto.hpp"
+#include "app/device.hpp"
+#include "app/recovery.hpp"
+#include "app/signup_fields.hpp"
+#include "app/consent_flow.hpp"
+#include "app/federation.hpp"
+#include "app/input_uuid.hpp"
+#include "app/security_event.hpp"
+#include "core/jwt.hpp"
 #include "app/commands_self.hpp"
 
 #include "app/command_util.hpp"
@@ -317,6 +326,95 @@ void put_review_origin(Json& out, const io::PgValue& origin) {
 	for (const auto& [k, v] : fields.items()) out[k] = v;
 }
 
+// auth/user-access.ts decideAccess. The dispatcher has already consumed a fresh,
+// session-bound proof scoped to the target account.
+Json user_access_decide(CommandContext &ctx, const Json &p) {
+	struct Change {
+		std::string from, to, event;
+	};
+	static const std::map<std::string, Change> changes{{"approve", {"pending", "active", "access.approved"}},
+	                                                   {"reject", {"pending", "locked", "access.rejected"}},
+	                                                   {"lock", {"", "locked", "access.locked"}},
+	                                                   {"unlock", {"locked", "active", "access.unlocked"}}};
+	auto text = [&](const char *k) -> std::string {
+		auto v = field(p, k);
+		return v && v->is_string() ? v->get<std::string>() : "";
+	};
+	auto id = lapilli::text::ascii_lower(text("userId")), choice = text("decision"),
+	     reason = lapilli::text::js_trim(text("reasonCode"));
+	auto revision = field(p, "expectedRevision");
+	auto rule = changes.find(choice);
+	if (!p.is_object() || p.size() != 4 || !is_input_uuid(id) || rule == changes.end() || !revision ||
+	    !core::jwt::is_js_safe_integer(*revision) || *revision < 0 || reason.empty() ||
+	    lapilli::text::to_utf16(reason).size() > 64)
+		throw AppError(400, "userId, decision, expectedRevision and reasonCode are required");
+	if (lapilli::text::ascii_lower(ctx.user_id) == id)
+		throw AppError(403, "You cannot decide your own access");
+	auto &change = rule->second;
+	Json result;
+	ctx.db.transaction([&](io::Database &tx) {
+		// Include active administrators when locking, so parallel decisions cannot both remove the last one.
+		tx.query("SELECT id FROM users WHERE id IN ($1,$2) OR ($3::boolean AND role='admin' AND "
+		         "access_status='active') ORDER BY id FOR UPDATE",
+		         {ctx.user_id, id, change.to == "locked" ? "true" : "false"});
+		auto actor = load_effective_role(tx, ctx.user_id);
+		if (!actor || actor->role != "admin" || actor->own_access_status != "active")
+			throw AppError(403, "An active administrator is required");
+		auto target = tx.query(
+		    "SELECT access_revision,role,registration_origin,registration_place_id FROM users WHERE id=$1", {id});
+		if (target.empty())
+			throw AppError(404, "User not found");
+		auto &row = target.rows.front();
+		auto before = get_access_status(tx, id);
+		auto rev = std::stoll(*row[0]);
+		if (rev != revision->get<std::int64_t>())
+			throw AppError(409, "This account changed since you loaded it; reload and try again",
+			               "access_revision_conflict");
+		if (choice == "lock" ? before == "locked" : before != change.from)
+			throw AppError(409, "Cannot " + choice + " an account that is " + before);
+		if (change.to == "locked" && row[1] == "admin" && before == "active" &&
+		    tx.query("SELECT 1 FROM users WHERE role='admin' AND access_status='active' AND id<>$1 LIMIT 1", {id})
+		        .empty())
+			throw AppError(409, "The last active administrator cannot be locked here");
+		tx.query("UPDATE users SET "
+		         "access_status=$2,access_revision=access_revision+1,access_changed_at=now(),auth_epoch=auth_epoch+1,"
+		         "updated_at=now() WHERE id=$1",
+		         {id, change.to});
+		if (change.to == "locked") {
+			tx.query("UPDATE device_credentials SET revoked_at=now(),revoked_reason='admin' WHERE user_id=$1 AND "
+			         "revoked_at IS NULL",
+			         {id});
+			tx.query("DELETE FROM refresh_sessions WHERE user_id=$1", {id});
+			tx.query("UPDATE device_pairings SET revoked_at=now() WHERE user_id=$1 AND approved_at IS NULL AND "
+			         "revoked_at IS NULL",
+			         {id});
+			tx.query("UPDATE recovery_requests SET cancelled_at=now() WHERE user_id=$1 AND completed_at IS NULL AND "
+			         "cancelled_at IS NULL",
+			         {id});
+		}
+		if (choice == "approve" && row[2] == "discord_vob" && row[3] && !row[3]->empty())
+			tx.query("INSERT INTO organization_members(organization_id,user_id,role,joined_at) "
+			         "VALUES($1,$2,'member',now()) ON CONFLICT DO NOTHING",
+			         {row[3], id});
+		auto open =
+		    tx.query("SELECT id FROM registration_requests WHERE user_id=$1 AND state='open' LIMIT 1 FOR UPDATE", {id});
+		io::PgValue request;
+		if (!open.empty()) {
+			request = open.rows.front()[0];
+			if (choice != "unlock")
+				tx.query("UPDATE registration_requests SET state=$2,decided_at=now() WHERE id=$1",
+				         {request, choice == "approve" ? "approved" : "rejected"});
+		}
+		tx.query("INSERT INTO "
+		         "access_decisions(id,actor_user_id,target_user_id,expected_revision,before_status,after_status,reason_"
+		         "code,request_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+		         {random_uuid(), ctx.user_id, id, std::to_string(rev), before, change.to, reason, request});
+		record_security_event(tx, id, change.event, Json::object());
+		result = Json{{"status", change.to}, {"revision", rev + 1}};
+	});
+	return result;
+}
+
 Json user_access_list(CommandContext& ctx, const Json& p) {
 	// z.object({ status: z.enum([...]) }).strict()、payload が無ければ { status: "requests" }。
 	std::string status = "requests";
@@ -388,31 +486,156 @@ Json user_access_list(CommandContext& ctx, const Json& p) {
 }
 
 // ── device_session ───────────────────────────────────────────
+void detach_account(io::Database &tx, const std::string &target) {
+	auto membership = tx.query("SELECT f.id FROM account_federations f JOIN account_federation_members m ON "
+	                           "m.federation_id=f.id WHERE m.user_id=$1 FOR UPDATE OF f",
+	                           {target});
+	if (membership.empty())
+		return;
+	auto id = *membership.rows[0][0];
+	auto members = tx.query("SELECT user_id FROM account_federation_members WHERE federation_id=$1 AND user_id<>$2 "
+	                        "ORDER BY joined_at,user_id",
+	                        {id, target});
+	if (tx.query("DELETE FROM account_federation_members WHERE federation_id=$1 AND user_id=$2 RETURNING user_id",
+	             {id, target})
+	        .empty())
+		throw AppError(409, "Federation membership changed");
+	tx.query("INSERT INTO account_federation_events(id,federation_id,action,actor_user_id,target_user_id) "
+	         "VALUES(gen_random_uuid(),$1,'leave',$2,$2)",
+	         {id, target});
+	if (members.size() <= 1)
+		tx.query("DELETE FROM account_federations WHERE id=$1", {id});
+	else
+		tx.query("UPDATE account_federations SET revision=revision+1, primary_user_id=CASE WHEN primary_user_id=$2 "
+		         "THEN $3::uuid ELSE primary_user_id END WHERE id=$1",
+		         {id, target, members.rows[0][0]});
+	for (auto &r : members.rows)
+		record_security_event(tx, *r[0], "federation.left", Json::object());
+}
+Json delete_account(CommandContext &ctx, const Json &p) {
+	if (p.contains("hqTest") && p.at("hqTest") == true) {
+		if (!hq_test_account_deletion_enabled(core::process_env()))
+			throw AppError(403, "Test account deletion is unavailable");
+		if (p.contains("userId") || !p.contains("confirmation") || p.at("confirmation") != "DELETE")
+			throw AppError(400, "Confirm deletion of your own test account with DELETE");
+	}
+	auto target = deletion_target(p, ctx.user_id);
+	if (target != ctx.user_id && !is_effective_admin(ctx.db, ctx.user_id))
+		throw AppError(403, "System admin required");
+	if (!is_uuid(target))
+		throw AppError(404, "User not found");
+	ctx.db.transaction([&](io::Database &tx) {
+		tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+		         {"face-consent:" + lapilli::text::ascii_lower(target)});
+		if (tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", {target}).empty())
+			throw AppError(404, "User not found");
+		if (!tx.query("SELECT id FROM organizations WHERE created_by=$1 LIMIT 1", {target}).empty())
+			throw AppError(409, "User owns organizations and cannot be deleted");
+		// Include previously withdrawn facilities. Revocations must survive the account cascade.
+		tx.query("INSERT INTO face_revocations(id,user_id,facility_id,reason) SELECT "
+		         "gen_random_uuid(),$1::uuid,facility_id,'account_deleted' FROM (SELECT DISTINCT facility_id FROM "
+		         "face_consents WHERE user_id=$1) AS affected",
+		         {target});
+		tx.query("DELETE FROM operation_logs WHERE user_id=$1", {target});
+		tx.query("UPDATE project_definition_history SET applied_by=NULL WHERE applied_by=$1", {target});
+		detach_account(tx, target);
+		tx.query("DELETE FROM users WHERE id=$1", {target});
+	});
+	return Json{{"ok", true}, {"userId", target}};
+}
+Json revoke_device(CommandContext &ctx, const Json &p) {
+	auto id = require_str(p, "deviceId");
+	if (p.size() != 1 || !is_input_uuid(id))
+		throw AppError(400, "Invalid device selection");
+	auto rows = ctx.db.query("UPDATE device_credentials SET revoked_at=now(),revoked_reason='logout' WHERE user_id=$1 "
+	                         "AND id=$2 AND revoked_at IS NULL RETURNING id",
+	                         {ctx.user_id, id});
+	return Json{{"revoked", !rows.empty()}};
+}
+Json revoke_all(CommandContext &ctx, const Json &) {
+	std::size_t count = 0;
+	ctx.db.transaction([&](io::Database &tx) {
+		tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", {ctx.user_id});
+		count = tx.query("UPDATE device_credentials SET revoked_at=now(),revoked_reason='logout' WHERE user_id=$1 AND "
+		                 "revoked_at IS NULL RETURNING id",
+		                 {ctx.user_id})
+		            .size();
+		tx.query("UPDATE users SET auth_epoch=auth_epoch+1,mfa_revision=mfa_revision+1 WHERE id=$1", {ctx.user_id});
+		tx.query("DELETE FROM refresh_sessions WHERE user_id=$1", {ctx.user_id});
+		record_security_event(tx, ctx.user_id, "session.revoke_all", Json::object());
+	});
+	return Json{{"revoked", count}};
+}
 
-Json device_session_list(CommandContext& ctx, const Json&) {
+// notify/alert-targets.ts. The SES start command is registered separately in alert_mail.cpp.
+Json alert_list(CommandContext &ctx, const Json &) {
+	auto links = ctx.db.query("SELECT discord_id,google_verified_email FROM users WHERE id=$1", {ctx.user_id});
+	if (links.empty()) throw AppError(401, "User not found");
+	const auto &u = links.rows.front();
+	auto targets = Json::array();
+	auto rows = ctx.db.query("SELECT channel,verified_at,degraded_at FROM login_alert_targets "
+	                         "WHERE user_id=$1 AND removed_at IS NULL", {ctx.user_id});
+	for (const auto &r : rows.rows)
+		targets.push_back(Json{{"channel", *r[0]}, {"verified", bool(r[1])}, {"degraded", bool(r[2])}});
+	return Json{{"targets", targets}, {"linked", {{"discord", !u[0].value_or("").empty()},
+	                                             {"google", !u[1].value_or("").empty()}}}};
+}
+Json alert_change(CommandContext &ctx, const Json &p, bool remove) {
+	if (!p.is_object() || p.size() != (remove ? 1u : 2u) || !p.contains("channel") ||
+	    (p.at("channel") != "discord" && p.at("channel") != "google") ||
+	    (!remove && (!p.contains("code") || !p.at("code").is_string() || p.at("code").get<std::string>().size() > 16)))
+		throw AppError(400, remove ? "channel must be discord or google" : "channel and code are required");
+	auto channel = p.at("channel").get<std::string>();
+	auto code = remove ? std::string{} : p.at("code").get<std::string>();
+	if (!remove && (code.size() != 6 || code.find_first_not_of("0123456789") != std::string::npos))
+		throw AppError(400, "Enter the 6-digit code");
+	bool changed = false, mismatch = false;
+	ctx.db.transaction([&](io::Database &tx) {
+		auto user = tx.query("SELECT discord_id,google_verified_email FROM users WHERE id=$1 FOR UPDATE", {ctx.user_id});
+		if (user.empty()) throw AppError(401, "User not found");
+		auto rows = tx.query("SELECT id,verified_at,verification_digest,address,"
+		                     "(verification_expires_at>clock_timestamp() AND verification_attempts<5) "
+		                     "FROM login_alert_targets WHERE user_id=$1 AND channel=$2 AND removed_at IS NULL FOR UPDATE",
+		                     {ctx.user_id, channel});
+		if (remove && rows.empty()) return;
+		if (rows.size() != 1) throw AppError(401, "The code has expired; send a new one");
+		const auto &r = rows.rows.front();
+		Json detail{{"channel", channel}};
+		if (remove) {
+			if (r[1]) record_security_event(tx, ctx.user_id, "alert_target.removed", detail);
+			tx.query("UPDATE login_alert_targets SET removed_at=now() WHERE id=$1", {r[0]});
+		} else {
+			const auto &address = user.rows.front()[channel == "discord" ? 0 : 1];
+			if (r[1] || !r[2] || address.value_or("").empty() || address != r[3] || r[4] != "t")
+				throw AppError(401, "The code has expired; send a new one");
+			auto digest = lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw(*r[0] + ":" + code));
+			if (!lapilli::crypto::constant_time_equal(*r[2], digest)) {
+				tx.query("UPDATE login_alert_targets SET verification_attempts=verification_attempts+1 WHERE id=$1", {r[0]});
+				mismatch = true;
+				return; // Commit the failed attempt before returning an error.
+			}
+			record_security_event(tx, ctx.user_id, "alert_target.added", detail);
+			tx.query("UPDATE login_alert_targets SET verified_at=now(),verification_digest=NULL,"
+			         "verification_expires_at=NULL,degraded_at=NULL WHERE id=$1", {r[0]});
+		}
+		changed = true;
+	});
+	if (mismatch) throw AppError(401, "The code does not match");
+	return Json{{remove ? "removed" : "verified", changed}};
+}
+
+Json device_session_list(CommandContext &ctx, const Json &) {
 	Json out = Json::object();
 	out["enabled"] = ctx.config.device_sessions_enabled;
 	// currentDeviceId は今のセッションの authorization.deviceId (無ければキーごと出さない)。
 	if (const auto session = ctx.sessions.get_session(ctx.session_id)) {
 		if (session->authorization.is_object()) {
 			const auto it = session->authorization.find("deviceId");
-			if (it != session->authorization.end() && !it->is_null()) out["currentDeviceId"] = *it;
+			if (it != session->authorization.end() && !it->is_null())
+				out["currentDeviceId"] = *it;
 		}
 	}
-	const auto rows = ctx.db.query("SELECT id::text AS id, client_kind, " + iso("created_at") + " AS created_at, " +
-	                                   iso("last_used_at") + " AS last_used_at, " + iso("expires_at") +
-	                                   " AS expires_at FROM device_credentials "
-	                                   "WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()",
-	                               {ctx.user_id});
-	Json devices = Json::array();
-	for (std::size_t i = 0; i < rows.size(); ++i) {
-		devices.push_back(Json{{"deviceId", rows.at(i, "id").value_or("")},
-		                       {"clientKind", rows.at(i, "client_kind").value_or("")},
-		                       {"createdAt", rows.at(i, "created_at").value_or("")},
-		                       {"lastUsedAt", rows.at(i, "last_used_at").value_or("")},
-		                       {"expiresAt", rows.at(i, "expires_at").value_or("")}});
-	}
-	out["devices"] = std::move(devices);
+	out["devices"] = browser_device::list(ctx.db, ctx.user_id);
 	return out;
 }
 
@@ -465,8 +688,8 @@ void register_commands(Dispatcher& d) {
 	d.add("profile", "optout", profile_optout);
 	d.add("profile", "remove_optout", profile_remove_optout);
 
-	// delete_account は action proof と全データ消去 (project/service.ts deleteUserAccount) が要るので段階 3。
-	d.declare_module("user", "Unknown user action", true, {"delete_account"});
+	d.declare_module("user", "Unknown user action", true, {});
+	d.add("user", "delete_account", delete_account);
 	d.add("user", "test_account_deletion", user_test_account_deletion);
 	d.add("user", "get", user_get);
 	d.add("user", "search", user_search);
@@ -475,17 +698,25 @@ void register_commands(Dispatcher& d) {
 	d.declare_module("security_event", "Unknown security_event action", false, {});
 	d.add("security_event", "list", security_event_list);
 
-	// decide は action proof (user_access.decide) が要るので段階 3。
-	d.declare_module("user_access", "Unknown user_access action", false, {"decide"});
+	d.declare_module("user_access", "Unknown user_access action", false, {});
+	d.add("user_access", "decide", user_access_decide);
 	d.add("user_access", "status", user_access_status);
 	d.add("user_access", "apply", user_access_apply);
 	d.add("user_access", "withdraw", user_access_withdraw);
 	d.add("user_access", "list", user_access_list);
 
-	// revoke / revoke_all は action proof が要るので段階 3。
-	d.declare_module("device_session", "Unknown device session action", false, {"revoke", "revoke_all"});
+	d.declare_module("login_alert", "Unknown login_alert action", false, {"start"});
+	d.add("login_alert", "list", alert_list);
+	d.add("login_alert", "remove", [](CommandContext &ctx, const Json &p) { return alert_change(ctx, p, true); });
+	d.add("login_alert", "verify", [](CommandContext &ctx, const Json &p) { return alert_change(ctx, p, false); });
+	d.declare_module("device_session", "Unknown device session action", false, {});
+	d.add("device_session", "revoke", revoke_device);
+	d.add("device_session", "revoke_all", revoke_all);
 	d.add("device_session", "list", device_session_list);
 
+	register_consent(d);
+	signup::register_commands(d);
+	recovery::register_commands(d);
 	register_project_commands(d);
 }
 

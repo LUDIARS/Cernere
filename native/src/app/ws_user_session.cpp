@@ -9,6 +9,7 @@
 #include "app/auth_http.hpp"
 #include "app/session_store.hpp"
 #include "core/time.hpp"
+#include "lapilli/text.hpp"
 
 namespace cr::app::front {
 
@@ -275,7 +276,13 @@ void WsSession::handle_module_request(const core::ws::ClientMessage& msg) {
 		log_line("[action] " + lapilli::json::stringify(line));
 	};
 	try {
-		Json result = server_->deps.dispatcher.dispatch(id_.user_id, id_.session_id, msg.module, msg.action, msg.payload);
+		Json result = server_->deps.dispatcher.dispatch(id_.user_id, id_.session_id, msg.module, msg.action, msg.payload,
+		                                                msg.action_proof.value_or(""));
+		if (msg.module == "user_access" && msg.action == "decide") {
+			// 許可状態を変えた相手の接続は、この応答の前に切る (決定の後の操作を古い権限で通さない)。
+			server_->deps.registry.close_user(lapilli::text::ascii_lower(msg.payload.at("userId").get<std::string>()),
+			                                  "Account access changed");
+		}
 		send(core::ws::module_response(msg.module, msg.action, std::move(result)));
 		action_log("ok", std::nullopt);
 	} catch (const std::exception& e) {
