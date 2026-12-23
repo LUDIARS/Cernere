@@ -16,6 +16,72 @@ std::string app_env(const core::EnvSource& env) {
 	return "";
 }
 
+std::string without_trailing_slash(std::string url) {
+	while (!url.empty() && url.back() == '/') url.pop_back();
+	return url;
+}
+
+// decodeKeyEnv (oidc-keys.ts): PEM そのもの、または PEM を base64 にしたもの。
+std::string key_pem(const std::string& raw) {
+	const std::string text = lapilli::text::js_trim(raw);
+	if (text.find("-----BEGIN") != std::string::npos) return text;
+	auto pem = lapilli::crypto::base64_decode(text);
+	if (!pem) throw core::rsa::RsaError("must be a PEM or its base64");
+	return std::move(*pem);
+}
+
+// 値そのものは文言に出さない (秘密鍵が混ざり得る)。
+Config::OidcKeyConfig load_oidc_keys(const core::EnvSource& env) {
+	Config::OidcKeyConfig keys;
+	const std::string mode = lapilli::text::ascii_lower(lapilli::text::js_trim(env("CERNERE_OIDC_MODE").value_or("")));
+	if (mode == "off") {
+		keys.enabled = false;
+		return keys;
+	}
+	if (!mode.empty() && mode != "auto") throw core::ConfigError("CERNERE_OIDC_MODE must be \"auto\" or \"off\"");
+	keys.kid = core::env_string(env, "CERNERE_OIDC_KID", std::string("oidc-1"));
+	if (const auto raw = env("CERNERE_OIDC_PRIVATE_KEY"); raw && !raw->empty()) {
+		try {
+			keys.signing = core::rsa::Key::private_from_pem(key_pem(*raw));
+		} catch (const core::rsa::RsaError& err) {
+			throw core::ConfigError(std::string("CERNERE_OIDC_PRIVATE_KEY: ") + err.what());
+		}
+	}
+	for (const auto& entry : lapilli::text::split(env("CERNERE_OIDC_PREVIOUS_PUBLIC_KEYS").value_or(""), ',')) {
+		const std::string text = lapilli::text::js_trim(entry);
+		if (text.empty()) continue;
+		const auto colon = text.find(':');
+		const std::string kid = colon == std::string::npos ? std::string() : lapilli::text::js_trim(text.substr(0, colon));
+		if (kid.empty()) throw core::ConfigError("CERNERE_OIDC_PREVIOUS_PUBLIC_KEYS entries must be \"kid:base64\"");
+		for (const auto& [known, key] : keys.previous) {
+			if (known == kid) throw core::ConfigError("duplicate kid \"" + kid + "\" in CERNERE_OIDC_PREVIOUS_PUBLIC_KEYS");
+		}
+		try {
+			keys.previous.emplace_back(kid, core::rsa::Key::public_from_pem(key_pem(text.substr(colon + 1))));
+		} catch (const core::rsa::RsaError& err) {
+			throw core::ConfigError("CERNERE_OIDC_PREVIOUS_PUBLIC_KEYS kid=" + kid + ": " + err.what());
+		}
+	}
+	return keys;
+}
+
+// dcrAllowedHosts (mcp-oauth/registration.ts)。
+std::set<std::string> load_dcr_hosts(const core::EnvSource& env, const Config& c) {
+	std::set<std::string> hosts;
+	if (const auto raw = env("CERNERE_MCP_DCR_ALLOWED_HOSTS")) {
+		for (const auto& entry : lapilli::text::split(*raw, ',')) {
+			const auto host = lapilli::text::ascii_lower(lapilli::text::js_trim(entry));
+			if (!host.empty()) hosts.insert(host);
+		}
+		return hosts;
+	}
+	hosts = Config{}.mcp_dcr_hosts;
+	for (const auto& raw : {c.frontend_url, c.public_url}) {
+		if (const auto url = lapilli::url::parse(raw)) hosts.insert(url->hostname);
+	}
+	return hosts;
+}
+
 } // namespace
 
 std::optional<int> read_redis_db(const core::EnvSource& env) {
@@ -91,6 +157,11 @@ Config load_config(const core::EnvSource& env) {
 	c.aws_ses_enabled = core::env_bool(env, "AWS_SES_ENABLED");
 	c.aws_ses_from_email = core::env_string(env, "AWS_SES_FROM_EMAIL", std::string());
 	c.mfa_mail_configured = c.aws_ses_enabled && !c.aws_ses_from_email.empty();
+	c.public_url = without_trailing_slash(
+	    core::env_string(env, "CERNERE_PUBLIC_URL", "http://localhost:" + std::to_string(c.listen_port)));
+	c.oidc_issuer = without_trailing_slash(core::env_string(env, "CERNERE_OIDC_ISSUER", c.public_url));
+	c.oidc_keys = load_oidc_keys(env);
+	c.mcp_dcr_hosts = load_dcr_hosts(env, c);
 	return c;
 }
 

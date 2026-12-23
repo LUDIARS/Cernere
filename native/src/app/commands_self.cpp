@@ -1,3 +1,4 @@
+#include "app/mcp.hpp"
 #include "lapilli/crypto.hpp"
 #include "app/device.hpp"
 #include "app/recovery.hpp"
@@ -718,6 +719,7 @@ void register_commands(Dispatcher& d) {
 	signup::register_commands(d);
 	recovery::register_commands(d);
 	register_project_commands(d);
+	mcp::register_mcp_commands(d);
 }
 
 } // namespace cr::app

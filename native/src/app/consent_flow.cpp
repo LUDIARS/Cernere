@@ -25,12 +25,72 @@ std::string str(const Json &p, const char *k) {
 	auto &v = get(p, k);
 	return v.is_string() ? v.get<std::string>() : "";
 }
+// The consent subject: a managed project, or an OIDC client (kind "oidc_client", key = client_id).
 struct Project {
+	std::string kind = "project";
 	std::string key, slug, client, mode;
 	Json definition, requirement, description, previous;
 	signup::Form form;
+	// user_data_optouts.service_id. The prefix keeps client ids apart from project keys.
+	std::string service() const { return kind == "project" ? key : "oidc:" + key; }
 };
 [[noreturn]] void unsupported() { throw AppError(501, "This consent flow is not available in this server build"); }
+struct Stored {
+	Json yes = nullptr, no = nullptr, decided = nullptr, revoked = nullptr;
+};
+// Reads and locks the user's decision. `previous` keeps the grants of a revoked decision too.
+Stored stored_decision(io::Database &db, const std::string &user, Project &p) {
+	Stored out;
+	auto rows = db.query("SELECT granted,denied," + cmd::iso("decided_at") + "," + cmd::iso("revoked_at") +
+	                         " FROM user_service_consents WHERE user_id=$1 AND subject_kind=$2 AND subject_key=$3 FOR UPDATE",
+	                     {user, p.kind, p.key});
+	if (rows.empty())
+		return out;
+	auto &r = rows.rows.front();
+	out.decided = cmd::nullable(r[2]);
+	out.revoked = cmd::nullable(r[3]);
+	p.previous = cmd::parse_jsonb(r[0]);
+	if (!r[3]) {
+		out.yes = p.previous;
+		out.no = cmd::parse_jsonb(r[1]);
+	}
+	return out;
+}
+void describe(Project &p, const std::string &name, const Stored &decision, bool ticket) {
+	p.description = Json{{"serviceName", name},
+	                     {"subjectKind", p.kind},
+	                     {"view", p.requirement.at("view")},
+	                     {"satisfied", p.requirement.at("satisfied")},
+	                     {"signupFields", p.form.describe(!ticket)}};
+	if (!ticket) {
+		p.description["mode"] = p.mode;
+		p.description["subjectKey"] = p.key;
+		p.description["decidedAt"] = decision.decided;
+		p.description["revokedAt"] = decision.revoked;
+	}
+}
+std::string consent_mode(const std::string &mode) { return mode == "warn" || mode == "enforce" ? mode : "off"; }
+// resolveOidcSubject. No row (unknown or inactive client) is nullopt. An empty user means nobody signed in yet.
+std::optional<Project> resolve_client(io::Database &db, const std::string &user, const std::string &client) {
+	auto rows = db.query("SELECT name,consent_mode,consent,scopes FROM oidc_clients WHERE client_id=$1 AND is_active FOR SHARE",
+	                     {client});
+	if (rows.empty())
+		return std::nullopt;
+	auto &row = rows.rows.front();
+	Project p;
+	p.kind = "oidc_client";
+	p.key = client;
+	p.mode = consent_mode(row[1].value_or(""));
+	p.definition = Json{{"consent", cmd::parse_jsonb(row[2])}};
+	std::vector<std::string> scopes;
+	for (auto &scope : cmd::parse_jsonb(row[3]))
+		if (scope.is_string())
+			scopes.push_back(scope.get<std::string>());
+	const auto decision = user.empty() ? Stored{} : stored_decision(db, user, p);
+	p.requirement = consent_requirement(p.definition, decision.yes, decision.no, Json::array(), scopes);
+	describe(p, *row[0], decision, false);
+	return p;
+}
 Project resolve(io::Database &db, const std::string &user, const std::string &key, bool ticket = false) {
 	auto rows = db.query("SELECT name,storage_slug,client_id,schema_definition FROM managed_projects WHERE key=$1 AND "
 	                     "is_active FOR SHARE",
@@ -47,9 +107,7 @@ Project resolve(io::Database &db, const std::string &user, const std::string &ke
 	p.client = row[2].value_or("");
 	p.definition = cmd::parse_jsonb(row[3]);
 
-	p.mode = str(p.definition, "consent_mode");
-	if (p.mode != "warn" && p.mode != "enforce")
-		p.mode = "off";
+	p.mode = consent_mode(str(p.definition, "consent_mode"));
 	Json sharing = Json::array();
 	for (auto &share : get(p.definition, "data_sharing")) {
 		auto target = str(share, "project_key");
@@ -59,34 +117,10 @@ Project resolve(io::Database &db, const std::string &user, const std::string &ke
 		sharing.push_back(
 		    Json{{"name", names.empty() ? target : *names.rows.front()[0]}, {"modules", get(share, "modules")}});
 	}
-	auto c = db.query(
-	    "SELECT granted,denied," + cmd::iso("decided_at") + "," + cmd::iso("revoked_at") +
-	        " FROM user_service_consents WHERE user_id=$1 AND subject_kind='project' AND subject_key=$2 FOR UPDATE",
-	    {user, key});
-	Json decided = nullptr, revoked = nullptr, yes = nullptr, no = nullptr;
-	if (!c.empty()) {
-		auto &r = c.rows.front();
-		decided = cmd::nullable(r[2]);
-		revoked = cmd::nullable(r[3]);
-		p.previous = cmd::parse_jsonb(r[0]);
-		if (!r[3]) {
-			yes = p.previous;
-			no = cmd::parse_jsonb(r[1]);
-		}
-	}
-	p.requirement = consent_requirement(p.definition, yes, no, sharing);
+	const auto decision = stored_decision(db, user, p);
+	p.requirement = consent_requirement(p.definition, decision.yes, decision.no, sharing);
 	p.form = signup::load(db, user, key, p.slug, p.definition);
-	p.description = Json{{"serviceName", *row[0]},
-	                     {"subjectKind", "project"},
-	                     {"view", p.requirement.at("view")},
-	                     {"satisfied", p.requirement.at("satisfied")},
-	                     {"signupFields", p.form.describe(!ticket)}};
-	if (!ticket) {
-		p.description["mode"] = p.mode;
-		p.description["subjectKey"] = key;
-		p.description["decidedAt"] = decided;
-		p.description["revokedAt"] = revoked;
-	}
+	describe(p, *row[0], decision, ticket);
 	return p;
 }
 // Keep the opt-out, column backup, OAuth deletion and decision in one transaction.
@@ -193,19 +227,19 @@ void save(io::Database &db, io::Redis &redis, const Project &p, const std::strin
 		if (revoke) {
 			if (p.previous.is_null())
 				throw AppError(404, "No consent to revoke for this service");
-			db.query("UPDATE user_service_consents SET revoked_at=now() WHERE user_id=$1 AND subject_kind='project' "
+			db.query("UPDATE user_service_consents SET revoked_at=now() WHERE user_id=$1 AND subject_kind=$3 "
 			         "AND subject_key=$2",
-			         {user, p.key});
+			         {user, p.key, p.kind});
 		} else {
 			db.query("INSERT INTO "
 			         "user_service_consents(user_id,subject_kind,subject_key,declaration_version,granted,denied) "
-			         "VALUES($1,'project',$2,$3,$4,$5) "
+			         "VALUES($1,$6,$2,$3,$4,$5) "
 			         "ON CONFLICT(user_id,subject_kind,subject_key) DO UPDATE SET "
 			         "declaration_version=excluded.declaration_version,granted=excluded.granted,denied=excluded.denied,"
 			         "decided_at=now(),revoked_at=NULL",
-			         {user, p.key, version, yes.dump(), no.dump()});
+			         {user, p.key, version, yes.dump(), no.dump(), p.kind});
 		}
-		auto current = denied_permission_keys(db, user, p.key);
+		auto current = denied_permission_keys(db, user, p.service());
 		constexpr std::string_view prefix = "user_data.module:";
 		for (auto &keys : {&yes, &no})
 			for (auto &item : *keys) {
@@ -218,26 +252,26 @@ void save(io::Database &db, io::Redis &redis, const Project &p, const std::strin
 				if (reject) {
 					db.query("INSERT INTO user_data_optouts(user_id,service_id,category_key) VALUES($1,$2,$3) ON "
 					         "CONFLICT DO NOTHING",
-					         {user, p.key, category});
+					         {user, p.service(), category});
 					if (module)
 						remove_module_data(db, p, user, k.substr(prefix.size()));
 				} else
 					db.query("DELETE FROM user_data_optouts WHERE user_id=$1 AND service_id=$2 AND category_key=$3",
-					         {user, p.key, category});
+					         {user, p.service(), category});
 			}
 		if (!decision.values.is_null())
 			signup::write(db, redis, user, decision.form, decision.values, true);
-		else
+		else if (p.kind == "project")
 			redis.del({"project_data:" + user + ":" + p.key});
 	}
 	db.query(
 	    "INSERT INTO consent_decisions(id,user_id,subject_kind,subject_key,declaration_version,action,granted,denied) "
-	    "VALUES($1,$2,'project',$3,$4,$5,$6,$7)",
+	    "VALUES($1,$2,$8,$3,$4,$5,$6,$7)",
 	    {random_uuid(), user, p.key, version,
 	     deny || revoke         ? action
 	     : p.previous.is_null() ? "grant"
 	                            : "update",
-	     yes.dump(), revoke ? p.previous.dump() : no.dump()});
+	     yes.dump(), revoke ? p.previous.dump() : no.dump(), p.kind});
 }
 bool choices(const Json &p, bool ticket) {
 	for (auto &[k, v] : p.items()) {
@@ -271,9 +305,10 @@ Json command(CommandContext &ctx, const Json &input, const std::string &action) 
 			             "p ON p.key=c.subject_key WHERE c.user_id=$1 AND (c.subject_kind!='project' OR p.is_active)",
 			             {user});
 			for (auto &r : records.rows) {
-				if (*r[0] != "project")
-					unsupported();
-				result.push_back(resolve(db, user, *r[1]).description);
+				if (*r[0] == "project")
+					result.push_back(resolve(db, user, *r[1]).description);
+				else if (auto client = resolve_client(db, user, *r[1]))
+					result.push_back(client->description);
 			}
 			return;
 		}
@@ -281,9 +316,15 @@ Json command(CommandContext &ctx, const Json &input, const std::string &action) 
 		if ((kind != "project" && kind != "oidc_client") || key.empty() || lapilli::text::to_utf16(key).size() > 128 ||
 		    (action == "decide" && !choices(input, false)))
 			throw AppError(400, "subjectKind, subjectKey (and recommended) are required");
-		if (kind != "project")
-			unsupported();
-		auto p = resolve(db, user, key);
+		auto load = [&] {
+			if (kind == "project")
+				return resolve(db, user, key);
+			auto client = resolve_client(db, user, key);
+			if (!client)
+				throw AppError(404, "Service not found or inactive");
+			return std::move(*client);
+		};
+		auto p = load();
 		if (action != "get") {
 			auto d = prepare(db, p, user, action, input);
 			if (!d.errors.is_null()) {
@@ -292,7 +333,7 @@ Json command(CommandContext &ctx, const Json &input, const std::string &action) 
 			}
 			save(db, ctx.sessions.redis(), p, user, action, d);
 			saved_fields = !d.values.is_null();
-			p = resolve(db, user, key);
+			p = load();
 		}
 		result = p.description;
 	});
@@ -375,6 +416,48 @@ Json complete(const Json &cont, bool deny, const std::string &code) {
 	return Json{{"kind", "redirect"}, {"url", u->href()}};
 }
 } // namespace
+Json oidc_consent_info(io::Database &db, const std::string &client, const std::string &subject) {
+	Json out = nullptr;
+	db.transaction([&](io::Database &tx) {
+		auto p = resolve_client(tx, subject, client);
+		if (!p || p->mode == "off")
+			return;
+		out = Json{{"mode", p->mode},
+		           {"satisfied", p->requirement.at("satisfied")},
+		           {"view", p->requirement.at("view")}};
+	});
+	return out;
+}
+std::vector<std::string> settle_oidc_consent(io::Database &db, io::Redis &redis, const std::string &client,
+                                             const std::string &subject, const std::vector<std::string> &scope,
+                                             const std::optional<Json> &recommended) {
+	std::string event;
+	db.transaction([&](io::Database &tx) {
+		auto p = resolve_client(tx, subject, client);
+		if (!p || p->mode == "off")
+			return;
+		if (recommended) {
+			save(tx, redis, *p, subject, "grant", prepare(tx, *p, subject, "grant", Json{{"recommended", *recommended}}));
+			event = "consent.decided";
+		} else if (p->requirement.at("satisfied") != true) {
+			if (p->mode != "warn")
+				throw AppError(403, "Consent to this application's permissions is required", "consent_required");
+			event = "consent.would_block";
+		}
+	});
+	if (!event.empty())
+		log_auth_event(event, Json{{"userId", subject}, {"clientId", client}});
+	return without_denied_scopes(db, client, subject, scope);
+}
+std::vector<std::string> without_denied_scopes(io::Database &db, const std::string &client, const std::string &subject,
+                                               const std::vector<std::string> &scope) {
+	const auto denied = denied_permission_keys(db, subject, "oidc:" + client);
+	std::vector<std::string> out;
+	for (const auto &item : scope)
+		if (item == "openid" || !denied.contains("oidc." + item))
+			out.push_back(item);
+	return out;
+}
 void register_consent(Dispatcher &d) {
 	for (std::string op : {"list_optouts", "optout", "remove_optout"})
 		d.add("managed_project", op, [op](CommandContext &ctx, const Json &p) { return module_optouts(ctx, p, op); });

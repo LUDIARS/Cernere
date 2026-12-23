@@ -84,7 +84,17 @@ std::vector<std::string> operations(const Json &policies, bool *valid = nullptr)
 	if (valid) *valid = true;
 	return out;
 }
-std::vector<std::string> caps(const Json &d) {
+// capsFromOidcScopes: an OIDC client is limited to its registered scopes, never to a project definition.
+std::vector<std::string> oidc_caps(const std::vector<std::string> &scopes) {
+	std::vector<std::string> out;
+	for (const auto &scope : scopes)
+		if (scope == "email" || scope == "profile")
+			out.push_back("oidc." + scope);
+	return out;
+}
+std::vector<std::string> caps(const Json &d, const OidcScopes &scopes) {
+	if (scopes)
+		return oidc_caps(*scopes);
 	static const PermissionKeys profile{"login", "displayName", "email",     "avatarUrl", "role",
 	                                    "bio",   "roleTitle",   "expertise", "hobbies"};
 	std::vector<std::string> out;
@@ -117,8 +127,8 @@ struct Permission {
 	bool required;
 	Json purpose;
 };
-std::vector<Permission> effective(const Json &d, bool declared) {
-	auto keys = caps(d);
+std::vector<Permission> effective(const Json &d, bool declared, const OidcScopes &scopes) {
+	auto keys = caps(d, scopes);
 	std::vector<Permission> out{{"identity.basic", true, nullptr}};
 	if (!declared) {
 		for (auto &k : keys)
@@ -169,7 +179,7 @@ PermissionKeys denied_permission_keys(io::Database &db, const std::string &user,
 Json project_permissions(const Json &definition, const PermissionKeys &granted, const PermissionKeys &denied,
                          const PermissionKeys &optouts) {
 	bool declared = valid_declaration(field(definition, "consent"));
-	auto permissions = effective(definition, declared);
+	auto permissions = effective(definition, declared, std::nullopt);
 	// A recommended permission needs an explicit decision. A required one needs a grant.
 	bool satisfied = std::ranges::all_of(
 	    permissions, [&](const auto &p) { return granted.contains(p.key) || (!p.required && denied.contains(p.key)); });
@@ -202,11 +212,11 @@ Json get_user_permissions(io::Database &db, const std::string &project, const st
 }
 // Declaration updates are distinct from reading an existing declaration: narrowing caps
 // must hide obsolete entries without making a stored declaration disappear.
-std::vector<std::string> consent_declaration_errors(const Json &d, const Json &previous) {
+std::vector<std::string> consent_declaration_errors(const Json &d, const Json &previous, const OidcScopes &scopes) {
 	auto &raw = field(d, "consent");
 	if (!valid_declaration(raw))
 		return {"consent.(root): invalid consent declaration"};
-	auto allowed = caps(d);
+	auto allowed = caps(d, scopes);
 	PermissionKeys seen;
 	std::vector<std::string> errors;
 	auto signature = [](const Json &v) {
@@ -240,13 +250,14 @@ std::vector<std::string> consent_declaration_errors(const Json &d, const Json &p
 	}
 	return errors;
 }
-Json consent_requirement(const Json &def, const Json &granted, const Json &denied, const Json &sharing) {
+Json consent_requirement(const Json &def, const Json &granted, const Json &denied, const Json &sharing,
+                         const OidcScopes &scopes) {
 	bool declared = valid_declaration(field(def, "consent"));
 	bool active = granted.is_array();
 	auto yes = strings(granted), no = strings(denied);
 	Json required = Json::array(), recommended = Json::array(), missing = Json::array(), pending = Json::array();
 	static const PermissionKeys personality{"profile.bio", "profile.roleTitle", "profile.expertise", "profile.hobbies"};
-	for (auto &p : effective(def, declared)) {
+	for (auto &p : effective(def, declared, scopes)) {
 		auto &key = p.key;
 		bool known = yes.contains(key) || no.contains(key);
 		Json visibility = Json::array();

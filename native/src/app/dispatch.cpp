@@ -1,4 +1,6 @@
 #include "app/dispatch.hpp"
+
+#include "app/action_policy.hpp"
 #include "app/command_util.hpp"
 #include "app/passkey.hpp"
 
@@ -85,6 +87,11 @@ void Dispatcher::declare_module(const std::string& module, std::string unknown_m
 
 bool Dispatcher::has_module(const std::string& module) const { return handlers_.count(module) != 0; }
 
+bool Dispatcher::implements(const std::string& module, const std::string& action) const {
+	const auto m = handlers_.find(module);
+	return m != handlers_.end() && m->second.contains(action);
+}
+
 Json Dispatcher::execute(CommandContext& ctx, const std::string& module, const std::string& action, const Json& payload) {
 	const auto m = handlers_.find(module);
 	if (m == handlers_.end()) {
@@ -144,40 +151,16 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
 				throw AppError(403, "This account is waiting for approval. Request access from Cernere.", "approval_required");
 			}
 		}
-		// Only consume proofs for commands implemented by this build. Never put the proof into audit params.
-		std::string resource;
-		const bool alert_start = module == "login_alert" && action == "start" &&
-		                         handlers_.contains(module) && handlers_.at(module).contains(action);
-		if (alert_start && payload.is_object() && payload.value("channel", Json()) == "discord")
+		// 未移植の操作では proof を消費しない (execute が 501 で断る)。proof は監査の params に入れない。
+		if (module == "login_alert" && action == "start" && payload.is_object() && payload.value("channel", Json()) == "discord" &&
+		    implements(module, action)) {
 			throw AppError(501, "Discord delivery is not available in this server build");
-		const bool alert_manage = alert_start || (module == "login_alert" && action == "remove");
-		if (alert_manage) resource = cmd::require_str(payload, "channel");
-		if (module == "account_recovery" && (action == "issue" || action == "freeze" || action == "revoke"))
-			resource = cmd::require_str(payload, action == "revoke" ? "grantId" : "userId");
-		if (module == "organization" && action == "delete") resource = cmd::require_str(payload, "organizationId");
-		if (module == "member" && (action == "remove" || action == "update_role")) {
-			resource = cmd::require_str(payload, "organizationId");
-			resource += ":" + cmd::require_str(payload, "userId");
 		}
-		if (module == "device_session" && action == "revoke") resource = cmd::require_str(payload, "deviceId");
-		if (module == "device_session" && action == "revoke_all") resource = user_id;
-		if (module == "user" && action == "delete_account") resource = cmd::deletion_target(payload, user_id);
-		if (module == "managed_project" && (action == "delete" || action == "rotate_secret" || action == "update_schema"))
-			resource = cmd::require_str(payload, "key");
-		if (module == "user_access" && action == "decide") resource = cmd::require_str(payload, "userId");
-		if (module == "project_definition" && action == "delete") resource = cmd::require_str(payload, "id");
-		if (module == "org_project" && action == "disable") {
-			resource = cmd::require_str(payload, "organizationId");
-			resource += ":" + cmd::require_str(payload, "projectDefinitionId");
-		}
-		if (module == "consent" && (action == "decide" || action == "revoke")) {
-			resource = cmd::require_str(payload, "subjectKind");
-			resource += ":" + cmd::require_str(payload, "subjectKey");
-		}
-		if (alert_manage || !resource.empty() || (module == "device_session" && action == "revoke_all") ||
-		    (module == "user" && action == "delete_account")) {
-			if (user_id.empty() || session_id.empty()) throw AppError(403, "Action authentication required");
-			consume_action_proof(sessions_.redis(), proof, {user_id, "ws:" + session_id, alert_manage ? "login_alert.manage" : module + "." + action, resource});
+		if (implements(module, action)) {
+			if (const auto target = ws_proof_target(user_id, module, action, payload)) {
+				if (user_id.empty() || session_id.empty()) throw AppError(403, "Action authentication required");
+				consume_action_proof(sessions_.redis(), proof, {user_id, "ws:" + session_id, target->action, target->resource});
+			}
 		}
 		CommandContext ctx{user_id, session_id, db_, sessions_, config_, projects_, presence_};
 		Json result = execute(ctx, module, action, payload);

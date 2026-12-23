@@ -92,6 +92,8 @@ add_library(cr_core STATIC
   src/core/env.cpp
   src/core/jwt.cpp
   src/core/webauthn.cpp
+  src/core/rsa.cpp
+  src/core/mcp_challenge.cpp
   src/core/paseto.cpp
   src/core/paseto_keys.cpp
   src/core/bcrypt.cpp
@@ -140,6 +142,14 @@ add_library(cr_app STATIC
   src/app/federation.cpp
   src/app/consent.cpp
   src/app/consent_flow.cpp
+  src/app/action_policy.cpp
+  src/app/enterprise_policy.cpp
+  src/app/oidc_scopes.cpp
+  src/app/oidc_keys.cpp
+  src/app/oidc_clients.cpp
+  src/app/oidc.cpp
+  src/app/oidc_http.cpp
+  src/app/mcp.cpp
   src/app/signup_fields.cpp
   src/app/project_profile.cpp
   src/app/project_data.cpp

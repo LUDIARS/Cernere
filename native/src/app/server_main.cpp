@@ -11,6 +11,8 @@
 #include "app/config.hpp"
 #include "app/ses.hpp"
 #include "app/dispatch.hpp"
+#include "app/oidc_clients.hpp"
+#include "app/oidc_keys.hpp"
 #include "app/session_registry.hpp"
 #include "app/session_store.hpp"
 #include "app/ws_server.hpp"
@@ -44,6 +46,7 @@ int main() {
 			return 1;
 		}
 		std::cout << "[redis] Connected" << std::endl;
+		const app::OidcKeys oidc_keys = app::OidcKeys::load(db, config);
 		app::SessionStore sessions(redis, db, config);
 		app::SessionRegistry registry;
 		app::Dispatcher dispatcher(db, sessions, config);
@@ -51,11 +54,12 @@ int main() {
 		dispatcher.set_project_registry(&projects);
 		dispatcher.set_presence(&registry);
 		app::register_commands(dispatcher);
+		app::oidc::register_client_commands(dispatcher, oidc_keys);
 		app::register_alert_mail(dispatcher, mail);
 		app::ProjectDispatcher project_dispatcher;
 		app::register_project_ws_commands(project_dispatcher);
 
-		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, mail});
+		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, mail, &oidc_keys});
 		const auto port = static_cast<unsigned short>(config.listen_port);
 		if (config.listen_hosts.empty()) {
 			server.listen("0.0.0.0", port);
