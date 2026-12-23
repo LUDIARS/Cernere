@@ -341,6 +341,8 @@ LAPILLI_TEST("module_request: profile.get default, set_display_name validation, 
 	c.send(Json{{"type", "module_request"}, {"module", "workload_authority"}, {"action", "list"}, {"payload", Json{{"accessToken", "secret-value"}}}});
 	const Json unported = c.read_skip_ping();
 	LAPILLI_CHECK(unported["message"].get<std::string>().find("not available in this server build") != std::string::npos);
+	c.send(Json{{"type", "module_request"}, {"module", "enterprise"}, {"action", "list"}, {"payload", Json{{"accessToken", "secret-value"}}}});
+	LAPILLI_CHECK_EQ(c.read_skip_ping()["code"].get<std::string>(), std::string("command_error"));
 	c.send(Json{{"type", "module_request"}, {"module", "nonsense"}, {"action", "x"}});
 	LAPILLI_CHECK_EQ(c.read_skip_ping()["message"].get<std::string>(), std::string("Unknown module: nonsense"));
 	c.send(Json{{"type", "module_request"}, {"module", 5}});
@@ -348,19 +350,20 @@ LAPILLI_TEST("module_request: profile.get default, set_display_name validation, 
 	c.send(Json{{"type", "module_request"}, {"module", "profile"}, {"action", "get"}});
 	c.read_skip_ping(); // 前の要求の記録が書かれた後であることを保証する
 	const auto logs = w.db.query("SELECT method, status, params::text AS params, error FROM operation_logs WHERE session_id = $1 ORDER BY created_at", {sid});
-	LAPILLI_CHECK(logs.size() >= 5);
+	LAPILLI_CHECK(logs.size() >= 6);
 	LAPILLI_CHECK(logs.at(0, "method") == std::optional<std::string>("Profile.Get"));
 	LAPILLI_CHECK(logs.at(1, "method") == std::optional<std::string>("Profile.Set_display_name"));
-	bool redacted = false;
+	// 秘密の名前の項目だけを伏せる。workload_authority は中身を丸ごと伏せる。
+	int redacted = 0;
 	for (std::size_t i = 0; i < logs.size(); ++i) {
-		if (logs.at(i, "method") == std::optional<std::string>("Workload_authority.List")) {
-			LAPILLI_CHECK(logs.at(i, "status") == std::optional<std::string>("error"));
-			LAPILLI_CHECK(logs.at(i, "params")->find("[REDACTED]") != std::string::npos);
-			LAPILLI_CHECK(logs.at(i, "params")->find("secret-value") == std::string::npos);
-			redacted = true;
-		}
+		const bool whole = logs.at(i, "method") == std::optional<std::string>("Workload_authority.List");
+		if (!whole && logs.at(i, "method") != std::optional<std::string>("Enterprise.List")) continue;
+		LAPILLI_CHECK(logs.at(i, "status") == std::optional<std::string>("error"));
+		const Json params = lapilli::json::parse(*logs.at(i, "params"));
+		LAPILLI_CHECK(params == (whole ? Json{{"redacted", true}} : Json{{"accessToken", "[REDACTED]"}}));
+		++redacted;
 	}
-	LAPILLI_CHECK(redacted);
+	LAPILLI_CHECK_EQ(redacted, 2);
 }
 
 LAPILLI_TEST("relay: own sessions and federated account; other users refused") {
