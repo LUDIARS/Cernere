@@ -5,8 +5,8 @@
 #include "app/passkey.hpp"
 
 #include <array>
-#include <iostream>
 
+#include "core/log.hpp"
 #include "lapilli/text.hpp"
 
 namespace cr::app {
@@ -113,7 +113,7 @@ void Dispatcher::write_operation_log(const std::string& user_id, const std::stri
 		           error ? io::PgValue(*error) : io::PgValue()});
 	} catch (const std::exception& e) {
 		// 監査の書き込み失敗は握り潰さず出す (commands.ts と同じ)。
-		std::cerr << "[operation_logs] insert failed (audit trail at risk): " << e.what() << "\n";
+		core::log::error(std::string("[operation_logs] insert failed (audit trail at risk): ") + e.what());
 	}
 }
 

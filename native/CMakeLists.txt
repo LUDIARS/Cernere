@@ -90,6 +90,7 @@ endif()
 # 純粋な部品 (ネットワーク・DB に触らない)。
 add_library(cr_core STATIC
   src/core/env.cpp
+  src/core/log.cpp
   src/core/jwt.cpp
   src/core/webauthn.cpp
   src/core/rsa.cpp
@@ -119,6 +120,7 @@ cr_target(cr_io)
 # サーバ本体 (セッション・WS・dispatch)。
 add_library(cr_app STATIC
   src/app/config.cpp
+  src/app/logging.cpp
   src/app/user_session.cpp
   src/app/session_store.cpp
   src/app/session_registry.cpp
@@ -180,7 +182,7 @@ add_library(cr_app STATIC
   src/app/ws_project_session.cpp
   src/app/ws_server.cpp
   src/app/ws_user_session.cpp)
-target_link_libraries(cr_app PUBLIC cr_io Lapilli::net)
+target_link_libraries(cr_app PUBLIC cr_io Lapilli::net PRIVATE portus::portus)
 cr_target(cr_app)
 
 add_library(cr_ses STATIC src/app/ses.cpp src/app/outbound.cpp)
@@ -202,7 +204,7 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
   target_link_libraries(cr_ses_mock PUBLIC cr_ses portus::portus)
   cr_target(cr_ses_mock)
   # 外部サービスに繋がないテスト。
-  foreach(name app_consent app_oidc app_external app_glab app_notify_vob app_workload core_webauthn core_jwt core_paseto core_bcrypt core_secret_box core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry app_ws_inbox app_auth_http app_auth_code app_mfa app_commands)
+  foreach(name app_consent app_oidc app_external app_glab app_logging app_notify_vob app_workload core_webauthn core_jwt core_paseto core_bcrypt core_secret_box core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry app_ws_inbox app_auth_http app_auth_code app_mfa app_commands)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     cr_target(${name}_tests)

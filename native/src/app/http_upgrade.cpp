@@ -17,6 +17,7 @@
 #include "app/ws_project_session.hpp"
 #include "app/ws_user_session.hpp"
 #include "core/jwt.hpp"
+#include "core/log.hpp"
 #include "core/time.hpp"
 #include "core/ws_protocol.hpp"
 #include "lapilli/url.hpp"
@@ -73,7 +74,7 @@ void handle_project_upgrade(const std::shared_ptr<WsServer::Impl>& server, const
 		try {
 			claims = resolve_project_auth(server->deps.db, server->deps.config, token, core::now_ms() / 1000);
 		} catch (const std::exception& e) {
-			log_line(std::string("[project-ws] upgrade auth failed: ") + e.what());
+			core::log::error(std::string("[project-ws] upgrade auth failed: ") + e.what());
 			failed = true;
 		}
 		if (failed) {
@@ -106,7 +107,7 @@ void handle_composite_upgrade(const std::shared_ptr<WsServer::Impl>& server, con
 		try {
 			valid = composite::valid_ticket(auth, ticket);
 		} catch (const std::exception& e) {
-			log_line(std::string("[composite-ws] upgrade auth failed: ") + e.what());
+			core::log::error(std::string("[composite-ws] upgrade auth failed: ") + e.what());
 			responder.send(text_response(503, "Service unavailable"));
 			return;
 		}
@@ -153,7 +154,7 @@ void handle_upgrade(const std::shared_ptr<WsServer::Impl>& server, Request&& req
 		try {
 			auth = server->deps.sessions.resolve_ws_auth(token, session_id);
 		} catch (const std::exception& e) {
-			log_line(std::string("[ws] upgrade auth failed: ") + e.what());
+			core::log::error(std::string("[ws] upgrade auth failed: ") + e.what());
 			failed = true;
 		}
 		finish_upgrade(server, responder, auth, failed, ip, echo);

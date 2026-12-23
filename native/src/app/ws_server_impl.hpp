@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <iostream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -87,11 +86,6 @@ struct ConnectionSlot {
 	ConnectionSlot& operator=(const ConnectionSlot&) = delete;
 	~ConnectionSlot() { server->channels.fetch_sub(1); }
 };
-
-/** 標準出力へ 1 行書く。複数スレッドの行が混ざらないよう 1 回の書き込みで出す。 */
-inline void log_line(const std::string& line) {
-	std::cout << (line + "\n") << std::flush;
-}
 
 } // namespace front
 

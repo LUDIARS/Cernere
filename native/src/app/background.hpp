@@ -6,11 +6,12 @@
 #include <deque>
 #include <exception>
 #include <functional>
-#include <iostream>
 #include <mutex>
 #include <stop_token>
 #include <string>
 #include <thread>
+
+#include "core/log.hpp"
 
 namespace cr::app {
 
@@ -28,7 +29,7 @@ public:
 			      try {
 				      run();
 			      } catch (const std::exception&) {
-				      std::cerr << "[" + name + "] periodic run failed\n" << std::flush;
+				      core::log::error("[" + name + "] periodic run failed");
 			      }
 		      }
 	      }) {}
@@ -70,7 +71,7 @@ private:
 			try {
 				job();
 			} catch (const std::exception&) {
-				std::cerr << "[background] job failed\n" << std::flush;
+				core::log::error("[background] job failed");
 			}
 		}
 	}

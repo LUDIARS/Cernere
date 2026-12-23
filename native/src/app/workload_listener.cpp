@@ -3,7 +3,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <iostream>
 #include <thread>
 #include <vector>
 
@@ -24,6 +23,7 @@
 #include <openssl/crypto.h>
 
 #include "app/workload.hpp"
+#include "core/log.hpp"
 
 namespace cr::app::workload {
 
@@ -140,7 +140,7 @@ struct WorkloadListener::Impl {
 		} catch (const boost::system::system_error&) {
 			// 握手の失敗・途中で切れた接続。
 		} catch (const std::exception&) {
-			std::cerr << "[workload] connection failed\n" << std::flush;
+			core::log::error("[workload] connection failed");
 		}
 	}
 };

@@ -5,7 +5,6 @@
 #include "app/mfa.hpp"
 
 #include <algorithm>
-#include <iostream>
 #include <array>
 #include <regex>
 
@@ -19,6 +18,7 @@
 #include "core/bcrypt.hpp"
 #include "core/client_ip.hpp"
 #include "core/jwt.hpp"
+#include "core/log.hpp"
 #include "core/secret_box.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
@@ -923,7 +923,7 @@ MfaHttpReply run_mfa_route(MfaDeps& d, const std::string& action, bool post, con
 		return MfaHttpReply{c.status, Json{{"error", c.message}}};
 	} catch (const std::exception& err) {
 		// DB・暗号・送信の内部の誤りは、秘密・SQL の値・送信先を出さない。
-		std::cerr << ("[http] auth/mfa/" + action + " 503: " + err.what() + "\n") << std::flush;
+		core::log::error("[http] auth/mfa/" + action + " 503: " + err.what());
 		return MfaHttpReply{503, Json{{"error", "MFA is temporarily unavailable"}}};
 	}
 }

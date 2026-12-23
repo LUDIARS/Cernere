@@ -1,7 +1,6 @@
 #include "app/edge_login.hpp"
 
 #include <algorithm>
-#include <iostream>
 #include <regex>
 
 #include "app/auth_code.hpp"
@@ -9,6 +8,7 @@
 #include "app/consent_flow.hpp"
 #include "app/enterprise_policy.hpp"
 #include "app/federation.hpp"
+#include "core/log.hpp"
 #include "core/rs256.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
@@ -358,7 +358,7 @@ Json project_login(ProjectCommandContext& ctx, const Json& payload) {
 		                   : dynamic_cast<const io::RedisError*>(&error) != nullptr ? "redis"
 		                   : dynamic_cast<const AppError*>(&error) != nullptr       ? error.what()
 		                                                                            : "internal";
-		std::cerr << (std::string("[edge_assertion] unexpected failure: ") + kind + "\n") << std::flush;
+		core::log::error(std::string("[edge_assertion] unexpected failure: ") + kind);
 		throw AppError(401, "edge_assertion_rejected: internal");
 	}
 }

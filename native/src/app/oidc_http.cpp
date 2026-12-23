@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <iostream>
 #include <string_view>
 #include <utility>
 
@@ -10,6 +9,7 @@
 #include "app/mcp.hpp"
 #include "core/client_ip.hpp"
 #include "core/jwt.hpp"
+#include "core/log.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
 #include "lapilli/text.hpp"
@@ -102,7 +102,7 @@ void log_failure(std::string_view path, const std::exception& e) {
 	const char* kind = dynamic_cast<const io::DbError*>(&e) != nullptr      ? "database"
 	                   : dynamic_cast<const io::RedisError*>(&e) != nullptr ? "redis"
 	                                                                        : "internal";
-	std::cerr << ("[oidc] " + std::string(path) + " failed: " + kind + "\n") << std::flush;
+	core::log::error("[oidc] " + std::string(path) + " failed: " + kind);
 }
 
 // ── 要求の読み取り ──────────────────────────────────────────

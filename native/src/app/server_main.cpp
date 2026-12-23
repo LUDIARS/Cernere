@@ -3,7 +3,7 @@
 // migration は起動時には流さない (cernere-migrate を先に。Node 版との並行稼働中に二重に適用しないため)。
 
 #include <chrono>
-#include <iostream>
+#include <optional>
 #include <utility>
 
 #include "app/background.hpp"
@@ -13,6 +13,7 @@
 #include "app/external.hpp"
 #include "app/glab.hpp"
 #include "app/identity.hpp"
+#include "app/logging.hpp"
 #include "app/notify.hpp"
 #include "app/oidc_clients.hpp"
 #include "app/oidc_keys.hpp"
@@ -22,37 +23,39 @@
 #include "app/vob.hpp"
 #include "app/workload.hpp"
 #include "app/ws_server.hpp"
+#include "core/log.hpp"
 #include "core/time.hpp"
 #include "io/pg.hpp"
 #include "io/redis.hpp"
 
 int main() {
 	using namespace cr;
+	std::optional<app::FileLogs> logs; // 起動の失敗の行もファイルに残す
 	try {
+		logs.emplace(core::process_env());
 		const app::Config config = app::load_config(core::process_env());
 		const auto mail = app::make_ses_sender(config);
 		if (!config.paseto) {
-			std::cerr << "[paseto] CERNERE_PASETO_SECRET_KEY/_PUBLIC_KEY not set — falling back to HS256 only\n";
+			core::log::warn("[paseto] CERNERE_PASETO_SECRET_KEY/_PUBLIC_KEY not set — falling back to HS256 only");
 		} else {
 			std::string previous;
 			for (const auto& k : config.paseto->verify_keys) {
 				if (!k.current) previous += (previous.empty() ? "" : ",") + k.kid;
 			}
-			std::cout << "[paseto] enabled (signing kid=" << config.paseto->kid << (previous.empty() ? "" : ", previous=" + previous)
-			          << ")" << std::endl;
+			core::log::info("[paseto] enabled (signing kid=" + config.paseto->kid + (previous.empty() ? "" : ", previous=" + previous) + ")");
 		}
 		io::PgPool db(config.database_url);
 		if (!db.ping()) {
-			std::cerr << "[cernere] database is not reachable\n";
+			core::log::error("[cernere] database is not reachable");
 			return 1;
 		}
 		app::identity::purge(db);
 		io::Redis redis(io::parse_redis_url(config.redis_url, config.redis_db));
 		if (!redis.ping()) {
-			std::cerr << "[cernere] redis is not reachable\n";
+			core::log::error("[cernere] redis is not reachable");
 			return 1;
 		}
-		std::cout << "[redis] Connected" << std::endl;
+		core::log::info("[redis] Connected");
 		const app::OidcKeys oidc_keys = app::OidcKeys::load(db, config);
 		app::SessionStore sessions(redis, db, config);
 		app::SessionRegistry registry;
@@ -81,12 +84,11 @@ int main() {
 			} catch (const std::exception&) {
 				// IPv6 が無い環境では IPv4 だけで待ち受ける。
 			}
-			std::cout << "[cernere] listening on http://localhost:" << port << std::endl;
+			core::log::info("[cernere] listening on http://localhost:" + std::to_string(port));
 		} else {
 			for (const auto& host : config.listen_hosts) {
 				server.listen(host, port);
-				std::cout << "[cernere] listening on http://" << (host.find(':') != std::string::npos ? "[" + host + "]" : host)
-				          << ":" << port << std::endl;
+				core::log::info("[cernere] listening on http://" + (host.find(':') != std::string::npos ? "[" + host + "]" : host) + ":" + std::to_string(port));
 			}
 		}
 		server.start();
@@ -105,7 +107,7 @@ int main() {
 			}
 			for (const auto& host : config.listen_hosts) workload->listen(host, tls_port);
 			workload->start();
-			std::cout << "[cernere] workload TLS on port " << tls_port << std::endl;
+			core::log::info("[cernere] workload TLS on port " + std::to_string(tls_port));
 		}
 		using namespace std::chrono_literals;
 		const app::Periodic venue_sweeper("venue.sweep", 1h, [&db] { app::purge_venue_challenges(db); });
@@ -118,7 +120,7 @@ int main() {
 		server.run_until_signal();
 		return 0;
 	} catch (const std::exception& e) {
-		std::cerr << "[cernere] fatal: " << e.what() << "\n";
+		core::log::error(std::string("[cernere] fatal: ") + e.what());
 		return 1;
 	}
 }

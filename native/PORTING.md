@@ -30,7 +30,7 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 | メール | SES `SendEmail` (SDK) か nodemailer の SMTP。SNS (SMS) は設定項目だけで使われていない | Portus + SES v2 SendEmail (SigV4、HTTPS)。SMTP に切り替えない |
 | 外向き HTTP | GitHub / Google / Discord の OAuth、Google・Cloudflare の JWKS、Discord API、GitHub App、Excubitor Vault (loopback) | `Lapilli::net` の `fetch` (SSRF 判定・期限・上限つき) |
 | 監視の注入 | `@ludiars/log-weaver` の `contract()` は observe モードの包み (挙動を変えない) が 19 ファイル 26 か所 | 移さない (C++ ではデバッグ時の assert か golden テストで代える) |
-| ログ | `@ludiars/vestigium` (console の捕捉)、`logAuthEvent` (JSON 行 + 日付ファイル)、`operation_logs` 表 | Vestigium の C++ 版 (`Vestigium/cpp`) を使う。`operation_logs` への記録は dispatch に必ず入れる |
+| ログ | `@ludiars/vestigium` (console の捕捉)、`logAuthEvent` (JSON 行 + 日付ファイル)、`operation_logs` 表 | `app/logging` (Portus の Vestigium 形式の書き出し)。Vestigium の C++ 版は読む側なので使わない。`operation_logs` への記録は dispatch に必ず入れる |
 | 前例との違い | Tirocinium は Cernere の **利用側** (PASETO 検証・project WS のクライアント)。Cernere は **発行側** (JWT / PASETO / OIDC 署名・セッション管理) | Tirocinium の `core/paseto` (検証) に署名を足す。WebAuthn / bcrypt / TOTP / OIDC は前例がない新規部品 |
 | Lorica の固定 | Lapilli native `ddb3a35` は Lorica `8ca65b8` に固定 (Lorica の main が `input_budget` の代入を削除したのに追随した版。それより前の Lapilli は `cab4f12` 固定で、Lorica の main とは組み合わせられなかった) | Cernere も `8ca65b8` (Lapilli 経由) に揃える |
 
@@ -52,7 +52,7 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 | `@aws-sdk/client-ses` | 3.x | `SendEmail` 1 か所 | 置き換え | `app/ses` (Portus + SES v2、段階 3) |
 | `nodemailer` | 9.x | SMTP 送信 | 対象外 | SES のみ。SMTP の設定だけでは送れない |
 | `uuid` | 13.x | 未使用 (`crypto.randomUUID` を使用) | 不要 | `core/uuid` (RAND_bytes の v4) |
-| `@ludiars/vestigium` | file: | console の捕捉 | 置き換え | Vestigium の C++ 版 |
+| `@ludiars/vestigium` | file: | console の捕捉 | 置き換え | Portus の `VestigiumSink` (`app/logging`) |
 | `@ludiars/log-weaver` | file: | observe の contract | 不要 | — |
 | (Node 同梱) OpenSSL・llhttp・libuv・V8・ICU・undici など | Node 22 | — | 受け口から外す | — |
 
@@ -98,7 +98,7 @@ hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない 
 
 | # | Node 版 | C++ 版 |
 |---|---|---|
-| 0 | vestigium の install | (段階 4) Vestigium C++ |
+| 0 | vestigium の install | `app/logging` の `FileLogs` (設定を読む前に作る) |
 | 1 | `ensureEnv()` (DATABASE_URL・REDIS_URL・JWT_SECRET・OAuth・FRONTEND_URL が無ければ exit 1) | `app/config` の `load_config` (足りなければ起動拒否) |
 | 2 | `assertRuntimeSecrets()` (JWT_SECRET 必須、端末セッションなら鍵) | 同上。`CERNERE_DEVICE_SESSIONS_ENABLED` が真なら `CERNERE_AUTH_SESSION_KEY` (base64url で 32 bytes) と `CERNERE_AUTH_SESSION_KEY_ID` を要求 |
 | 3 | workload 待受の設定検査・LISTEN_HOST (本番では必須) | workload は `app/config` (Node 版と同じ文言)。LISTEN_HOST は同じ規則 (`core/client_ip`)。本番で未設定なら起動拒否 |
@@ -507,6 +507,11 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   - TLS は 1.2 以上に限り、圧縮は使わない (Node 版は OpenSSL の既定)。証明書か鍵が読めない・待ち受けられないときは起動しない (Node 版と同じ)。
   - 専用の 4 本のスレッドで受け、同時の接続は 256 本まで、待ち時間は 30 秒まで。本文の上限は Node 版と同じ 16 KiB。
   - 管理の知らないアクションは、管理者かどうかを見る前に 400 (Node 版は管理者でなければ 403)。
+- 記録 (`core/log`・`app/logging`):
+  - 置き場所と形は Node 版と同じ: `VESTIGIUM_LOGS_DIR` (無ければ `./logs`) の `cernere/YYYY-MM-DD.jsonl` に全部の行 (14 日で消す)、
+    `LOG_DIR` (無ければ `./logs`) の `auth-YYYY-MM-DD.log` に認証の出来事 (`LOG_AUTH_FILE=false` で書かない)。同じ場所なら両版の行が同じファイルに並ぶ。
+  - 書き込みに失敗している間の知らせは 1 回だけ (Node 版は行ごと)。
+  - 開発時だけの詳しい記録 (`CERNERE_DEV_LOG`) は移していない。
 - V.O.B の登録 (`app/vob`・`app/vob_settings`):
   - 判定の順番・文面・トークンの形・表の使い方は Node 版と同じ。Bot のトークンの暗号文は互いに読める。
   - 管理者への知らせは 1 本のスレッドで順に送り、待ち行列は 256 件まで (あふれた分は記録して捨てる)。Node 版は上限なしに並行して送る。
@@ -533,7 +538,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | 1 | 設定・JWT HS256・Redis (RESP2)・libpq プール・migration ランナー (`cernere-migrate`)・`/auth` WS の接続 / ping・pong / ゲスト枠 / relay / dispatch の骨組み・`operation_logs`・`/health`・404 | ✅ (このコミット) |
 | 2 | ✅ PASETO v4.public (署名 + 検証 + 鍵の読み込み・入れ替え)・✅ bcrypt・`/api/auth/*` (✅ register・✅ login・✅ refresh・✅ logout・✅ verify・✅ me・✅ `/.well-known/cernere-public-key`・✅ service-token・✅ project-token (onsite MFA の project を除く)・✅ project-launch-credential・✅ exchange/self・✅ code/exchange)・✅ secret-box・MFA (✅ TOTP・✅ メールの照合 (送信は 3)・✅ REST・✅ ゲストの昇格。composite は composite-ws と一緒に 3)・`/ws/project` (✅ 接続・認証・4001・verify_token)・一般の `/auth` モジュール (✅ profile・✅ user (delete_account を除く)・✅ security_event・✅ user_access (decide を除く)・✅ device_session.list・✅ project_definition・✅ org_project・✅ managed_project の読み出し) | ✅ (consent・federation・passkey を土台にする部分は 3 へ移した: `/ws/project` の残りのコマンド・composite の MFA・端末セッション) |
 | 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・端末セッション (`/api/auth/device/*` と `deviceId` つきのトークン)・`/ws/project` の残りのコマンド・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent (と、その上に立つ `/api/auth/exchange`・`/api/auth/service/*`)・identity / face・onsite / venue・composite-ws・メール (Portus + SES)・OAuth 連携・管理モジュール | 進行中 (WebAuthn 基盤・通常の登録 / ログイン・一覧 / 削除・action proof・MFA 管理済み。browser 端末・ペアリング・管理者復旧・本人用 QR 復旧・composite-ws と公開 MFA・service・連携・顔の同意・project WS・OIDC と MCP OAuth は §3 と §4 の範囲まで) |
-| 4 | VOB (Discord)・GLab (GitHub App / webhook)・workload の TLS 待受・enterprise (Cloudflare Access)・通知の outbox と定期処理・Vestigium C++・切り替えと Node 版の撤去 | 進行中 (enterprise・通知・VOB・GLab・workload は済。残りは Vestigium。切り替えと撤去は K.M. の判断) |
+| 4 | VOB (Discord)・GLab (GitHub App / webhook)・workload の TLS 待受・enterprise (Cloudflare Access)・通知の outbox と定期処理・Vestigium C++・切り替えと Node 版の撤去 | 進行中 (enterprise・通知・VOB・GLab・workload・Vestigium は済。切り替えと撤去は K.M. の判断) |
 
 各段階で、対応する vitest のテストを ctest に移す (段階 1 で移したものは §5.1)。
 
@@ -617,6 +622,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `tests/vob/discord-bot.test.ts`・`vob-discord-registration.test.ts` | `app_notify_vob_tests`・`live_notify_vob_tests` | Node 版を動かして作った設定 25 例・署名 17 例・応答 24 例・入力 48 例、トークンの発行・失効・掃除、登録の一回性と拒否の条件、許可待ちと承認での組織への参加、Bot のトークンの暗号化、GLab への一覧の項目と権限 |
 | `tests/glab/glab-membership-github.test.ts` | `app_glab_tests`・`live_glab_tests` | Node 版を動かして作った設定 20 例・遷移 9 例・照合・GitHub への要求 18 例・webhook 12 例、installation token の使い回し、権限、反映の失敗と再試行、同時の入会、署名 |
 | `tests/workload/` の 6 本 | `app_workload_tests`・`live_workload_tests` | Node 版を動かして作った登録 28 例・許可 53 例・要求 22 例・中身の判定 23 例・待受の設定 16 例、発行と確認、失効の 6 通り、管理者の権限と記録の伏せ字、自己署名の証明書での TLS の往復、ふつうの待受の 403、回数の上限、DB の失敗の 503 |
+| (Node 版に対応するテストは無い) | `app_logging_tests` | Vestigium の 1 行の形、認証の日別ファイル、同時の書き込み、止める設定、書けない場所 |
 
 段階 2 の結果: 外部に繋がない 14 本 + 実際の Redis / Postgres を使う 4 本、計 18 本が通常のビルドと
 `-DCR_SANITIZE=address,undefined` の両方ですべて通る (警告 0)。
