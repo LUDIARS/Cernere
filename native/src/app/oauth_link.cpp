@@ -111,7 +111,6 @@ std::string text(const Json& object, const char* key) {
 /** 成功の応答の JSON。通信の失敗・拒否・読めない本文はどれも message にする (相手の応答は出さない)。 */
 Json call(External& external, OutboundRequest request, const char* message) {
 	request.headers.emplace_back("Accept", "application/json");
-	request.headers.emplace_back("User-Agent", "Cernere");
 	try {
 		const auto response = external.fetch(request);
 		if (response.ok()) {
