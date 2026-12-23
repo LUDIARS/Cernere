@@ -8,6 +8,7 @@
 
 #include "app/auth_http.hpp"
 #include "app/session_store.hpp"
+#include "core/log.hpp"
 #include "core/time.hpp"
 #include "lapilli/text.hpp"
 
@@ -70,10 +71,10 @@ void WsSession::on_open_task() {
 	try {
 		server_->deps.sessions.set_user_state(state);
 	} catch (const std::exception& e) {
-		log_line(std::string("[ws] set_user_state failed: ") + e.what());
+		core::log::error(std::string("[ws] set_user_state failed: ") + e.what());
 	}
 	send(core::ws::connected_message(id_.session_id, state.to_json()));
-	log_line("[ws] connect user=" + id_.user_id + " sid=" + id_.session_id);
+	core::log::info("[ws] connect user=" + id_.user_id + " sid=" + id_.session_id);
 	auto self = self_as<WsSession>();
 	on_strand([self] { self->arm_ping(); });
 }
@@ -110,13 +111,13 @@ void WsSession::on_close_task() {
 	}
 	if (id_.is_guest && !promoted_) return;
 	server_->deps.registry.unregister(id_.session_id);
-	log_line("[ws] disconnect user=" + id_.user_id + " sid=" + id_.session_id);
+	core::log::info("[ws] disconnect user=" + id_.user_id + " sid=" + id_.session_id);
 	// ustate は利用者 1 つの鍵なので、他に生きているセッションがあれば落とさない。
 	if (!server_->deps.registry.is_online(id_.user_id)) {
 		try {
 			server_->deps.sessions.update_user_state_field(id_.user_id, "session_expired");
 		} catch (const std::exception& e) {
-			log_line(std::string("[ws] update_user_state failed: ") + e.what());
+			core::log::error(std::string("[ws] update_user_state failed: ") + e.what());
 		}
 	}
 }
@@ -210,7 +211,7 @@ void WsSession::handle_guest_auth(const core::ws::ClientMessage& msg) {
 	try {
 		server_->deps.sessions.set_user_state(state);
 	} catch (const std::exception& e) {
-		log_line(std::string("[ws] set_user_state failed: ") + e.what());
+		core::log::error(std::string("[ws] set_user_state failed: ") + e.what());
 	}
 	Json authenticated = Json::object();
 	authenticated["type"] = "authenticated";
@@ -219,7 +220,7 @@ void WsSession::handle_guest_auth(const core::ws::ClientMessage& msg) {
 	authenticated["access_token"] = access_token;
 	authenticated["refresh_token"] = refresh_token;
 	send(authenticated);
-	log_line("[ws] guest promoted user=" + user_id + " sid=" + new_session_id);
+	core::log::info("[ws] guest promoted user=" + user_id + " sid=" + new_session_id);
 	on_strand([self = self_as<WsSession>()] {
 		self->guest_timer_.cancel();
 		self->arm_ping();
@@ -273,7 +274,7 @@ void WsSession::handle_module_request(const core::ws::ClientMessage& msg) {
 		line["status"] = status;
 		if (error) line["error"] = *error;
 		line["durationMs"] = core::now_ms() - t0;
-		log_line("[action] " + lapilli::json::stringify(line));
+		core::log::info("[action] " + lapilli::json::stringify(line));
 	};
 	try {
 		Json result = server_->deps.dispatcher.dispatch(id_.user_id, id_.session_id, msg.module, msg.action, msg.payload,

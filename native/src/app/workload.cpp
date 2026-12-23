@@ -1,7 +1,6 @@
 #include "app/workload.hpp"
 
 #include <algorithm>
-#include <iostream>
 #include <regex>
 #include <set>
 
@@ -12,6 +11,7 @@
 #include "app/onsite.hpp"
 #include "core/bcrypt.hpp"
 #include "core/client_ip.hpp"
+#include "core/log.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
 #include "lapilli/text.hpp"
@@ -251,7 +251,7 @@ front::Response handle(io::Database& db, SessionStore& sessions, const Config& c
 		return reply(config, failure.status, Json{{"error", failure.message}});
 	} catch (const std::exception&) {
 		// DB や暗号の例外の文言には、資格情報や SQL の値が混ざり得るので出さない。
-		std::cerr << "[workload] request failed\n" << std::flush;
+		core::log::error("[workload] request failed");
 		return reply(config, 503, Json{{"error", "Workload authority unavailable"}});
 	}
 }
@@ -268,7 +268,7 @@ void register_commands(Dispatcher& d) {
 			} catch (const AppError&) {
 				throw;
 			} catch (const std::exception&) {
-				std::cerr << ("[workload] " + action + " failed\n") << std::flush;
+				core::log::error("[workload] " + action + " failed");
 				throw AppError(503, "Workload management unavailable");
 			}
 		});

@@ -3,13 +3,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
-#include <iostream>
 #include <memory>
 
 #include <openssl/evp.h>
 
 #include "app/auth_code.hpp"
 #include "app/command_util.hpp"
+#include "core/log.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
 #include "lapilli/text.hpp"
@@ -157,7 +157,7 @@ void send_notice(External& external, const VobConfig& config, const Notice& noti
 	request.body = lapilli::json::stringify(Json{{"content", format_notice(notice)}, {"allowed_mentions", Json{{"parse", Json::array()}}}});
 	request.timeout_ms = 5000;
 	const auto failed = [result = notice.result](const std::string& reason) {
-		std::cerr << ("[vob] admin notice failed: " + result + " " + reason + "\n") << std::flush;
+		core::log::error(std::string("[vob] admin notice failed: ") + result + " " + reason);
 	};
 	const bool queued = external.background.post([fetch = external.fetch, request = std::move(request), failed] {
 		try {
@@ -193,7 +193,7 @@ Json handle_interaction(const Json& body, const InteractionDeps& deps) {
 		try {
 			deps.notify(notice);
 		} catch (const std::exception&) {
-			std::cerr << "[vob] admin notice could not be queued\n" << std::flush;
+			core::log::error("[vob] admin notice could not be queued");
 		}
 	};
 	try {
@@ -216,7 +216,7 @@ Json handle_interaction(const Json& body, const InteractionDeps& deps) {
 		             (pending ? "\nサーバーに参加してから日が浅いため、登録後は管理者の許可が出るまで Cernere を使えません。許可が出たら使えるようになります。" : ""));
 	} catch (const std::exception& error) {
 		const char* kind = dynamic_cast<const io::DbError*>(&error) != nullptr ? "database" : "discord";
-		std::cerr << ("[vob] registration link could not be issued: " + std::string(kind) + "\n") << std::flush;
+		core::log::error("[vob] registration link could not be issued: " + std::string(kind));
 		return reply("いま登録リンクを発行できません。しばらくしてからもう一度お試しください。");
 	}
 }
@@ -265,7 +265,7 @@ SignupPlan precheck_signup(io::Database& db, const Config& config, External* ext
 	try {
 		member = fetch_member(external->fetch, *vob, plan.token.discord_user_id).has_value();
 	} catch (const std::exception&) {
-		std::cerr << "[vob] membership could not be confirmed at sign-up\n" << std::flush;
+		core::log::error("[vob] membership could not be confirmed at sign-up");
 	}
 	if (!member || is_linked(db, plan.token.discord_user_id)) throw invalid_token();
 	return plan;

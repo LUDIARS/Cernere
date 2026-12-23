@@ -1,13 +1,13 @@
 #include "app/enterprise_admin.hpp"
 
 #include <algorithm>
-#include <iostream>
 #include <regex>
 
 #include "app/command_util.hpp"
 #include "app/enterprise_session.hpp"
 #include "app/input_uuid.hpp"
 #include "core/jwt.hpp"
+#include "core/log.hpp"
 #include "lapilli/text.hpp"
 
 namespace cr::app::enterprise {
@@ -210,7 +210,7 @@ void register_admin_commands(Dispatcher& d) {
 				throw;
 			} catch (const std::exception& error) {
 				const char* kind = dynamic_cast<const io::DbError*>(&error) != nullptr ? "database" : "internal";
-				std::cerr << ("[enterprise] " + action + " failed: " + kind + "\n") << std::flush;
+				core::log::error("[enterprise] " + action + " failed: " + kind);
 				throw AppError(503, "Enterprise configuration could not be saved or loaded. Reload and check the selected registrations.");
 			}
 		});

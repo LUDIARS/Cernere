@@ -1,6 +1,7 @@
 #include "lapilli/url.hpp"
 #include "app/onsite.hpp"
 #include "app/identity.hpp"
+#include "app/logging.hpp"
 #include "app/composite.hpp"
 #include "app/service.hpp"
 #include "app/federation_http.hpp"
@@ -11,7 +12,6 @@
 #include "app/passkey.hpp"
 #include "app/security_event.hpp"
 
-#include <iostream>
 #include <map>
 #include <regex>
 #include <set>
@@ -25,6 +25,7 @@
 #include "core/bcrypt.hpp"
 #include "core/client_ip.hpp"
 #include "core/jwt.hpp"
+#include "core/log.hpp"
 #include "core/time.hpp"
 #include "io/pg.hpp"
 #include "io/redis.hpp"
@@ -784,8 +785,9 @@ void log_auth_event(const std::string& event, Json fields, const AuthRequestCtx*
 		if (ctx->ip) record["ip"] = *ctx->ip;
 		if (!ctx->user_agent.empty()) record["userAgent"] = ctx->user_agent;
 	}
-	const std::string line = "[auth] " + lapilli::json::stringify(record) + "\n";
-	(warn ? std::cerr : std::cout) << line << std::flush;
+	const std::string line = lapilli::json::stringify(record);
+	(warn ? core::log::warn : core::log::info)("[auth] " + line);
+	append_auth_log(line);
 }
 
 std::string generate_access_token(io::Database& db, const Config& config, const std::string& user_id, const std::string& role,
@@ -911,7 +913,7 @@ HttpReply run_auth_route(AuthDeps& deps, const std::string& action, const std::s
 		return handle_auth_route(deps, action, body, auth_header, ctx);
 	} catch (const std::exception& err) {
 		const ClassifiedError c = classify_error(err, deps.config.is_development);
-		if (c.status == 500) std::cerr << ("[http] auth/" + action + " 500: " + err.what() + "\n") << std::flush;
+		if (c.status == 500) core::log::error("[http] auth/" + action + " 500: " + err.what());
 		Json out = Json::object();
 		out["error"] = c.message;
 		if (!c.code.empty()) out["code"] = c.code;
@@ -925,7 +927,7 @@ HttpReply run_me_get(AuthDeps& deps, const std::string& auth_header) {
 	} catch (const std::exception& err) {
 		// GET /api/auth/me は失敗をすべて 401 + 文言で返す (Node 版と同じ)。DB / Redis の障害だけは文言を出さずに 500。
 		if (dynamic_cast<const io::DbError*>(&err) != nullptr || dynamic_cast<const io::RedisError*>(&err) != nullptr) {
-			std::cerr << (std::string("[http] GET auth/me 500: ") + err.what() + "\n") << std::flush;
+			core::log::error(std::string("[http] GET auth/me 500: ") + err.what());
 			return ok(Json{{"error", "Internal server error"}}, 500);
 		}
 		return ok(Json{{"error", std::string(err.what())}}, 401);

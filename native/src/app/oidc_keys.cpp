@@ -1,10 +1,10 @@
 #include "app/oidc_keys.hpp"
 
 #include <algorithm>
-#include <iostream>
 #include <stdexcept>
 
 #include "app/oidc_scopes.hpp"
+#include "core/log.hpp"
 #include "lapilli/crypto.hpp"
 
 namespace cr::app {
@@ -14,7 +14,7 @@ namespace {
 using Json = lapilli::json::Json;
 using core::rsa::Key;
 
-void warn(const std::string& line) { std::cerr << ("[oidc] " + line + "\n") << std::flush; }
+void warn(const std::string& line) { core::log::warn("[oidc] " + line); }
 
 const core::secret_box::Key& require_secret_key(const Config& config) {
 	// 平文では保存も読み出しもしない。
@@ -50,7 +50,7 @@ std::pair<std::string, Key> resolve_stored(io::Database& db, const Config& confi
 OidcKeys OidcKeys::load(io::Database& db, const Config& config) {
 	OidcKeys keys;
 	if (!config.oidc_keys.enabled) {
-		std::cout << "[oidc] disabled (CERNERE_OIDC_MODE=off)" << std::endl;
+		core::log::info("[oidc] disabled (CERNERE_OIDC_MODE=off)");
 		return keys;
 	}
 	const auto published = [&keys](const std::string& kid) {
@@ -96,7 +96,7 @@ OidcKeys OidcKeys::load(io::Database& db, const Config& config) {
 	}
 	std::string line = "[oidc] enabled (kid=" + keys.signing_->kid + ", source=" + source;
 	for (std::size_t i = 0; i < keys.previous_.size(); ++i) line += (i == 0 ? ", previous=" : ",") + keys.previous_[i].kid;
-	std::cout << line << ")" << std::endl;
+	core::log::info(line + ")");
 	return keys;
 }
 

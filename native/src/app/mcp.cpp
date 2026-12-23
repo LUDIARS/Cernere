@@ -1,7 +1,6 @@
 #include "app/mcp.hpp"
 
 #include <algorithm>
-#include <iostream>
 #include <stdexcept>
 #include <utility>
 
@@ -10,6 +9,7 @@
 #include "app/federation.hpp"
 #include "app/input_uuid.hpp"
 #include "core/bcrypt.hpp"
+#include "core/log.hpp"
 #include "core/mcp_challenge.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
@@ -201,7 +201,7 @@ void remove_access(io::Redis& redis, const std::string& hash) noexcept {
 	try {
 		redis.del({access_key(hash)});
 	} catch (const std::exception&) {
-		std::cerr << "[mcp] access cleanup deferred\n";
+		core::log::warn("[mcp] access cleanup deferred");
 	}
 }
 

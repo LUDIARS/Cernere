@@ -1,13 +1,13 @@
 // Discord Bot の設定 (discord_bot_settings の 1 行) と、それを扱う管理画面の module "discord_bot"。
 
 #include <cctype>
-#include <iostream>
 #include <set>
 
 #include "app/command_util.hpp"
 #include "app/dispatch.hpp"
 #include "app/vob.hpp"
 #include "core/jwt.hpp"
+#include "core/log.hpp"
 #include "lapilli/crypto.hpp"
 #include "lapilli/text.hpp"
 
@@ -212,7 +212,7 @@ Settings load_settings(io::Database& db, const Config& config) {
 			s.bot_token = config.secret_key ? core::secret_box::decrypt(*config.secret_key, *row[3]) : *row[3];
 		} catch (const std::exception&) {
 			// 鍵が違う・壊れている。平文とはみなさず、機能を止める。
-			std::cerr << "[vob] stored Discord bot token could not be decrypted\n" << std::flush;
+			core::log::error("[vob] stored Discord bot token could not be decrypted");
 			s.bot_token_unreadable = true;
 		}
 	}
@@ -237,7 +237,7 @@ void register_commands(Dispatcher& d, External& external) {
 				throw;
 			} catch (const std::exception& error) {
 				const char* kind = dynamic_cast<const io::DbError*>(&error) != nullptr ? "database" : "internal";
-				std::cerr << ("[vob] discord_bot." + action + " failed: " + kind + "\n") << std::flush;
+				core::log::error("[vob] discord_bot." + action + " failed: " + kind);
 				throw AppError(503, "Discord Bot の設定を読み書きできませんでした。");
 			}
 		});

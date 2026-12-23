@@ -6,6 +6,8 @@
 
 #include <boost/asio/post.hpp>
 
+#include "core/log.hpp"
+
 namespace cr::app::front {
 
 namespace asio = boost::asio;
@@ -89,7 +91,7 @@ void WsChannel::drain() {
 		try {
 			(*task)();
 		} catch (const std::exception& e) {
-			log_line(std::string("[ws] task failed: ") + e.what());
+			core::log::error(std::string("[ws] task failed: ") + e.what());
 		}
 	}
 }
