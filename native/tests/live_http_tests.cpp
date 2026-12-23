@@ -258,7 +258,7 @@ std::string error_of(const Reply& r) { return r.body.is_object() && r.body.conta
 
 } // namespace
 
-LAPILLI_TEST("register and password login are retired (410), unknown and unported actions") {
+LAPILLI_TEST("register and password login are retired (410), unknown actions") {
 	auto r = post("/api/auth/register", R"({"email":"a@example.com","password":"x"})");
 	LAPILLI_CHECK_EQ(r.status, 410);
 	LAPILLI_CHECK_EQ(r.body.dump(), std::string(R"({"error":"login_method_retired","method":"password","message":"This sign-in method has been retired. Sign in with a passkey."})"));
@@ -272,8 +272,8 @@ LAPILLI_TEST("register and password login are retired (410), unknown and unporte
 	LAPILLI_CHECK_EQ(r.status, 404);
 	LAPILLI_CHECK_EQ(error_of(r), std::string("Unknown auth action: nope"));
 	r = post("/api/auth/link", "{}");
-	LAPILLI_CHECK_EQ(r.status, 501);
-	LAPILLI_CHECK_EQ(error_of(r), std::string("auth action 'link' is not available in this server build"));
+	LAPILLI_CHECK_EQ(r.status, 401);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Unauthorized: No token provided"));
 	// 2 階層以上の未移植の受け口は一般の 404。
 	LAPILLI_CHECK_EQ(post("/api/auth/device/login", "{}").status, 404);
 }

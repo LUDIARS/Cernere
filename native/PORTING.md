@@ -44,7 +44,7 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 | `postgres` | 3.4.x | プール (max 10, idle 20 s)、`sql.unsafe`、migration 用の 1 接続 | 置き換え | `io/pg` (libpq プール)、`io/migrate` |
 | `drizzle-orm` | 0.45 | query builder・transaction・`FOR UPDATE` | 置き換え | 手書きの SQL (各ドメインの `*_repo`) |
 | `ioredis` | 5.x | 上の Redis 操作 | 置き換え | `io/redis` (RESP2) |
-| `jsonwebtoken` | 9.x | HS256 の発行・検証、RS256 の発行 (OIDC) と検証 (Google / CF / edge) | 置き換え | `core/jwt` (HS256 は済み)、RS256 は段階 3 |
+| `jsonwebtoken` | 9.x | HS256 の発行・検証、RS256 の発行 (OIDC) と検証 (Google / CF / edge) | 置き換え | `core/jwt` (HS256)、`core/rsa`・`core/rs256` (RS256) |
 | `paseto` | 3.1.4 | v4.public の署名・検証 (kid footer、旧鍵の集合) | 置き換え | `core/paseto` (段階 2。Tirocinium の検証実装 + 署名) |
 | `bcryptjs` | 3.x | client secret の hash (cost 12)・compare、旧パスワードの compare | 置き換え | `core/bcrypt` (段階 2。libxcrypt の `crypt_rn`、`$2a$`/`$2b$`/`$2y$`。bcryptjs と 1 文字も違わないことを golden で固定) |
 | `@simplewebauthn/server` | 13.3 | 登録・認証の options 生成と検証 | 置き換え | `core/webauthn` + `core/cbor` (段階 3) |
@@ -76,7 +76,7 @@ hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない 
 
 - **Portus と Lorica は、サービスごとに必要なものを使う。**
   - Lorica は段階 1 から使っている (`Lorica::boundary` と `lorica_harden_target`)。
-  - 段階 3 の SES で Portus を採用。OAuth などの外部接続は引き続き未対応。
+  - 段階 3 の SES と、外への HTTPS (OAuth・JWKS・Cloudflare。`app/outbound`) で Portus を採用。
     - `portus/aws` (SigV4): SES でのメール送信。§7-4 の資格情報の連鎖も Portus の認証情報チェーンに合わせる。
     - `portus/net` (タイムアウト・リダイレクト禁止・証明書検証つきの HTTPS クライアント): OAuth のトークン交換、
       Google / GitHub / Cloudflare の JWKS 取得、Discord / GitHub App の呼び出し。
@@ -132,7 +132,8 @@ hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない 
 | `oidc:req/code/at:*` | SET EX、GET、GETDEL | 3 (済) |
 | `authcode:*`・`auth_session:*`・`composite-*:*`・`consent-ticket:*` | SET EX (NX / KEEPTTL)、GET、GETDEL、EVAL | 2〜3 (grant・session・operation・delegation・upload の到着券と予約) |
 | `passkey:*`・`action-auth:challenge:*`・`action-proof:*`・`recovery-ceremony:*`・`device_challenge:*`・`composite:device:proof:*` | SET EX、GETDEL、DEL、SET KEEPTTL、EVAL | 3 |
-| `oauthlink:*`・`googleoidc:*`・`edge:identity:*`・`enterprise-session:*` | SET EX、GET、GETDEL | 3 |
+| `oauthlink:*`・`googleoidc:*`・`edge:identity:*` | SET EX、GET、GETDEL、DEL | 3 (済) |
+| `enterprise-session:*` | SET EX、GET、GETDEL | 4 |
 | `federation:join:*` | SET PX (NX)、GET、GETDEL、DEL、EVAL | 3 済 |
 | `mcp:oauth:*` | SET EX、GET、DEL、GETDEL | 3 (済) |
 | `project_data:{user}:{project}` | GET、SET EX 300、DEL、SCAN MATCH + 複数 DEL | 2 |
@@ -172,7 +173,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `GET /health` | なし | 1 (済) |
 | 404 JSON・CORS (`FRONTEND_URL`、資格情報つき)・OPTIONS | — | 1 (済: 404 / OPTIONS) |
 | `GET /.well-known/cernere-public-key` | なし | 2 (済) |
-| `POST /api/auth/:action` (login [client/project credentials]・refresh★・logout★・verify・exchange★・me・link★/unlink★・composite-session-code・project-token・project-launch-credential★・service-token。register は 410) | 各種 | 2 (済: register・login・refresh・logout・verify・me・service-token・project-token・project-launch-credential。段階 3 で exchange・composite-session-code・unlink 済、link は 501) |
+| `POST /api/auth/:action` (login [client/project credentials]・refresh★・logout★・verify・exchange★・me・link★/unlink★・composite-session-code・project-token・project-launch-credential★・service-token。register は 410) | 各種 | 2 (済: register・login・refresh・logout・verify・me・service-token・project-token・project-launch-credential。段階 3 で exchange・composite-session-code・unlink・link 済) |
 | `GET /api/auth/me` | JWT | 2 (済) |
 | `POST /api/auth/service/:action` (bind・check・revoke★・authorize・consume★・upload 系・delegate 系・identity 系) | ProjTok + PASETO | 3 (bind / check / revoke / authorize / consume・identity・delegate・upload の認可を移植) |
 | `POST /api/auth/exchange/self`・`/api/auth/code/exchange` | Origin + PKCE / ExportAuth | 2 (済) |
@@ -186,7 +187,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `/api/auth/venue-registration/*` | なし / ProjScope | 3 (start・attestations・status・passkey/signup-finish での消費) |
 | `POST /api/federation/:action` | なし / JWT + Proof | 3 (既存アカウント同士の参加・招待・主変更・脱退。新規端末は承認後に passkey/signup-finish で参加) |
 | GET `/api/consent/ticket`・POST `/api/consent/decide` | 本人 JWT または browser ticket + 自社 Origin | 3 (project の入力項目付きも対応。OIDC の同意は `/api/auth/oidc/*` で扱う) |
-| `/auth/{github,google,discord}/callback` (login は廃止済みで常にエラー) | OAuth state | 3 |
+| `/auth/{github,google,discord}/callback`・`/auth/{github,google}/login` (login は廃止済みで常にエラー) | OAuth state | 3 (済: `app/oauth_link`) |
 | OIDC: `/.well-known/openid-configuration`・`oauth-authorization-server`・`jwks.json`、`/oidc/{authorize,token,register,introspect,revoke,userinfo}`、`/oidc/mcp/refresh/challenge`、`/api/auth/oidc/{request,approve,deny}` | client 認証 / Bearer / JWT | 3 (済: `app/oidc_http`・`app/oidc`・`app/mcp`) |
 | `/api/admin/projects/schema-export`・`/api/auth/passkey/export` | ExportAuth | 3 (schema-export 済。passkey/export は未移植。Node は project 指定で絞り込まないため、開示範囲の決定まで閉鎖) |
 | `POST /api/discord/vob/interactions`・`GET /api/vob/shared-members` | Ed25519 署名 / ExportAuth | 4 |
@@ -200,8 +201,8 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `/auth` 接続・ping/pong・relay・ゲスト枠 | §2.2 | 1 (済) |
 | `/auth` ゲストの `auth.mfa-verify` / `mfa-send-code` (昇格) | MFA | 2 (済) |
 | `/auth` モジュール: `profile`・`user` (get/search/get_profile)・`organization`・`member`・`project_definition`・`org_project`・`managed_project` (読み出し)・`security_event`・`device_session`・`user_access` (本人) | 一般 | 2 (済: profile・user・security_event・user_access (decide は段階 3 で移植)・device_session.list (revoke / revoke_all は段階 3 で移植)・project_definition・org_project・managed_project の list / get。段階 3 で project_definition.delete・org_project.disable・managed_project.open_url / definition_history・organization・member の全操作も移植) |
-| `/auth` モジュール: `login_alert`・`account_recovery`・`enterprise`・`discord_bot`・`oidc_client`・`oidc_keys`・`mcp_connector`・`mcp_grant`・`mcp_device`・`edge_idp`・`consent`・`signup_fields`・`workload_authority`・`glab_membership`・破壊的な `managed_project` / `user.delete_account` | 管理・Proof | 3〜4 (login_alert.list / start (Google) / verify / remove、project の consent.list / get / decide / revoke、signup_fields.for_return / save、user.delete_account、account_recovery.issue / revoke / freeze、managed_project.templates / get_template / register (新規) / update_schema / delete / rotate_secret、connections、本人データと module opt-out、oidc_client・oidc_keys・mcp_connector・mcp_grant・mcp_device の全操作、OIDC client を含む consent を移植) |
-| `/ws/project` (ProjTok、`request_id` つき要求、期限で 4001) | project 間の連携 (`managed_project.*`・`profile.*`・`auth.*`・`enterprise.*`・`voluptas_survey.*`・`managed_relay.*`) | 2 (済: 接続・認証・期限と credential 入れ替えでの 4001・ping・`managed_project.verify_token`。段階 3 で list_registrations・get_user_permissions・identity claim 正引き / 逆引き・profile.get / update・OAuth token の保存 / 取得 / 一覧 / 削除・user data の取得 / 保存 / 削除 / 一覧・managed_relay・voluptas_survey・update_schema・auth.passkey-login-begin / finish まで移した。login / register と passkey-signup は廃止応答。auth.mfa-verify / mfa-send-code は §4 の条件で対応。auth.edge_assertion・enterprise.* は 501) |
+| `/auth` モジュール: `login_alert`・`account_recovery`・`enterprise`・`discord_bot`・`oidc_client`・`oidc_keys`・`mcp_connector`・`mcp_grant`・`mcp_device`・`edge_idp`・`consent`・`signup_fields`・`workload_authority`・`glab_membership`・破壊的な `managed_project` / `user.delete_account` | 管理・Proof | 3〜4 (login_alert.list / start (Google) / verify / remove、project の consent.list / get / decide / revoke、signup_fields.for_return / save、user.delete_account、account_recovery.issue / revoke / freeze、managed_project.templates / get_template / register (新規) / update_schema / delete / rotate_secret、connections、本人データと module opt-out、oidc_client・oidc_keys・mcp_connector・mcp_grant・mcp_device・edge_idp の全操作、OIDC client を含む consent を移植) |
+| `/ws/project` (ProjTok、`request_id` つき要求、期限で 4001) | project 間の連携 (`managed_project.*`・`profile.*`・`auth.*`・`enterprise.*`・`voluptas_survey.*`・`managed_relay.*`) | 2 (済: 接続・認証・期限と credential 入れ替えでの 4001・ping・`managed_project.verify_token`。段階 3 で list_registrations・get_user_permissions・identity claim 正引き / 逆引き・profile.get / update・OAuth token の保存 / 取得 / 一覧 / 削除・user data の取得 / 保存 / 削除 / 一覧・managed_relay・voluptas_survey・update_schema・auth.passkey-login-begin / finish まで移した。login / register と passkey-signup は廃止応答。auth.mfa-verify / mfa-send-code は §4 の条件で対応。auth.edge_assertion 済。enterprise.* は 501) |
 | `/auth/composite-ws` (ticket、device / verify_code / resend) | 合成ログイン | 3 (既存の ticket を消費。未信頼端末の確認メールは SES を使用) |
 
 ## 4. 安全の対応表 (既存の防御 → C++)
@@ -258,8 +259,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 - bcrypt (`core/bcrypt`): 版なしの `$2$` は扱わない (bcryptjs の genSalt は `$2b$` しか作らない)。NUL を含むパスワードは
   hash が投げ compare は false (C の文字列で NUL の後ろが落ちて衝突するため)。形の違うハッシュの compare は例外でなく false。
 - `POST /api/auth/:action` (`app/auth_http`):
-  - まだ移していない action は 501 (`auth action '<a>' is not available in this server build`) で断る。
-    知らない action は Node 版と同じ 404 (`Unknown auth action: <a>`)。
+  - 知らない action は Node 版と同じ 404 (`Unknown auth action: <a>`)。
   - 応答に `Cache-Control: no-store` を付ける (Node 版はこの経路に付けていなかった。トークンを返す応答なので付ける)。
   - 本文の値の型を確かめる。文字列であるはずの値 (`client_secret` など) が文字列でなければ、無いものとして 400 を返す。
     Node 版は型を見ずに進め、bcrypt や hash の例外で 500 になっていた。
@@ -452,7 +452,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   - browser のみ。native および proof 付きの端末行は Cookie / JWT で受け付けない。
     パスキーのカウンタ更新、端末登録、JWT 発行は同一トランザクション。更新時には利用者、端末の順にロックする。
   - ペアリング候補は一致番号と操作証明による承認までログイン不可。管理者発行の復旧許可は発行者の権限と認証状態を再検査する。
-  - enterprise と edge_idp の管理モジュールは 501 (OIDC の発行側での企業接続の確認は移植済み)。外部の本人確認・権限の契約が確定するまで端末証明で代用しない。
+  - enterprise の管理モジュールは 501 (OIDC の発行側での企業接続の確認は移植済み)。外部の本人確認・権限の契約が確定するまで端末証明で代用しない。
   - 本人用 QR (`app/self_recovery`) は専用の `CERNERE_RECOVERY_CODE_KEY` (32 バイトを base64url 化) と
     `CERNERE_RECOVERY_CODE_KEY_ID` が必要。両方未設定なら発行・登録・確定は 501、片方だけなら起動拒否。照会・取消は利用可能。
     C++ では本人または連携後の権限が admin、あるいは locked の場合は発行から拒否。初回猶予以外の発行と取消に操作証明が必要。
@@ -474,6 +474,22 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   - `/auth` の mcp_* の入力の誤りは 400 `Invalid <項目>` (Node は zod の issue の JSON をそのまま返していた)。
   - 企業接続 (`enterprise_connections`) を持つ client は、承認・交換・userinfo のたびに接続の版・所属・役割・認証の新しさを
     確かめ直す。企業接続の登録 (`enterprise` モジュール) と Cloudflare の assertion の検証は段階 4。
+- アカウント連携 (`app/oauth_link`・`app/google_oidc`・`app/signing_keys`・`app/outbound`):
+  - Redis の記録は Node と同じ鍵・期限で、開始と callback を別の版が受けても続けられる。`oauthlink:*` には開始時の
+    `authEpoch` を足した (Node は読み飛ばす)。開始から callback までに全端末の無効化・ロック・削除があれば連携しない (Node は書いていた)。
+  - 記録は、事業者が一致すると確かめたあと DEL が 1 件だったときだけ使う。同時に届いた 2 本のうち 1 本しか進まない。
+  - 他の利用者との重複は利用者の行をロックしたトランザクションの中で確かめ、一意制約に当たった場合も同じ案内にする。
+  - 失敗の案内は Node と同じ文言。DB や Redis の障害は `Account linking failed; please start again` にする
+    (Node は GitHub / Discord で例外の文言をそのまま URL に載せていた)。設定の無い事業者は 503 (Node は 500)。
+  - 事業者の access token は、ヘッダに入れてよい文字だけを受ける。読めない escape の cookie は state の不一致として扱う。
+  - Google の鍵は Node と同じ条件 (32 本まで・RSA 2048 bit 以上・max-age から age を引いて最長 1 時間・取り直しは 1 分に 1 回)。
+- Cloudflare Access の assertion (`app/edge_login`・`app/edge_bindings`):
+  - 検証の順と拒否の理由 (`edge_assertion_rejected: <理由>`) は Node と同じ。assertion は 16 KiB、`CF_Authorization` も 16 KiB まで。
+    2048 bit 未満の RSA の鍵は使わない (Node は受けていた)。まとめて来た要求は、同じ team の鍵の取得を 1 本にまとめる。
+  - 利用者の解決・作成・対応付けは 1 つのトランザクションで行い、同じメールの同時の初回をロックで直列にする
+    (Node は途中で失敗すると、対応付けの無い利用者だけが残り得た)。
+  - `code_audience: "kiosk"` は宛先の検査で 400 (Node は検証に進む手前で `internal` として断っていた)。
+  - `edge_idp.update` は行をロックして書き、`stale_identities` の `days` は数だけを受ける (Node は文字列も数に直していた)。
 - `/ws/project` の user data は対象 project の定義と共有許可を同じトランザクションで読み、定義を FOR SHARE で固定する。
   列名は ASCII 63 バイトまでで管理列を除き、一覧は予約語の一部も拒否する。保存は object、activeAt.at は ISO 8601 に限定する。
   get の SQL 失敗は null に丸めずコマンド失敗とする。個別取得・保存の module 拒否は従来の module: に加え
@@ -569,6 +585,8 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 
 | `tests/oidc/scopes.test.ts`・`mcp-policy.test.ts`、`tests/auth/oidc-keys*.test.ts` の設定分 | `app_oidc_tests` | jsonwebtoken 9.0.3 の id_token を検証し、同じ claims の header と payload がバイト単位で一致。JWK・claims・discovery・redirect の query・自己登録の redirect 24 例・resource・許可の形が Node と同じ、Node の端末確認の暗号文を復号、認証の新しさ、鍵の設定 |
 | `tests/oidc/authorization-provenance.test.ts`・`mcp-http.test.ts`、`tests/auth/oidc-key-persistence.test.ts`、`tests/enterprise/oidc-policy.test.ts` | `live_oidc_tests` | 実際の Postgres / Redis とソケット越し: 鍵の暗号化保存・同時作成・旧鍵の公開期間、client の登録・入れ替え・停止、authorize の誤り、code → id_token (JWKS で検証) → userinfo、コードの一回性、連携番号、同意と取り消し、企業接続の 401 / 403 と確かめ直し、自己登録と接続元ごとの枠、connector・端末・grant の権限と proof、refresh の端末確認・再使用での全失効・並行する交換・権限の縮小、introspect と revoke の範囲 |
+| `tests/auth/edge-assertion-verify.test.ts`・`edge-jwks.test.ts` と Google の ID token・鍵 (専用 vitest なし) | `app_external_tests` | Node 版を動かして作った値と照合: ID token 37 例、assertion 41 例の理由、鍵の期限・取り直し・壊れた JWKS の 29 手順、同時の取得が 1 本になること |
+| `tests/auth/oauth-link.test.ts`・`oauth-state.test.ts`・`edge-identity.test.ts`、`tests/project/edge-bindings-input.test.ts`、edge-offboarding (専用 vitest なし) | `live_external_tests` | 実際の Postgres / Redis とソケット越し (外の相手だけ決めた応答): 認可の URL、state・cookie・再送・期限切れ・別の事業者、3 社の失敗と重複、binding の入力 25 例、初回・許可待ち・同意・authCode、メールと subject の追従、同時の初回、回数制限、退職者の一覧と削除 |
 
 段階 2 の結果: 外部に繋がない 14 本 + 実際の Redis / Postgres を使う 4 本、計 18 本が通常のビルドと
 `-DCR_SANITIZE=address,undefined` の両方ですべて通る (警告 0)。
@@ -621,6 +639,9 @@ project-token は Node の券読み取り・署名から C++ の一回発行ま�
 (Node 22.13 以降) は server の純粋な関数を動かして OIDC / MCP の値を再生成する。RSA の秘密鍵は書き出さず、端末の鍵には
 RFC 5903 §8.1 の公開の試験値を使う。
 
+`NODE_PATH=<同上> node native/tests/external_samples.mjs > native/tests/external_samples.hpp` は、通信・DB・Redis・時計だけを
+差し替えて server の実装を動かし、アカウント連携・Google・Cloudflare Access の値を再生成する。
+
 `node native/tests/mail_samples.mjs` は旧 Node の MFA・通知先確認の件名と本文を再生成する。
 `mail_samples.hpp` を使って、HTTP と WS から出たメールを確認する。各テストでは合成資格情報を設定し、
 Portus の `fetch` のみをテスト用定義に差し替える。実 IMDS・外部 SES・実受信箱は使わない。
@@ -634,17 +655,18 @@ Portus の `fetch` のみをテスト用定義に差し替える。実 IMDS・�
 | 本人確認・登録・引き継ぎ・回復 | 対応範囲で合格 | §4 の WebAuthn、端末、会場、連携、回復。旧承認の再利用、待機中の確定、凍結・失効後の再開を拒否 |
 | 組織とメンバー | 合格 | 実 WS で所属、役職、在席、作成・更新、追加、降格と削除を確認。Node の役職判定を 36 通り照合 |
 | サービス、同意、管理、project WS | 一部 | §3 の対応範囲。旧資格情報を有効化する再登録と Vault 配送は未対応。現地 MFA は宣言と検証手段の揃う範囲のみ |
-| OAuth 連携 | 一部 | 解除のみ。新規 link と callback は外部事業者の本人確認・失敗時の照合・安全な通信経路を一組で検証するまで開放しない |
+| OAuth 連携 | 移植は合格 | §4 と `app_external_tests`・`live_external_tests`。GitHub / Google / Discord の実物との往復は未検証で、切り替え前に登録済みの redirect URI で 1 回ずつ確かめる |
 | パスキーの一括出力 | 判断待ち | project 別の開示根拠がない。対象を確定できない要求は拒否する案を推奨。全件出力の利用先には影響する |
 | メールと通知先の登録 | 隔離試験済み | Portus + SES で MFA、端末確認、Google 通知先の試験通知。実配送・外部到達は未検証。Discord は閉鎖 |
 | OIDC・JWKS・MCP OAuth | 移植は合格 | §4 と `live_oidc_tests`。鍵の置き方は Node 版のまま (環境変数か、`CERNERE_SECRET_KEY` で暗号化した DB の行)。本番の鍵の配布・更新の責任者と、専用の読み取り専用マウントに替えるかは切り替え前に決める |
-| enterprise・edge | 閉鎖 | 発行者と対象サービスを明示登録し、外部主体と利用者の対応、失効条件を確定する案を推奨。確定までは 501。段階 4 の Cloudflare Access は別承認 |
+| edge (Cloudflare Access の assertion) | 移植は合格 | 同上。受け付ける project は `edge_idp_bindings` に管理者が登録したものだけ (Node 版と同じ表)。実物の Cloudflare との往復は未検証 |
+| enterprise | 閉鎖 | 段階 4 で移す。それまでは 501 |
 | ビルド・回帰・互換 | 今回分合格 | §5.2。未移植の vitest と外部連携は残る。全経路切り替えの受入は未実施 |
 
 **リリース候補ごとの確認項目**
 
 - [ ] 対象 SHA・許可する経路・既知の相違 (§4) を固定する。Linux / C++23、libxcrypt、Lorica 8ca65b8 と変更対象を照合する。
-- [ ] 合成データ専用の Postgres と Redis を明示し、通常と ASan + UBSan で全 CTest を実行。live 5 本の実行、警告・失敗・スキップ 0 を記録する。空 DB の GLab 除外は §2.4 の別条件。
+- [ ] 合成データ専用の Postgres と Redis を明示し、通常と ASan + UBSan で全 CTest を実行。live 6 本の実行、警告・失敗・スキップ 0 を記録する。空 DB の GLab 除外は §2.4 の別条件。
 - [ ] Node golden と隔離 Redis / DB の双方向確認を実行する。旧承認には再申請が必要なため、切り替え前の要求は最長 600 秒の有効期限を考慮する。
 - [ ] 鍵未設定時の拒否、設定不備時の起動拒否、旧 proof・旧セッション・再発行前の手続きの拒否と DB の状態を確認する。意図的な一回消費や競合時の失効を区別する。
 - [ ] §6 に進む前に対応する vitest と CTest を照合し、未承認経路の閉鎖と切り戻し時の相互読み取りを確認する。実配送・外部 IdP・本番経路は隔離試験の合格に含めない。
