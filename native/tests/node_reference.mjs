@@ -14,7 +14,7 @@ export class AppError extends Error {
 /** server の 1 ファイルを、import を globalThis.deps の値に置き換えて読み込む。 */
 export async function load(path, names, tail = "") {
   const code = readFileSync(new URL("../../server/src/" + path, import.meta.url), "utf8")
-    .replace(/^import [\s\S]*?from "[^"]+";$/gm, "");
+    .replace(/^import [\s\S]*?from ["'][^"']+["'];$/gm, "");
   return import("data:text/javascript;base64," + Buffer.from(
     `const { ${names} } = globalThis.deps;\n` + stripTypeScriptTypes(code, { mode: "transform" }) + tail).toString("base64"));
 }

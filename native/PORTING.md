@@ -22,7 +22,7 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 |---|---|---|
 | 規模 | `server/src` 343 ファイル / 約 33.4k 行。大きい順に auth 8.3k・http 5.3k・project 4.2k・ws 1.8k・db 1.6k・consent 1.6k・signup-fields 1.2k・federation 1.1k・vob 1.0k・oidc 0.9k。テストは vitest 216 ファイル・約 1,350 件 (DB / Redis は偽物) | 一度に置き換えず、段階 (§5) で受け口ごとに移す |
 | 受け口 | uWebSockets.js 1 プロセス。HTTP 約 80 経路 (アクション分配を含む)、WS 3 本 (`/auth`・`/ws/project`・`/auth/composite-ws`)、workload 用の TLS 待受 (`CERNERE_WORKLOAD_TLS_PORT`)。詳細 §3 | Lapilli の HTTP サーバ (Boost.Beast) で HTTP と WS を同じポートに持つ。workload の TLS 待受は Asio SSL |
-| `/auth` の WS モジュール | 24 モジュール・約 120 アクション (`commands.ts`)。破壊的なものは action proof (パスキーの使い捨て証明) を要求 | モジュール単位で `app/dispatch` に登録して移す。未移植のモジュールは `command_error` で明示的に断る |
+| `/auth` の WS モジュール | 24 モジュール・約 120 アクション (`commands.ts`)。破壊的なものは action proof (パスキーの使い捨て証明) を要求 | モジュール単位で `app/dispatch` に登録して移す。全部移した (知らないモジュールは Node 版と同じ 400) |
 | DB | drizzle の query builder だけ (relational API 0 件)。静的 64 表 + 動的 `project_data_{slug}` 表。query の呼び出し約 525 か所、transaction 52、`FOR UPDATE` 20 以上、advisory lock 2、`SKIP LOCKED` 1 | 手書きの SQL + libpq の parameterized query。ORM は入れない |
 | Redis | pub/sub・MULTI・pipeline なし。GET / SET (EX・PX・NX・KEEPTTL) / GETDEL / DEL / EVAL (Lua 6 本) / SCAN、接続時 AUTH・SELECT。鍵の種類は約 35 (§2.3) | RESP2 の同期クライアントを自前で持つ (`io/redis`)。hiredis は入れない |
 | 暗号 | HS256 JWT・RS256 (OIDC id_token / JWKS、Google・Cloudflare の検証、GitHub App)・PASETO v4.public (Ed25519)・bcrypt (cost 12)・TOTP (HMAC-SHA1)・HKDF・AES-256-GCM・ECDH P-256・ECDSA P-256 (P1363 形式)・Ed25519 検証・SHA-256・乱数 | すべて OpenSSL 3 (`EVP_*`)。bcrypt だけは OpenSSL に無いので libxcrypt (`crypt_rn`、glibc の後継) に任せる。自前の暗号は書かない |
@@ -40,7 +40,7 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 
 | 直接依存 | 版 | 使い方 | 判断 | C++ での置き場所 |
 |---|---|---|---|---|
-| `uWebSockets.js` | 20.63.0 | `App` (HTTP + WS 3 本)、`SSLApp` (workload 待受) | 置き換え | `app/ws_server` (Lapilli の `lapilli::http::Server` と WebSocket。中身は Beast)、workload は Asio SSL (段階 4) |
+| `uWebSockets.js` | 20.63.0 | `App` (HTTP + WS 3 本)、`SSLApp` (workload 待受) | 置き換え | `app/ws_server` (Lapilli の `lapilli::http::Server` と WebSocket。中身は Beast)、workload は `app/workload_listener` (Asio SSL) |
 | `postgres` | 3.4.x | プール (max 10, idle 20 s)、`sql.unsafe`、migration 用の 1 接続 | 置き換え | `io/pg` (libpq プール)、`io/migrate` |
 | `drizzle-orm` | 0.45 | query builder・transaction・`FOR UPDATE` | 置き換え | 手書きの SQL (各ドメインの `*_repo`) |
 | `ioredis` | 5.x | 上の Redis 操作 | 置き換え | `io/redis` (RESP2) |
@@ -101,7 +101,7 @@ hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない 
 | 0 | vestigium の install | (段階 4) Vestigium C++ |
 | 1 | `ensureEnv()` (DATABASE_URL・REDIS_URL・JWT_SECRET・OAuth・FRONTEND_URL が無ければ exit 1) | `app/config` の `load_config` (足りなければ起動拒否) |
 | 2 | `assertRuntimeSecrets()` (JWT_SECRET 必須、端末セッションなら鍵) | 同上。`CERNERE_DEVICE_SESSIONS_ENABLED` が真なら `CERNERE_AUTH_SESSION_KEY` (base64url で 32 bytes) と `CERNERE_AUTH_SESSION_KEY_ID` を要求 |
-| 3 | workload 待受の設定検査・LISTEN_HOST (本番では必須) | LISTEN_HOST は同じ規則 (`core/client_ip`)。本番で未設定なら起動拒否 |
+| 3 | workload 待受の設定検査・LISTEN_HOST (本番では必須) | workload は `app/config` (Node 版と同じ文言)。LISTEN_HOST は同じ規則 (`core/client_ip`)。本番で未設定なら起動拒否 |
 | 4 | `runMigrations()` | `io/migrate` (同じ規則。§2.4) |
 | 5 | 顔の同意・失効の期限切れの整理 (起動時 1 回) | 段階 3 済 (365 日で失効指示、30 日を超えた指示を削除) |
 | 6 | `redis.connect()`、OIDC 鍵の読み込み | Redis は起動時に PING。`app/oidc_keys` の `OidcKeys::load` (環境変数 → DB → 無ければ作る) |
@@ -192,7 +192,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `/api/admin/projects/schema-export`・`/api/auth/passkey/export` | ExportAuth | 3 (schema-export 済。passkey/export は未移植。Node は project 指定で絞り込まないため、開示範囲の決定まで閉鎖) |
 | `POST /api/discord/vob/interactions`・`GET /api/vob/shared-members` | Ed25519 署名 / ExportAuth | 4 (済) |
 | `POST /api/glab/github/webhook` | GitHub HMAC | 4 (済) |
-| `POST /api/workload/{token,introspect}` (TLS 待受だけ) | workload authority | 4 |
+| `POST /api/workload/{token,introspect}` (TLS 待受だけ) | workload authority | 4 (済) |
 
 ### 3.2 WS
 
@@ -201,7 +201,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `/auth` 接続・ping/pong・relay・ゲスト枠 | §2.2 | 1 (済) |
 | `/auth` ゲストの `auth.mfa-verify` / `mfa-send-code` (昇格) | MFA | 2 (済) |
 | `/auth` モジュール: `profile`・`user` (get/search/get_profile)・`organization`・`member`・`project_definition`・`org_project`・`managed_project` (読み出し)・`security_event`・`device_session`・`user_access` (本人) | 一般 | 2 (済: profile・user・security_event・user_access (decide は段階 3 で移植)・device_session.list (revoke / revoke_all は段階 3 で移植)・project_definition・org_project・managed_project の list / get。段階 3 で project_definition.delete・org_project.disable・managed_project.open_url / definition_history・organization・member の全操作も移植) |
-| `/auth` モジュール: `login_alert`・`account_recovery`・`enterprise`・`discord_bot`・`oidc_client`・`oidc_keys`・`mcp_connector`・`mcp_grant`・`mcp_device`・`edge_idp`・`consent`・`signup_fields`・`workload_authority`・`glab_membership`・破壊的な `managed_project` / `user.delete_account` | 管理・Proof | 3〜4 (login_alert の全操作、project の consent.list / get / decide / revoke、signup_fields.for_return / save、user.delete_account、account_recovery.issue / revoke / freeze、managed_project.templates / get_template / register (新規) / update_schema / delete / rotate_secret、connections、本人データと module opt-out、oidc_client・oidc_keys・mcp_connector・mcp_grant・mcp_device・edge_idp・enterprise・discord_bot・glab_membership の全操作、OIDC client を含む consent を移植) |
+| `/auth` モジュール: `login_alert`・`account_recovery`・`enterprise`・`discord_bot`・`oidc_client`・`oidc_keys`・`mcp_connector`・`mcp_grant`・`mcp_device`・`edge_idp`・`consent`・`signup_fields`・`workload_authority`・`glab_membership`・破壊的な `managed_project` / `user.delete_account` | 管理・Proof | 3〜4 (login_alert の全操作、project の consent.list / get / decide / revoke、signup_fields.for_return / save、user.delete_account、account_recovery.issue / revoke / freeze、managed_project.templates / get_template / register (新規) / update_schema / delete / rotate_secret、connections、本人データと module opt-out、oidc_client・oidc_keys・mcp_connector・mcp_grant・mcp_device・edge_idp・enterprise・discord_bot・glab_membership・workload_authority の全操作、OIDC client を含む consent を移植) |
 | `/ws/project` (ProjTok、`request_id` つき要求、期限で 4001) | project 間の連携 (`managed_project.*`・`profile.*`・`auth.*`・`enterprise.*`・`voluptas_survey.*`・`managed_relay.*`) | 2 (済: 接続・認証・期限と credential 入れ替えでの 4001・ping・`managed_project.verify_token`。段階 3 で list_registrations・get_user_permissions・identity claim 正引き / 逆引き・profile.get / update・OAuth token の保存 / 取得 / 一覧 / 削除・user data の取得 / 保存 / 削除 / 一覧・managed_relay・voluptas_survey・update_schema・auth.passkey-login-begin / finish まで移した。login / register と passkey-signup は廃止応答。auth.mfa-verify / mfa-send-code は §4 の条件で対応。auth.edge_assertion と enterprise.* 済) |
 | `/auth/composite-ws` (ticket、device / verify_code / resend) | 合成ログイン | 3 (既存の ticket を消費。未信頼端末の確認メールは SES を使用) |
 
@@ -248,7 +248,6 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   形の壊れた要求は 400 (`{"error":"bad_request"}`)。応答は常に HTTP/1.1。HEAD には本文を付けない。
   upgrade を断る応答 (401 / 429 / 503 / 404) は送ったあと接続を閉じる。
 - WS の握手の応答より前にフレームを送ってきた相手は切る (届いた分を取りこぼしたまま続けない)。
-- 段階 1 では未移植のモジュールを `command_error` (`module '<m>' is not available in this server build`) で断る。
   Node 版と並べて動かす間は、リバースプロキシで経路ごとに振り分ける (§6)。
 - `/auth` の upgrade でトークンを確かめる途中に DB が落ちていたら 503 で断る。Node 版は `resolveWsAuth` が
   `null` を返し、その接続をゲストとして受けていた (認証済みのつもりの利用者が黙ってゲストになる)。
@@ -504,6 +503,10 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
   - GitHub に届かなかったときの記録の文言は `GitHub could not be reached` に、使えない秘密鍵は `GitHub App private key is not usable` に固定する
     (Node 版は実行環境の例外の文言)。App の鍵は 2048 bit 以上に限る。
   - 本文の上限は受け口全体の 256 KiB (Node 版はこの経路だけ 1 MiB)。使う `repository` の出来事は数 KiB で、超えるのは無視する種類の出来事だけ。
+- workload の権限 (`app/workload`・`app/workload_listener`):
+  - TLS は 1.2 以上に限り、圧縮は使わない (Node 版は OpenSSL の既定)。証明書か鍵が読めない・待ち受けられないときは起動しない (Node 版と同じ)。
+  - 専用の 4 本のスレッドで受け、同時の接続は 256 本まで、待ち時間は 30 秒まで。本文の上限は Node 版と同じ 16 KiB。
+  - 管理の知らないアクションは、管理者かどうかを見る前に 400 (Node 版は管理者でなければ 403)。
 - V.O.B の登録 (`app/vob`・`app/vob_settings`):
   - 判定の順番・文面・トークンの形・表の使い方は Node 版と同じ。Bot のトークンの暗号文は互いに読める。
   - 管理者への知らせは 1 本のスレッドで順に送り、待ち行列は 256 件まで (あふれた分は記録して捨てる)。Node 版は上限なしに並行して送る。
@@ -530,7 +533,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | 1 | 設定・JWT HS256・Redis (RESP2)・libpq プール・migration ランナー (`cernere-migrate`)・`/auth` WS の接続 / ping・pong / ゲスト枠 / relay / dispatch の骨組み・`operation_logs`・`/health`・404 | ✅ (このコミット) |
 | 2 | ✅ PASETO v4.public (署名 + 検証 + 鍵の読み込み・入れ替え)・✅ bcrypt・`/api/auth/*` (✅ register・✅ login・✅ refresh・✅ logout・✅ verify・✅ me・✅ `/.well-known/cernere-public-key`・✅ service-token・✅ project-token (onsite MFA の project を除く)・✅ project-launch-credential・✅ exchange/self・✅ code/exchange)・✅ secret-box・MFA (✅ TOTP・✅ メールの照合 (送信は 3)・✅ REST・✅ ゲストの昇格。composite は composite-ws と一緒に 3)・`/ws/project` (✅ 接続・認証・4001・verify_token)・一般の `/auth` モジュール (✅ profile・✅ user (delete_account を除く)・✅ security_event・✅ user_access (decide を除く)・✅ device_session.list・✅ project_definition・✅ org_project・✅ managed_project の読み出し) | ✅ (consent・federation・passkey を土台にする部分は 3 へ移した: `/ws/project` の残りのコマンド・composite の MFA・端末セッション) |
 | 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・端末セッション (`/api/auth/device/*` と `deviceId` つきのトークン)・`/ws/project` の残りのコマンド・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent (と、その上に立つ `/api/auth/exchange`・`/api/auth/service/*`)・identity / face・onsite / venue・composite-ws・メール (Portus + SES)・OAuth 連携・管理モジュール | 進行中 (WebAuthn 基盤・通常の登録 / ログイン・一覧 / 削除・action proof・MFA 管理済み。browser 端末・ペアリング・管理者復旧・本人用 QR 復旧・composite-ws と公開 MFA・service・連携・顔の同意・project WS・OIDC と MCP OAuth は §3 と §4 の範囲まで) |
-| 4 | VOB (Discord)・GLab (GitHub App / webhook)・workload の TLS 待受・enterprise (Cloudflare Access)・通知の outbox と定期処理・Vestigium C++・切り替えと Node 版の撤去 | 進行中 (enterprise・通知・VOB・GLab は済。残りは workload・Vestigium。切り替えと撤去は K.M. の判断) |
+| 4 | VOB (Discord)・GLab (GitHub App / webhook)・workload の TLS 待受・enterprise (Cloudflare Access)・通知の outbox と定期処理・Vestigium C++・切り替えと Node 版の撤去 | 進行中 (enterprise・通知・VOB・GLab・workload は済。残りは Vestigium。切り替えと撤去は K.M. の判断) |
 
 各段階で、対応する vitest のテストを ctest に移す (段階 1 で移したものは §5.1)。
 
@@ -613,6 +616,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `tests/enterprise/session-store.test.ts` と cloudflare-assertion・connection-contract・sessions・identity-suggestions (専用 vitest なし) | `app_external_tests`・`live_external_tests` | Node 版を動かして作った assertion 49 例と入力 37 例、接続の保存の条件、提案と確定、token の入れ替えと並行、接続・対応付け・所属・役割・世代の変更での即時の拒否、回数制限 |
 | `tests/vob/discord-bot.test.ts`・`vob-discord-registration.test.ts` | `app_notify_vob_tests`・`live_notify_vob_tests` | Node 版を動かして作った設定 25 例・署名 17 例・応答 24 例・入力 48 例、トークンの発行・失効・掃除、登録の一回性と拒否の条件、許可待ちと承認での組織への参加、Bot のトークンの暗号化、GLab への一覧の項目と権限 |
 | `tests/glab/glab-membership-github.test.ts` | `app_glab_tests`・`live_glab_tests` | Node 版を動かして作った設定 20 例・遷移 9 例・照合・GitHub への要求 18 例・webhook 12 例、installation token の使い回し、権限、反映の失敗と再試行、同時の入会、署名 |
+| `tests/workload/` の 6 本 | `app_workload_tests`・`live_workload_tests` | Node 版を動かして作った登録 28 例・許可 53 例・要求 22 例・中身の判定 23 例・待受の設定 16 例、発行と確認、失効の 6 通り、管理者の権限と記録の伏せ字、自己署名の証明書での TLS の往復、ふつうの待受の 403、回数の上限、DB の失敗の 503 |
 
 段階 2 の結果: 外部に繋がない 14 本 + 実際の Redis / Postgres を使う 4 本、計 18 本が通常のビルドと
 `-DCR_SANITIZE=address,undefined` の両方ですべて通る (警告 0)。
@@ -669,7 +673,7 @@ RFC 5903 §8.1 の公開の試験値を使う。
 差し替えて server の実装を動かし、アカウント連携・Google・Cloudflare Access の値を再生成する (zod 4.5.4 も要る)。
 
 `NODE_PATH=<zod 4.5.4 を入れた node_modules> node native/tests/notify_vob_samples.mjs > native/tests/notify_vob_samples.hpp` は
-ログイン通知と V.O.B の登録の値を、`node native/tests/glab_samples.mjs > native/tests/glab_samples.hpp` は GLab の値を同じ方法で再生成する。差し替えの共通部分は `tests/node_reference.mjs`。
+ログイン通知と V.O.B の登録の値を、`node native/tests/glab_samples.mjs > native/tests/glab_samples.hpp` は GLab の値を、`node native/tests/workload_samples.mjs > native/tests/workload_samples.hpp` は workload の値を同じ方法で再生成する。差し替えの共通部分は `tests/node_reference.mjs`。
 
 `node native/tests/mail_samples.mjs` は旧 Node の MFA・通知先確認の件名と本文を再生成する。
 `mail_samples.hpp` を使って、HTTP と WS から出たメールを確認する。各テストでは合成資格情報を設定し、
@@ -691,6 +695,7 @@ Portus の `fetch` のみをテスト用定義に差し替える。実 IMDS・�
 | edge (Cloudflare Access の assertion) | 移植は合格 | 同上。受け付ける project は `edge_idp_bindings` に管理者が登録したものだけ (Node 版と同じ表)。実物の Cloudflare との往復は未検証 |
 | enterprise | 移植は合格 | 同上。使えるのは管理者が登録して有効にした接続だけ。実物の Cloudflare Access との往復は未検証 |
 | GLab の在籍と GitHub 連携 | 移植は合格 | §4 と `live_glab_tests`。実物の GitHub App (権限・webhook の登録・組織の設定) との往復は未検証 |
+| workload の権限と TLS の待受 | 移植は合格 | §4 と `live_workload_tests`。本番の証明書、実際に使う側 (Excubitor など) との往復は未検証 |
 | ログイン通知の配送と V.O.B の登録 | 移植は合格 | §4 と `live_notify_vob_tests`。実物の Discord (Bot の権限・Server Members Intent・Interactions Endpoint の登録) との往復は未検証 |
 | ビルド・回帰・互換 | 今回分合格 | §5.2。未移植の vitest と外部連携は残る。全経路切り替えの受入は未実施 |
 

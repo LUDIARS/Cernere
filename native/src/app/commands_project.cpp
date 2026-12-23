@@ -536,19 +536,19 @@ Json change_member(CommandContext &ctx, const Json &p, bool remove) {
 } // namespace
 
 void register_project_commands(Dispatcher &d) {
-	d.declare_module("organization", "Unknown organization action", true, {});
+	d.declare_module("organization", "Unknown organization action", true);
 	d.add("organization", "list", org_list);
 	for (const auto *op : {"get", "presence"})
 		d.add("organization", op, [op](CommandContext &ctx, const Json &p) { return org_view(ctx, p, op); });
 	d.add("organization", "create", [](CommandContext &ctx, const Json &p) { return org_write(ctx, p, true); });
 	d.add("organization", "update", [](CommandContext &ctx, const Json &p) { return org_write(ctx, p, false); });
 	d.add("organization", "delete", delete_organization);
-	d.declare_module("member", "Unknown member action", true, {});
+	d.declare_module("member", "Unknown member action", true);
 	d.add("member", "list", [](CommandContext &ctx, const Json &p) { return org_view(ctx, p, "members"); });
 	d.add("member", "add", add_member);
 	d.add("member", "remove", [](CommandContext &ctx, const Json &p) { return change_member(ctx, p, true); });
 	d.add("member", "update_role", [](CommandContext &ctx, const Json &p) { return change_member(ctx, p, false); });
-	d.declare_module("managed_project", "Unknown managed_project action", true, {});
+	d.declare_module("managed_project", "Unknown managed_project action", true);
 	d.add("managed_project", "templates", list_templates);
 	d.add("managed_project", "get_template", get_template);
 	d.add("managed_project", "register", [](CommandContext &ctx, const Json &p) {
@@ -613,7 +613,7 @@ void register_project_commands(Dispatcher &d) {
 	});
 	d.add("managed_project", "get", managed_get);
 
-	d.declare_module("project_definition", "Unknown project_definition action", true, {});
+	d.declare_module("project_definition", "Unknown project_definition action", true);
 	d.add("project_definition", "delete", [](CommandContext& ctx, const Json& p) {
 		require_system_admin(ctx);
 		const auto id = require_str(p, "id");
@@ -626,7 +626,7 @@ void register_project_commands(Dispatcher &d) {
 	d.add("project_definition", "create", definition_create);
 	d.add("project_definition", "update", definition_update);
 
-	d.declare_module("org_project", "Unknown org_project action", true, {});
+	d.declare_module("org_project", "Unknown org_project action", true);
 	d.add("org_project", "list", org_project_list);
 	d.add("org_project", "enable", [](CommandContext& ctx, const Json& p) { return org_project_change(ctx, p, true); });
 	d.add("org_project", "disable", [](CommandContext& ctx, const Json& p) { return org_project_change(ctx, p, false); });

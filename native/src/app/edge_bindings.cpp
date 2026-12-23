@@ -246,7 +246,7 @@ void register_commands(Dispatcher& d) {
 			return handler(ctx, p);
 		});
 	};
-	d.declare_module("edge_idp", "Unknown edge_idp action", true, {});
+	d.declare_module("edge_idp", "Unknown edge_idp action", true);
 	admin("list", [](CommandContext& ctx, const Json&) {
 		Json out = Json::array();
 		for (const auto& binding : load(ctx.db, std::nullopt)) out.push_back(view(binding));

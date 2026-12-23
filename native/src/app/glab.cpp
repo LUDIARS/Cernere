@@ -359,7 +359,7 @@ Json webhook(io::Database& db, const Config& config, Runtime* runtime, const std
 }
 
 void register_commands(Dispatcher& d, Runtime& runtime) {
-	d.declare_module("glab_membership", "Unknown glab_membership action", true, {});
+	d.declare_module("glab_membership", "Unknown glab_membership action", true);
 	d.add("glab_membership", "list", [&runtime](CommandContext& ctx, const Json&) {
 		const auto access = require_manager(ctx);
 		Json members = Json::array();

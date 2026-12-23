@@ -37,15 +37,11 @@ using ProjectHandler = std::function<Json(ProjectCommandContext& ctx, const Json
 class ProjectDispatcher {
 public:
 	void add(const std::string& module, const std::string& action, ProjectHandler handler);
-	/** Node 版にあって未移植のコマンド (501 の文言で断る)。module だけを渡すと、その module の全 action。 */
-	void add_unported(const std::string& module, const std::string& action = {});
 	/** 失敗は AppError / io::DbError など (呼び出し側で public_project_command_error に)。 */
 	Json dispatch(ProjectCommandContext& ctx, const std::string& module, const std::string& action, const Json& payload) const;
 
 private:
 	std::map<std::string, ProjectHandler> handlers_;
-	std::set<std::string> unported_;
-	std::set<std::string> unported_modules_;
 };
 
 struct ProjectClaims {

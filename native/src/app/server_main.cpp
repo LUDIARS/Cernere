@@ -20,6 +20,7 @@
 #include "app/session_registry.hpp"
 #include "app/session_store.hpp"
 #include "app/vob.hpp"
+#include "app/workload.hpp"
 #include "app/ws_server.hpp"
 #include "core/time.hpp"
 #include "io/pg.hpp"
@@ -67,6 +68,7 @@ int main() {
 		app::vob::register_commands(dispatcher, external);
 		app::glab::Runtime glab(config, external.fetch);
 		app::glab::register_commands(dispatcher, glab);
+		app::workload::register_commands(dispatcher);
 		app::ProjectDispatcher project_dispatcher;
 		app::register_project_ws_commands(project_dispatcher);
 
@@ -88,6 +90,23 @@ int main() {
 			}
 		}
 		server.start();
+		// workload の token の発行と確認だけを、別のポートの TLS で受ける。
+		std::optional<app::workload::WorkloadListener> workload;
+		if (config.workload_tls) {
+			workload.emplace(db, sessions, config);
+			const auto tls_port = static_cast<unsigned short>(config.workload_tls->port);
+			if (config.listen_hosts.empty()) {
+				workload->listen("0.0.0.0", tls_port);
+				try {
+					workload->listen("::", tls_port);
+				} catch (const std::exception&) {
+					// IPv6 が無い環境では IPv4 だけで待ち受ける。
+				}
+			}
+			for (const auto& host : config.listen_hosts) workload->listen(host, tls_port);
+			workload->start();
+			std::cout << "[cernere] workload TLS on port " << tls_port << std::endl;
+		}
 		using namespace std::chrono_literals;
 		const app::Periodic venue_sweeper("venue.sweep", 1h, [&db] { app::purge_venue_challenges(db); });
 		const app::Periodic vob_sweeper("vob.sweep", 1h, [&db] { app::vob::sweep_tokens(db); });

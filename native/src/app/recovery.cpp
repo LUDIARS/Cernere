@@ -171,7 +171,7 @@ void complete(AuthDeps &d, const Json &pending, const core::webauthn::Credential
 }
 } // namespace
 void register_commands(Dispatcher &d) {
-	d.declare_module("account_recovery", "Unknown recovery action", false, {});
+	d.declare_module("account_recovery", "Unknown recovery action", false);
 	d.add("account_recovery", "issue", issue);
 	d.add("account_recovery", "revoke", [](CommandContext &c, const Json &p) { return stop(c, p, false); });
 	d.add("account_recovery", "freeze", [](CommandContext &c, const Json &p) { return stop(c, p, true); });

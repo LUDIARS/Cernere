@@ -181,9 +181,28 @@ Config load_config(const core::EnvSource& env) {
 	c.google = load_oauth_client(env, "GOOGLE", c.google);
 	c.discord = load_oauth_client(env, "DISCORD", c.discord);
 	c.glab = read_glab_config(env);
+	c.workload_tls = read_workload_tls(env, c.listen_port);
 	c.discord_alert_bot_token = core::env_string(env, "CERNERE_DISCORD_ALERT_BOT_TOKEN", std::string());
 	c.google_hosted_domains = core::env_string(env, "GOOGLE_OIDC_HOSTED_DOMAINS", std::string());
 	return c;
+}
+
+std::optional<WorkloadTls> read_workload_tls(const core::EnvSource& env, int listen_port) {
+	std::vector<std::string> values, missing;
+	for (const char* key : {"CERNERE_TLS_CERT_FILE", "CERNERE_TLS_KEY_FILE", "CERNERE_WORKLOAD_TLS_PORT"}) {
+		values.push_back(lapilli::text::js_trim(env(key).value_or("")));
+		if (values.back().empty()) missing.emplace_back(key);
+	}
+	if (missing.size() == values.size()) return std::nullopt;
+	if (!missing.empty()) {
+		throw core::ConfigError("Workload TLS listener requires CERNERE_TLS_CERT_FILE, CERNERE_TLS_KEY_FILE, CERNERE_WORKLOAD_TLS_PORT together (missing: " +
+		                        lapilli::text::js_join(missing, ", ") + ")");
+	}
+	const auto& raw = values[2];
+	const int port = raw.size() <= 5 && raw.find_first_not_of("0123456789") == std::string::npos ? std::stoi(raw) : 0;
+	if (port < 1 || port > 65535) throw core::ConfigError("CERNERE_WORKLOAD_TLS_PORT must be an integer port between 1 and 65535");
+	if (port == listen_port) throw core::ConfigError("CERNERE_WORKLOAD_TLS_PORT must differ from LISTEN_PORT (the general listener stays plain HTTP)");
+	return WorkloadTls{values[0], values[1], port};
 }
 
 std::optional<GlabConfig> read_glab_config(const core::EnvSource& env) {

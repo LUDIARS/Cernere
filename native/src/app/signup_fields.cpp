@@ -581,7 +581,7 @@ Json command(CommandContext &ctx, const Json &input, bool save) {
 }
 } // namespace
 void register_commands(Dispatcher &d) {
-	d.declare_module("signup_fields", "Unknown signup_fields action", true, {});
+	d.declare_module("signup_fields", "Unknown signup_fields action", true);
 	d.add("signup_fields", "for_return", [](CommandContext &c, const Json &p) { return command(c, p, false); });
 	d.add("signup_fields", "save", [](CommandContext &c, const Json &p) { return command(c, p, true); });
 }

@@ -322,7 +322,7 @@ LAPILLI_TEST("bearer subprotocol: connected, echo scheme only, ping and pong") {
 	LAPILLI_CHECK_EQ(after["lastPingAt"].get<std::int64_t>(), std::int64_t{123456});
 }
 
-LAPILLI_TEST("module_request: profile.get default, set_display_name validation, operation_logs, unported modules") {
+LAPILLI_TEST("module_request: profile.get default, set_display_name validation, operation_logs, unknown modules") {
 	auto& w = world();
 	Client c;
 	c.connect(w.port, "/auth?token=" + w.token_for(user_b));
@@ -340,8 +340,7 @@ LAPILLI_TEST("module_request: profile.get default, set_display_name validation, 
 	LAPILLI_CHECK_EQ(strict["code"].get<std::string>(), std::string("command_error"));
 	LAPILLI_CHECK_EQ(strict["message"].get<std::string>(), std::string("displayName must be 1-80 characters"));
 	c.send(Json{{"type", "module_request"}, {"module", "workload_authority"}, {"action", "list"}, {"payload", Json{{"accessToken", "secret-value"}}}});
-	const Json unported = c.read_skip_ping();
-	LAPILLI_CHECK(unported["message"].get<std::string>().find("not available in this server build") != std::string::npos);
+	LAPILLI_CHECK_EQ(c.read_skip_ping()["code"].get<std::string>(), std::string("command_error"));
 	c.send(Json{{"type", "module_request"}, {"module", "enterprise"}, {"action", "list"}, {"payload", Json{{"accessToken", "secret-value"}}}});
 	LAPILLI_CHECK_EQ(c.read_skip_ping()["code"].get<std::string>(), std::string("command_error"));
 	c.send(Json{{"type", "module_request"}, {"module", "nonsense"}, {"action", "x"}});

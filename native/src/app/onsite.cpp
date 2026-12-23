@@ -24,31 +24,6 @@ bool identifier(const std::string &id) {
 	       id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV"
 	                            "WXYZ0123456789._:-") == id.npos;
 }
-std::string public_key(const std::string &pem) {
-	auto invalid = AppError(400, "publicKeyPem must be an SPKI PEM public key");
-	auto text = lapilli::text::js_trim(pem);
-	if (!text.starts_with("-----BEGIN PUBLIC KEY-----") || !text.ends_with("-----END PUBLIC KEY-----") ||
-	    text.find("-----END PUBLIC KEY-----") != text.size() - 24 || text.find('\0') != text.npos)
-		throw invalid;
-	using Buffer = std::unique_ptr<BIO, decltype(&BIO_free)>;
-	Buffer input(BIO_new_mem_buf(text.data(), static_cast<int>(text.size())), BIO_free);
-	if (!input)
-		throw std::bad_alloc();
-	std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(PEM_read_bio_PUBKEY(input.get(), nullptr, nullptr, nullptr),
-	                                                        EVP_PKEY_free);
-	if (!key)
-		throw invalid;
-	if (EVP_PKEY_base_id(key.get()) != EVP_PKEY_ED25519)
-		throw AppError(400, "publicKeyPem must be an Ed25519 public key");
-	Buffer output(BIO_new(BIO_s_mem()), BIO_free);
-	if (!output || PEM_write_bio_PUBKEY(output.get(), key.get()) != 1)
-		throw std::runtime_error("SPKI");
-	char *data = nullptr;
-	auto n = BIO_get_mem_data(output.get(), &data);
-	if (n <= 0)
-		throw std::runtime_error("SPKI");
-	return {data, static_cast<std::size_t>(n)};
-}
 std::string lan_url(const std::string &raw) {
 	auto u = lapilli::url::parse(raw);
 	if (!u)
@@ -100,7 +75,7 @@ Json registry(io::Database &db, const std::string &action, const Json &p, const 
 		auto id = field("lanId", 128), place = field("placeId", 128);
 		if (!identifier(id) || !identifier(place))
 			throw bad;
-		auto pem = public_key(field("publicKeyPem", 4096)), url = lan_url(field("lanUrl", 2048));
+		auto pem = normalize_ed25519_public_key(field("publicKeyPem", 4096)), url = lan_url(field("lanUrl", 2048));
 		io::PgValue label;
 		if (p.contains("label"))
 			label = field("label", 128);
@@ -138,6 +113,31 @@ Json registry(io::Database &db, const std::string &action, const Json &p, const 
 	return Json{{"kiosk", kiosk}};
 }
 } // namespace
+std::string normalize_ed25519_public_key(const std::string &pem) {
+	auto invalid = AppError(400, "publicKeyPem must be an SPKI PEM public key");
+	auto text = lapilli::text::js_trim(pem);
+	if (!text.starts_with("-----BEGIN PUBLIC KEY-----") || !text.ends_with("-----END PUBLIC KEY-----") ||
+	    text.find("-----END PUBLIC KEY-----") != text.size() - 24 || text.find('\0') != text.npos)
+		throw invalid;
+	using Buffer = std::unique_ptr<BIO, decltype(&BIO_free)>;
+	Buffer input(BIO_new_mem_buf(text.data(), static_cast<int>(text.size())), BIO_free);
+	if (!input)
+		throw std::bad_alloc();
+	std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(PEM_read_bio_PUBKEY(input.get(), nullptr, nullptr, nullptr),
+	                                                        EVP_PKEY_free);
+	if (!key)
+		throw invalid;
+	if (EVP_PKEY_base_id(key.get()) != EVP_PKEY_ED25519)
+		throw AppError(400, "publicKeyPem must be an Ed25519 public key");
+	Buffer output(BIO_new(BIO_s_mem()), BIO_free);
+	if (!output || PEM_write_bio_PUBKEY(output.get(), key.get()) != 1)
+		throw std::runtime_error("SPKI");
+	char *data = nullptr;
+	auto n = BIO_get_mem_data(output.get(), &data);
+	if (n <= 0)
+		throw std::runtime_error("SPKI");
+	return {data, static_cast<std::size_t>(n)};
+}
 // Require an exact registered audience whenever the project demands onsite MFA.
 std::optional<Json> onsite_requirement(const Json &definition) {
 	if (!definition.contains("onsite_mfa"))

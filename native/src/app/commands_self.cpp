@@ -689,7 +689,7 @@ std::string ilike_contains_pattern(const std::string& query) {
 }
 
 void register_commands(Dispatcher& d) {
-	d.declare_module("profile", "Unknown profile action", true, {});
+	d.declare_module("profile", "Unknown profile action", true);
 	d.add("profile", "get", profile_get);
 	d.add("profile", "set_display_name", profile_set_display_name);
 	d.add("profile", "update", profile_update);
@@ -698,28 +698,28 @@ void register_commands(Dispatcher& d) {
 	d.add("profile", "optout", profile_optout);
 	d.add("profile", "remove_optout", profile_remove_optout);
 
-	d.declare_module("user", "Unknown user action", true, {});
+	d.declare_module("user", "Unknown user action", true);
 	d.add("user", "delete_account", delete_account);
 	d.add("user", "test_account_deletion", user_test_account_deletion);
 	d.add("user", "get", user_get);
 	d.add("user", "search", user_search);
 	d.add("user", "get_profile", user_get_profile);
 
-	d.declare_module("security_event", "Unknown security_event action", false, {});
+	d.declare_module("security_event", "Unknown security_event action", false);
 	d.add("security_event", "list", security_event_list);
 
-	d.declare_module("user_access", "Unknown user_access action", false, {});
+	d.declare_module("user_access", "Unknown user_access action", false);
 	d.add("user_access", "decide", user_access_decide);
 	d.add("user_access", "status", user_access_status);
 	d.add("user_access", "apply", user_access_apply);
 	d.add("user_access", "withdraw", user_access_withdraw);
 	d.add("user_access", "list", user_access_list);
 
-	d.declare_module("login_alert", "Unknown login_alert action", false, {});
+	d.declare_module("login_alert", "Unknown login_alert action", false);
 	d.add("login_alert", "list", alert_list);
 	d.add("login_alert", "remove", [](CommandContext &ctx, const Json &p) { return alert_change(ctx, p, true); });
 	d.add("login_alert", "verify", [](CommandContext &ctx, const Json &p) { return alert_change(ctx, p, false); });
-	d.declare_module("device_session", "Unknown device session action", false, {});
+	d.declare_module("device_session", "Unknown device session action", false);
 	d.add("device_session", "revoke", revoke_device);
 	d.add("device_session", "revoke_all", revoke_all);
 	d.add("device_session", "list", device_session_list);

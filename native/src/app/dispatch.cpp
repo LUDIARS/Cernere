@@ -80,9 +80,8 @@ void Dispatcher::add(const std::string& module, const std::string& action, Comma
 	handlers_[module][action] = std::move(handler);
 }
 
-void Dispatcher::declare_module(const std::string& module, std::string unknown_message, bool append_action,
-                                std::vector<std::string> unported) {
-	specs_[module] = ModuleSpec{std::move(unknown_message), append_action, {unported.begin(), unported.end()}};
+void Dispatcher::declare_module(const std::string& module, std::string unknown_message, bool append_action) {
+	specs_[module] = ModuleSpec{std::move(unknown_message), append_action};
 }
 
 bool Dispatcher::has_module(const std::string& module) const { return handlers_.count(module) != 0; }
@@ -95,26 +94,12 @@ bool Dispatcher::implements(const std::string& module, const std::string& action
 Json Dispatcher::execute(CommandContext& ctx, const std::string& module, const std::string& action, const Json& payload) {
 	const auto m = handlers_.find(module);
 	if (m == handlers_.end()) {
-		// Node 版の既知のモジュールで未移植のものは、未知 (Unknown module) と区別して断る (PORTING.md §4)。
-		static const std::array<std::string_view, 24> node_modules = {
-		    "workload_authority", "device_session", "login_alert", "security_event", "user_access", "account_recovery",
-		    "enterprise", "discord_bot", "organization", "member", "project_definition", "org_project",
-		    "glab_membership", "user", "profile", "managed_project", "oidc_client", "mcp_connector", "mcp_grant",
-		    "mcp_device", "edge_idp", "oidc_keys", "consent", "signup_fields"};
-		for (const auto n : node_modules) {
-			if (n == module) throw AppError(501, "module '" + module + "' is not available in this server build");
-		}
 		throw AppError(400, "Unknown module: " + module);
 	}
 	const auto a = m->second.find(action);
 	if (a == m->second.end()) {
-		const auto spec = specs_.find(module);
-		// Node 版に無いアクションは Node 版と同じ 400。
-		if (spec != specs_.end() && spec->second.unported.count(action) == 0) {
-			throw AppError(400, spec->second.unknown_message + (spec->second.append_action ? ": " + action : std::string()));
-		}
-		// 移植済みモジュールの未移植アクションは 501 で断る。
-		throw AppError(501, "action '" + module + "." + action + "' is not available in this server build");
+		const auto& spec = specs_.at(module);
+		throw AppError(400, spec.unknown_message + (spec.append_action ? ": " + action : std::string()));
 	}
 	return a->second(ctx, payload);
 }
@@ -151,7 +136,7 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
 				throw AppError(403, "This account is waiting for approval. Request access from Cernere.", "approval_required");
 			}
 		}
-		// 未移植の操作では proof を消費しない (execute が 501 で断る)。proof は監査の params に入れない。
+		// 知らない操作では proof を消費しない。proof は監査の params に入れない。
 		if (implements(module, action)) {
 			if (const auto target = ws_proof_target(user_id, module, action, payload)) {
 				if (user_id.empty() || session_id.empty()) throw AppError(403, "Action authentication required");
