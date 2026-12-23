@@ -9,4 +9,15 @@ std::optional<Json> service_consent_gate(AuthDeps &, const Json &auth_user, cons
                                          const std::string &channel, const Json &continuation, bool deliver = true);
 HttpReply consent_route(AuthDeps &, const std::string &action, const std::string &body, const std::string &header,
                         const AuthRequestCtx &);
+// oidc-consent.ts. `subject` is the federation number (empty while nobody has signed in).
+// Display data of the authorize screen, or null while the client's consent_mode is off.
+Json oidc_consent_info(io::Database &, const std::string &client, const std::string &subject);
+// Saves the decision on approval and returns the scopes the client may receive. `recommended` (the choices of the
+// screen) absent = continue with the stored decision; enforce without one is 403 consent_required.
+std::vector<std::string> settle_oidc_consent(io::Database &, io::Redis &, const std::string &client,
+                                             const std::string &subject, const std::vector<std::string> &scope,
+                                             const std::optional<Json> &recommended);
+// Drops the scopes the user has denied. Checked again for every token and userinfo.
+std::vector<std::string> without_denied_scopes(io::Database &, const std::string &client, const std::string &subject,
+                                               const std::vector<std::string> &scope);
 } // namespace cr::app

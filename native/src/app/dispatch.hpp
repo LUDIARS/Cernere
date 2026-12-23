@@ -51,6 +51,7 @@ public:
 	              const std::string& action, const Json& payload, const std::string& proof = {});
 
 private:
+	[[nodiscard]] bool implements(const std::string& module, const std::string& action) const;
 	Json execute(CommandContext& ctx, const std::string& module, const std::string& action, const Json& payload);
 	void write_operation_log(const std::string& user_id, const std::string& session_id, const std::string& method,
 	                         const Json& params, const std::string& status, const std::optional<std::string>& error);

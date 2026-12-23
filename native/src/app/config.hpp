@@ -6,10 +6,12 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/env.hpp"
 #include "core/paseto_keys.hpp"
+#include "core/rsa.hpp"
 #include "core/secret_box.hpp"
 
 namespace cr::app {
@@ -45,6 +47,20 @@ struct Config {
 	std::string aws_region = "ap-northeast-1";
 	std::string aws_ses_from_email;
 	bool mfa_mail_configured = false;
+	/** CERNERE_PUBLIC_URL (末尾の / なし)。外から見えるこのサーバの URL。 */
+	std::string public_url = "http://localhost:8080";
+	/** OIDC の iss と discovery の基準 (既定は public_url)。 */
+	std::string oidc_issuer = "http://localhost:8080";
+	/** CERNERE_OIDC_* の鍵。秘密鍵が無ければ DB の鍵を使う (app/oidc_keys)。 */
+	struct OidcKeyConfig {
+		bool enabled = true; // CERNERE_OIDC_MODE=off で false
+		std::optional<core::rsa::Key> signing;
+		std::string kid = "oidc-1";
+		std::vector<std::pair<std::string, core::rsa::Key>> previous;
+	};
+	OidcKeyConfig oidc_keys;
+	/** MCP client の自己登録を許す redirect の host (CERNERE_MCP_DCR_ALLOWED_HOSTS、無ければ既定の一覧)。 */
+	std::set<std::string> mcp_dcr_hosts{"claude.ai", "chatgpt.com", "localhost", "127.0.0.1"};
 };
 
 /** 環境変数から読む。足りない・不正なら core::ConfigError (起動を拒否する)。 */

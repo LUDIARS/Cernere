@@ -92,6 +92,8 @@ add_library(cr_core STATIC
   src/core/env.cpp
   src/core/jwt.cpp
   src/core/webauthn.cpp
+  src/core/rsa.cpp
+  src/core/mcp_challenge.cpp
   src/core/paseto.cpp
   src/core/paseto_keys.cpp
   src/core/bcrypt.cpp
@@ -140,6 +142,14 @@ add_library(cr_app STATIC
   src/app/federation.cpp
   src/app/consent.cpp
   src/app/consent_flow.cpp
+  src/app/action_policy.cpp
+  src/app/enterprise_policy.cpp
+  src/app/oidc_scopes.cpp
+  src/app/oidc_keys.cpp
+  src/app/oidc_clients.cpp
+  src/app/oidc.cpp
+  src/app/oidc_http.cpp
+  src/app/mcp.cpp
   src/app/signup_fields.cpp
   src/app/project_profile.cpp
   src/app/project_data.cpp
@@ -178,14 +188,14 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
   target_link_libraries(cr_ses_mock PUBLIC cr_ses portus::portus)
   cr_target(cr_ses_mock)
   # 外部サービスに繋がないテスト。
-  foreach(name app_consent core_webauthn core_jwt core_paseto core_bcrypt core_secret_box core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry app_ws_inbox app_auth_http app_auth_code app_mfa app_commands)
+  foreach(name app_consent app_oidc core_webauthn core_jwt core_paseto core_bcrypt core_secret_box core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry app_ws_inbox app_auth_http app_auth_code app_mfa app_commands)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     cr_target(${name}_tests)
     add_test(NAME cernere.${name}_tests COMMAND ${name}_tests)
   endforeach()
   # 実際の Redis / Postgres を使うテスト。CR_TEST_REDIS_URL / CR_TEST_DATABASE_URL が無ければ skip (77)。
-  foreach(name live_redis live_pg live_ws live_http)
+  foreach(name live_redis live_pg live_ws live_http live_oidc)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     cr_target(${name}_tests)

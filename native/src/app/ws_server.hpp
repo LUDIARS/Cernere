@@ -15,6 +15,7 @@
 #include "app/config.hpp"
 #include "app/mfa.hpp"
 #include "app/dispatch.hpp"
+#include "app/oidc_keys.hpp"
 #include "app/project_dispatch.hpp"
 #include "app/project_registry.hpp"
 #include "app/session_registry.hpp"
@@ -54,6 +55,8 @@ struct ServerDeps {
 	ProjectDispatcher& project_dispatcher;
 	/** MFA と端末確認のメールを送る。未設定なら送信不可。 */
 	MailSender mail = {};
+	/** OIDC の署名鍵。未設定なら OIDC / MCP の経路はすべて 503 oidc_disabled。 */
+	const OidcKeys* oidc_keys = nullptr;
 };
 
 class WsServer {

@@ -11,6 +11,7 @@
 
 #include "app/auth_http.hpp"
 #include "app/mfa.hpp"
+#include "app/oidc_http.hpp"
 #include "core/client_ip.hpp"
 #include "core/time.hpp"
 #include "lapilli/http/common.hpp"
@@ -196,11 +197,25 @@ void handle_auth(const std::shared_ptr<WsServer::Impl>& server, Request&& reques
 	});
 }
 
+void handle_oidc_request(const std::shared_ptr<WsServer::Impl>& server, Request&& request, const lapilli::http::Responder& responder) {
+	auto shared = std::make_shared<Request>(std::move(request));
+	asio::post(server->pool(), [server, shared, responder] {
+		static const OidcKeys disabled;
+		auto& deps = server->deps;
+		oidc::Provider provider{deps.db, deps.redis, deps.config, deps.oidc_keys != nullptr ? *deps.oidc_keys : disabled};
+		responder.send(handle_oidc(provider, deps.sessions, *shared));
+	});
+}
+
 } // namespace
 
 void handle_request(const std::shared_ptr<WsServer::Impl>& server, Request&& request, lapilli::http::Responder responder) {
 	if (request.upgrade) {
 		handle_upgrade(server, std::move(request), std::move(responder));
+		return;
+	}
+	if (is_oidc_path(request)) {
+		handle_oidc_request(server, std::move(request), responder);
 		return;
 	}
 	if (auto action = routed_action(request)) {
