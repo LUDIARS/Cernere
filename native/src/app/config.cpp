@@ -110,11 +110,16 @@ std::optional<int> read_redis_db(const core::EnvSource& env) {
 	return std::stoi(value);
 }
 
+bool read_is_development(const core::EnvSource& env) {
+	const std::string e = app_env(env);
+	return e.empty() || e == "development" || e == "dev";
+}
+
 Config load_config(const core::EnvSource& env) {
 	Config c;
 	const std::string e = app_env(env);
 	c.is_production = e == "production" || e == "prod";
-	c.is_development = !c.is_production && (e.empty() || e == "development" || e == "dev");
+	c.is_development = read_is_development(env);
 	c.device_sessions_enabled = core::env_bool(env, "CERNERE_DEVICE_SESSIONS_ENABLED");
 	c.database_url = core::env_string(env, "DATABASE_URL", std::string("postgres://cernere:cernere@localhost:5432/cernere"));
 	c.redis_url = core::env_string(env, "REDIS_URL", std::string("redis://127.0.0.1:6379"));

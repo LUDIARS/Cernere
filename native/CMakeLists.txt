@@ -154,6 +154,7 @@ add_library(cr_app STATIC
   src/app/oauth_link.cpp
   src/app/notify.cpp
   src/app/glab.cpp
+  src/app/operator_tools.cpp
   src/app/vob.cpp
   src/app/workload.cpp
   src/app/workload_listener.cpp
@@ -199,19 +200,24 @@ target_link_libraries(cernere-migrate PRIVATE cr_app)
 cr_target(cernere-migrate)
 set_target_properties(cernere-migrate PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
+add_executable(cernere-admin src/app/admin_main.cpp)
+target_link_libraries(cernere-admin PRIVATE cr_ses)
+cr_target(cernere-admin)
+set_target_properties(cernere-admin PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
 if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
   add_library(cr_ses_mock OBJECT tests/ses_mock.cpp)
   target_link_libraries(cr_ses_mock PUBLIC cr_ses portus::portus)
   cr_target(cr_ses_mock)
   # 外部サービスに繋がないテスト。
-  foreach(name app_consent app_oidc app_external app_glab app_logging app_notify_vob app_workload core_webauthn core_jwt core_paseto core_bcrypt core_secret_box core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry app_ws_inbox app_auth_http app_auth_code app_mfa app_commands)
+  foreach(name app_consent app_oidc app_external app_glab app_logging app_notify_vob app_operator app_workload core_webauthn core_jwt core_paseto core_bcrypt core_secret_box core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry app_ws_inbox app_auth_http app_auth_code app_mfa app_commands)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     cr_target(${name}_tests)
     add_test(NAME cernere.${name}_tests COMMAND ${name}_tests)
   endforeach()
   # 実際の Redis / Postgres を使うテスト。CR_TEST_REDIS_URL / CR_TEST_DATABASE_URL が無ければ skip (77)。
-  foreach(name live_redis live_pg live_ws live_http live_oidc live_external live_glab live_notify_vob live_workload)
+  foreach(name live_redis live_pg live_ws live_http live_oidc live_external live_glab live_notify_vob live_operator live_workload)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     cr_target(${name}_tests)
@@ -223,6 +229,7 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
   foreach(name live_http live_ws app_external)
     target_link_libraries(${name}_tests PRIVATE cr_ses_mock)
   endforeach()
+  target_link_libraries(live_operator_tests PRIVATE cr_ses)
   # Portus caches credentials per process. Keep providers and failure cases independent.
   add_executable(app_ses_tests tests/app_ses_tests.cpp)
   target_link_libraries(app_ses_tests PRIVATE cr_ses_mock Lapilli::test_main)

@@ -2,6 +2,7 @@
 // Redis 上のセッションと利用者の状態 (server/src/redis.ts)。JSON の形は Node 版と同じなので、
 // 並行稼働中は Node 版と C++ 版が互いのセッションを読める。
 
+#include <functional>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -50,7 +51,11 @@ public:
 
 	void set_user_state(const UserFullState& state);
 	std::optional<UserFullState> get_user_state(const std::string& user_id);
-	void update_user_state_field(const std::string& user_id, const std::string& state);
+	/**
+	 * 接続が切れた利用者を session_expired にする。still_online が真の間は変えない。
+	 * 切断と同時に始まった接続の記録を、読んでから書くまでの間に上書きしない。
+	 */
+	void expire_user_state(const std::string& user_id, const std::function<bool()>& still_online);
 	void update_last_ping(const std::string& user_id, double ts);
 
 	/** checkRateLimit: 上限を超えたら AppError(429)。 */
@@ -68,6 +73,9 @@ public:
 	io::Redis& redis() { return redis_; }
 
 private:
+	/** 記録が from のままなら to に替える。 */
+	bool replace_user_state(const std::string& user_id, const std::string& from, const std::string& to);
+
 	io::Redis& redis_;
 	io::Database& db_;
 	const Config& config_;

@@ -27,6 +27,11 @@ lapilli::json::JsonLimits stored_limits() {
 	return limits;
 }
 
+std::optional<UserFullState> parse_user_state(const std::optional<std::string>& raw) {
+	const auto doc = raw ? lapilli::json::try_parse(*raw, stored_limits()) : std::nullopt;
+	return doc ? UserFullState::from_json(*doc) : std::nullopt;
+}
+
 } // namespace
 
 std::string random_uuid() {
@@ -134,25 +139,31 @@ void SessionStore::set_user_state(const UserFullState& state) {
 }
 
 std::optional<UserFullState> SessionStore::get_user_state(const std::string& user_id) {
-	const auto raw = redis_.get("ustate:" + user_id);
-	if (!raw) return std::nullopt;
-	auto doc = lapilli::json::try_parse(*raw, stored_limits());
-	if (!doc) return std::nullopt;
-	return UserFullState::from_json(*doc);
+	return parse_user_state(redis_.get("ustate:" + user_id));
 }
 
-void SessionStore::update_user_state_field(const std::string& user_id, const std::string& state) {
-	if (auto current = get_user_state(user_id)) {
-		current->state = state;
-		set_user_state(*current);
-	}
+bool SessionStore::replace_user_state(const std::string& user_id, const std::string& from, const std::string& to) {
+	return redis_.eval("if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end; redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]); return 1", {"ustate:" + user_id},
+	                   {from, to, std::to_string(session_ttl_secs)})
+	           .integer == 1;
+}
+
+void SessionStore::expire_user_state(const std::string& user_id, const std::function<bool()>& still_online) {
+	const auto raw = redis_.get("ustate:" + user_id);
+	auto state = parse_user_state(raw);
+	if (!state || still_online()) return;
+	state->state = "session_expired";
+	const auto expired = lapilli::json::stringify(state->to_json());
+	// 新しい接続は、登録してから自分の記録を書く。書いた後ならここで食い違い、登録だけ済んでいれば次で分かる。
+	if (replace_user_state(user_id, *raw, expired) && still_online()) replace_user_state(user_id, expired, *raw);
 }
 
 void SessionStore::update_last_ping(const std::string& user_id, double ts) {
-	if (auto current = get_user_state(user_id)) {
-		current->last_ping_at = ts;
-		set_user_state(*current);
-	}
+	const auto raw = redis_.get("ustate:" + user_id);
+	auto state = parse_user_state(raw);
+	if (!state) return;
+	state->last_ping_at = ts;
+	replace_user_state(user_id, *raw, lapilli::json::stringify(state->to_json()));
 }
 
 void SessionStore::check_rate_limit(const std::string& key, std::int64_t max_requests, std::int64_t window_secs) {

@@ -408,6 +408,38 @@ LAPILLI_TEST("relay: a detached founder still reaches its former federation (sam
 	LAPILLI_CHECK(got["payload"] == 7);
 }
 
+LAPILLI_TEST("a disconnect does not expire a connection that starts at the same moment") {
+	auto& w = world();
+	const std::string user = app::random_uuid();
+	const auto connected = [&](const std::string& session) {
+		app::UserFullState state;
+		state.user_id = user;
+		state.session_id = session;
+		w.sessions->set_user_state(state);
+	};
+	const auto now = [&] {
+		const auto state = w.sessions->get_user_state(user).value();
+		return state.session_id + " " + state.state;
+	};
+	w.sessions->expire_user_state(user, [] { return false; }); // 記録が無い
+	LAPILLI_CHECK(!w.sessions->get_user_state(user));
+	connected("old");
+	w.sessions->expire_user_state(user, [] { return true; });
+	LAPILLI_CHECK_EQ(now(), std::string("old logged_in"));
+	// 在席を見た直後に、新しい接続が記録を書いた。
+	w.sessions->expire_user_state(user, [&] { connected("new"); return false; });
+	LAPILLI_CHECK_EQ(now(), std::string("new logged_in"));
+	// 同じセッションで繋ぎ直し、登録だけが先に済んだ。
+	int asked = 0;
+	w.sessions->expire_user_state(user, [&] { return asked++ > 0; });
+	LAPILLI_CHECK_EQ(now(), std::string("new logged_in"));
+	w.sessions->expire_user_state(user, [] { return false; });
+	LAPILLI_CHECK_EQ(now(), std::string("new session_expired"));
+	w.sessions->update_last_ping(user, 5);
+	LAPILLI_CHECK(now() == "new session_expired" && w.sessions->get_user_state(user)->last_ping_at == 5);
+	LAPILLI_CHECK(w.redis.command({"TTL", "ustate:" + user}).integer > 600'000);
+}
+
 LAPILLI_TEST("reconnect with session id, and revocation closes with 1008") {
 	auto& w = world();
 	Client first;
@@ -1919,8 +1951,19 @@ LAPILLI_TEST("/auth managed_project: admin registration, atomic validation, coll
 	auto history = request(root, "managed_project", "definition_history", Json{{"key", "Livews-proj"}}).at("payload");
 	LAPILLI_CHECK(history.size() == 1 && history.dump().find(secret) == std::string::npos);
 	LAPILLI_CHECK(w.db.query("SELECT 1 FROM operation_logs WHERE params::text LIKE $1", {"%" + secret + "%"}).empty());
-	w.db.query("UPDATE managed_projects SET is_active=false WHERE key='Livews-proj'");
-	LAPILLI_CHECK(error_of(run()).find("reactivation") != std::string::npos);
+	// 無効にした project の再登録は、資格情報と保存済みの列を変えずに有効へ戻し、定義は丸ごと置き換える。
+	w.db.query(R"(UPDATE managed_projects SET is_active=false,description='old',
+	              schema_definition=schema_definition||'{"endpoint":{"url":"https://old.test","same_server":false}}' WHERE key='Livews-proj')");
+	data["project"] = Json{{"key", "Livews-proj"}, {"name", "Again"}};
+	data["user_data"]["columns"] = Json{{"extra", Json{{"type", "integer"}, {"module", "core"}}}};
+	LAPILLI_CHECK(error_of(request(ordinary, "managed_project", "register", data)) == "System admin required");
+	LAPILLI_CHECK((run().at("payload") == Json{{"message", "Project reactivated"}, {"key", "Livews-proj"}, {"columnsAdded", {"extra"}}}));
+	const auto again = w.db.query("SELECT client_id,client_secret_hash,is_active::text,name,description,schema_definition::text FROM managed_projects WHERE key='Livews-proj'");
+	LAPILLI_CHECK(again.rows[0][0] == client && again.rows[0][1] == row.rows[0][0] && again.rows[0][2] == "true" && again.rows[0][3] == "Again" && again.rows[0][4] == "");
+	const auto definition = Json::parse(*again.rows[0][5]);
+	LAPILLI_CHECK(!definition.contains("endpoint") && definition.at("user_data").at("columns").size() == 1);
+	LAPILLI_CHECK(w.db.query("SELECT note, extra FROM project_data_livews_proj_2").empty());
+	LAPILLI_CHECK(error_of(run()) == "Project 'Livews-proj' already exists");
 }
 
 LAPILLI_TEST("login_alert: scoped Google start through SES, failure cleanup and one-time verification") {

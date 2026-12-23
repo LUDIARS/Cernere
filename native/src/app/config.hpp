@@ -16,6 +16,9 @@
 
 namespace cr::app {
 
+/** NODE_ENV などから決まる、開発時の緩い規則を使うか。 */
+bool read_is_development(const core::EnvSource& env);
+
 /** workload 専用の TLS の待受 (CERNERE_TLS_CERT_FILE・CERNERE_TLS_KEY_FILE・CERNERE_WORKLOAD_TLS_PORT)。 */
 struct WorkloadTls {
 	std::string cert_file, key_file;

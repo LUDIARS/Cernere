@@ -113,12 +113,10 @@ void WsSession::on_close_task() {
 	server_->deps.registry.unregister(id_.session_id);
 	core::log::info("[ws] disconnect user=" + id_.user_id + " sid=" + id_.session_id);
 	// ustate は利用者 1 つの鍵なので、他に生きているセッションがあれば落とさない。
-	if (!server_->deps.registry.is_online(id_.user_id)) {
-		try {
-			server_->deps.sessions.update_user_state_field(id_.user_id, "session_expired");
-		} catch (const std::exception& e) {
-			core::log::error(std::string("[ws] update_user_state failed: ") + e.what());
-		}
+	try {
+		server_->deps.sessions.expire_user_state(id_.user_id, [this] { return server_->deps.registry.is_online(id_.user_id); });
+	} catch (const std::exception& e) {
+		core::log::error(std::string("[ws] update_user_state failed: ") + e.what());
 	}
 }
 
