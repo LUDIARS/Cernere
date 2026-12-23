@@ -549,8 +549,8 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | 0 | 調査・棚卸し (この文書)・ビルド基盤 (CMake・Lapilli・Lorica)・テスト枠 | ✅ |
 | 1 | 設定・JWT HS256・Redis (RESP2)・libpq プール・migration ランナー (`cernere-migrate`)・`/auth` WS の接続 / ping・pong / ゲスト枠 / relay / dispatch の骨組み・`operation_logs`・`/health`・404 | ✅ (このコミット) |
 | 2 | ✅ PASETO v4.public (署名 + 検証 + 鍵の読み込み・入れ替え)・✅ bcrypt・`/api/auth/*` (✅ register・✅ login・✅ refresh・✅ logout・✅ verify・✅ me・✅ `/.well-known/cernere-public-key`・✅ service-token・✅ project-token (onsite MFA の project を除く)・✅ project-launch-credential・✅ exchange/self・✅ code/exchange)・✅ secret-box・MFA (✅ TOTP・✅ メールの照合 (送信は 3)・✅ REST・✅ ゲストの昇格。composite は composite-ws と一緒に 3)・`/ws/project` (✅ 接続・認証・4001・verify_token)・一般の `/auth` モジュール (✅ profile・✅ user (delete_account を除く)・✅ security_event・✅ user_access (decide を除く)・✅ device_session.list・✅ project_definition・✅ org_project・✅ managed_project の読み出し) | ✅ (consent・federation・passkey を土台にする部分は 3 へ移した: `/ws/project` の残りのコマンド・composite の MFA・端末セッション) |
-| 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・端末セッション (`/api/auth/device/*` と `deviceId` つきのトークン)・`/ws/project` の残りのコマンド・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent (と、その上に立つ `/api/auth/exchange`・`/api/auth/service/*`)・identity / face・onsite / venue・composite-ws・メール (Portus + SES)・OAuth 連携・管理モジュール | 進行中 (WebAuthn 基盤・通常の登録 / ログイン・一覧 / 削除・action proof・MFA 管理済み。browser 端末・ペアリング・管理者復旧・本人用 QR 復旧・composite-ws と公開 MFA・service・連携・顔の同意・project WS・OIDC と MCP OAuth は §3 と §4 の範囲まで) |
-| 4 | VOB (Discord)・GLab (GitHub App / webhook)・workload の TLS 待受・enterprise (Cloudflare Access)・通知の outbox と定期処理・Vestigium C++・切り替えと Node 版の撤去 | 進行中 (enterprise・通知・VOB・GLab・workload・Vestigium は済。切り替えと撤去は K.M. の判断) |
+| 3 | WebAuthn (CBOR・COSE・passkey 全経路・action proof)・端末セッション (`/api/auth/device/*` と `deviceId` つきのトークン)・`/ws/project` の残りのコマンド・OIDC プロバイダ (RS256・JWKS・MCP OAuth)・federation・consent (と、その上に立つ `/api/auth/exchange`・`/api/auth/service/*`)・identity / face・onsite / venue・composite-ws・メール (Portus + SES)・OAuth 連携・管理モジュール | ✅ パスキーの一括出力 (§5.3 の判断待ち) を除く (WebAuthn 基盤・通常の登録 / ログイン・一覧 / 削除・action proof・MFA 管理済み。browser 端末・ペアリング・管理者復旧・本人用 QR 復旧・composite-ws と公開 MFA・service・連携・顔の同意・project WS・OIDC と MCP OAuth は §3 と §4 の範囲まで) |
+| 4 | VOB (Discord)・GLab (GitHub App / webhook)・workload の TLS 待受・enterprise (Cloudflare Access)・通知の outbox と定期処理・Vestigium C++・切り替えと Node 版の撤去 | ✅ 移植の分 (enterprise・通知・VOB・GLab・workload・Vestigium・運用の道具)。切り替えと撤去は K.M. の判断 |
 
 各段階で、対応する vitest のテストを ctest に移す (段階 1 で移したものは §5.1)。
 
@@ -738,6 +738,19 @@ Portus の `fetch` のみをテスト用定義に差し替える。実 IMDS・�
    残る違い (§4) のうち、使っている経路に当たるものを先に確かめる。
 3. 段階ごとに vitest の同等テストと ctest が両方通ることを確かめてから、振り分けを広げる。
 4. 全経路が移ったら Node 版を止め、`server/` を撤去する (別 PR、人間の判断)。
+
+### 6.1 切り替える前に要ること
+
+- **動かす場所**: Linux だけ (§7-10)。C++ 版の配布の形 (コンテナの image など) はまだ作っていない。
+- **設定**: 名前は Node 版と同じ。`CERNERE_SMTP_*`・`CERNERE_MAIL_FROM`・`CERNERE_DEV_LOG` は読まない。メールは `AWS_SES_ENABLED`・`AWS_SES_FROM_EMAIL`・
+  `AWS_REGION` と §7-4 の資格情報で SES へ送る。無ければメールでの確認は使えない。
+- **migration**: 起動時に適用しない。`cernere-migrate` を先に流す。
+- **鍵**: PASETO・OIDC・`CERNERE_SECRET_KEY`・`CERNERE_AUTH_SESSION_KEY`・`CERNERE_RECOVERY_CODE_KEY` は Node 版と同じ値を渡す。配布と更新の担当を決める。
+- **workload の待受**: 証明書と鍵 (`CERNERE_TLS_CERT_FILE`・`CERNERE_TLS_KEY_FILE`) と、つながる側の確認。TLS 1.2 以上だけを受ける。
+- **呼び出し元の向け替え**: Excubitor の起動の定義、`server/scripts/` を呼ぶ手順、`scripts/site/*-data.mjs` を `cernere-admin` に。
+- **実物との往復を 1 回ずつ**: GitHub・Google・Discord のログイン / 連携 (登録済みの redirect URI)、Discord の Bot と Interactions Endpoint、
+  GLab の GitHub App と webhook、Cloudflare Access、SES の到達、Excubitor の Vault。
+- **途中の手続き**: 最長 600 秒の要求が残る。切り替えの前後で同じ Redis を使えば続きを読める (版の違うものは再申請)。
 
 ## 7. 人間の判断が要ること
 
