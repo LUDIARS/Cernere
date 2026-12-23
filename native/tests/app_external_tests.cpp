@@ -4,6 +4,7 @@
 #include <thread>
 
 #include "app/edge_login.hpp"
+#include "app/enterprise_session.hpp"
 #include "app/google_oidc.hpp"
 #include "core/rs256.hpp"
 #include "external_fixture.hpp"
@@ -212,4 +213,27 @@ LAPILLI_TEST("外への通信は https だけで、時間と大きさの上限�
 	}
 	LAPILLI_CHECK(refused && !seen);
 	test::mock_fetch = nullptr;
+}
+
+LAPILLI_TEST("企業認証の assertion は Node 版と同じものだけを通す") {
+	const auto& data = test::external_data();
+	for (const auto& sample : data.at("enterprise")) {
+		test::FakeNetwork network;
+		network.on(edge_certs(), 200, Json{{"keys", Json::array({data.at("edgeJwk")})}});
+		app::External external(network.outbound());
+		const auto& c = sample.at("connection");
+		app::enterprise::Connection connection;
+		connection.team_domain = c.at("teamDomain").get<std::string>();
+		connection.audience = c.at("audience").get<std::string>();
+		connection.revision = c.at("revision").get<std::string>();
+		connection.require_mfa = c.at("requireMfa").get<bool>();
+		connection.max_authentication_age = c.at("maxAuthenticationAge").get<std::int64_t>();
+		const Json got = outcome([&] {
+			const auto a = app::enterprise::verify_cloudflare(external, connection, sample.at("token").get<std::string>(), data.at("now").get<std::int64_t>());
+			return Json{{"subject", a.subject}, {"userId", a.user_id}, {"authTime", a.auth_time}, {"amr", a.amr}, {"expiresAt", a.expires_at},
+			            {"issuedAt", a.issued_at}, {"authenticationRevision", a.revision}};
+		});
+		const auto name = sample.at("name").get<std::string>() + " ";
+		LAPILLI_CHECK_EQ(name + lapilli::json::stringify(got), name + lapilli::json::stringify(expected(sample)));
+	}
 }

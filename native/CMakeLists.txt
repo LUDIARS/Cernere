@@ -144,7 +144,9 @@ add_library(cr_app STATIC
   src/app/consent.cpp
   src/app/consent_flow.cpp
   src/app/action_policy.cpp
+  src/app/enterprise_admin.cpp
   src/app/enterprise_policy.cpp
+  src/app/enterprise_session.cpp
   src/app/signing_keys.cpp
   src/app/google_oidc.cpp
   src/app/oauth_link.cpp

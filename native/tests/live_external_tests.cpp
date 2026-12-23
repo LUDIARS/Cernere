@@ -13,6 +13,7 @@
 
 #include "app/auth_code.hpp"
 #include "app/edge_login.hpp"
+#include "app/enterprise_session.hpp"
 #include "app/google_oidc.hpp"
 #include "app/passkey.hpp"
 #include "app/ws_server.hpp"
@@ -739,4 +740,260 @@ LAPILLI_TEST("来なくなった人の一覧と、メールを復唱させる削
 	LAPILLI_CHECK_EQ(purge(old, " OLD@example.co.jp "), std::string("ok"));
 	LAPILLI_CHECK_EQ(w.column(old, "id"), std::string("(gone)"));
 	LAPILLI_CHECK(w.db.query("SELECT 1 FROM edge_identities WHERE email = 'old@example.co.jp'").empty());
+}
+
+// ── 企業認証 ──
+
+namespace {
+
+const std::string org = "0f0f0f0f-0000-4000-8000-000000000001";
+const std::string cf_subject = "55555555-0000-4000-8000-000000000005";
+const std::string callback_uri = "https://" + team + "/cdn-cgi/access/callback";
+
+Json settings(const Json& patch = Json::object()) {
+	Json p{{"projectKey", hub}, {"organizationId", org}, {"oidcClientId", "sso-client"}, {"teamDomain", team}, {"audience", std::string(64, 'a')}, {"requireMfa", true},
+	       {"maxAuthenticationAge", 3600}, {"maxSessionSeconds", 600}, {"isActive", true}, {"expectedRevision", nullptr}};
+	p.update(patch);
+	return p;
+}
+
+Json admin_command(const std::string& action, const Json& payload, const std::string& resource = {}) {
+	return world().command(admin, "enterprise", action, payload, resource);
+}
+std::string admin_refusal(const std::string& action, const Json& payload, const std::string& resource = {}) {
+	return refusal([&] { admin_command(action, payload, resource); });
+}
+
+/** 組織 (alice が一員)・OIDC client・有効な接続を置き直し、接続の版を返す。 */
+std::string connect(const Json& patch = Json::object()) {
+	auto& w = world();
+	w.db.query("DELETE FROM enterprise_connections");
+	w.db.query("DELETE FROM organizations WHERE id = $1", {org});
+	w.db.query("DELETE FROM oidc_clients WHERE client_id = 'sso-client'");
+	w.db.query("INSERT INTO organizations (id, name, slug, created_by) VALUES ($1, 'Corp', 'corp', $2)", {org, admin});
+	w.db.query("INSERT INTO organization_members (organization_id, user_id, role, joined_at) VALUES ($1, $2, 'member', now() - interval '1 day')", {org, alice});
+	w.db.query("INSERT INTO oidc_clients (client_id, client_secret_hash, name, redirect_uris) VALUES ('sso-client', 'x', 'SSO', $1::jsonb)",
+	           {lapilli::json::stringify(Json::array({callback_uri}))});
+	w.redis.command({"DEL", "ratelimit:enterprise-login:" + hub});
+	w.network.on(cf_certs, 200, w.jwks());
+	return admin_command("save_connection", settings(patch), hub).at("revision").get<std::string>();
+}
+
+Json project_command(const std::string& action, const Json& payload, const std::string& project = hub) {
+	auto& w = world();
+	app::ProjectCommandContext ctx{project, w.db, w.config, w.projects, w.redis, {}, &w.external};
+	return w.project_dispatcher.dispatch(ctx, "enterprise", action, payload);
+}
+std::string project_refusal(const std::string& action, const Json& payload, const std::string& project = hub) {
+	return refusal([&] { project_command(action, payload, project); });
+}
+
+/** Access が alice のログインを中継した assertion。 */
+std::string sso_assertion(const std::string& revision, const Json& patch = Json::object()) {
+	auto& w = world();
+	Json facts{{"amr", Json::array({"pop", "mfa"})}, {"auth_time", core::now_ms() / 1000 - 5}, {"cr_auth_revision", std::stoll(w.column(alice, "mfa_revision"))},
+	           {"cr_user_id", alice}, {"cr_connection_revision", revision}};
+	facts.update(patch);
+	return w.sign(Json{{"iss", "https://" + team}, {"aud", Json::array({std::string(64, 'a')})}, {"sub", cf_subject}, {"type", "app"}, {"custom", facts}});
+}
+
+/** 対応付けまで済ませてログインし、応答を返す。 */
+Json sso_login(const std::string& revision) {
+	admin_command("save_identity", Json{{"projectKey", hub}, {"userId", alice}, {"cloudflareSubject", cf_subject}, {"isActive", true}}, hub + ":" + alice);
+	return project_command("login", Json{{"assertion", sso_assertion(revision)}});
+}
+Json with_token(const Json& login) { return Json{{"enterpriseToken", login.at("enterpriseToken")}}; }
+
+} // namespace
+
+LAPILLI_TEST("企業接続の入力の検査は Node 版と同じ") {
+	connect();
+	auto& w = world();
+	for (const auto& sample : test::external_data().at("connectionInputs")) {
+		const auto& payload = sample.at("payload");
+		const auto refused = admin_refusal("save_connection", payload, hub);
+		// 登録の無い組織・client なので、形の合うものはその先の 409 / 400 で止まる。
+		if (sample.contains("error")) {
+			const auto* key = payload.contains("projectKey") ? &payload.at("projectKey") : nullptr;
+			if (key == nullptr || *key != hub) continue; // 確認 (proof) の対象が合わないので先に断る
+			LAPILLI_CHECK_EQ(refused, "400 " + sample.at("error").get<std::string>());
+		} else {
+			LAPILLI_CHECK_EQ(refused, std::string("409 Connection changed. Reload before saving."));
+		}
+	}
+	for (const auto& sample : test::external_data().at("identityInputs")) {
+		const auto& payload = sample.at("payload");
+		if (!payload.contains("projectKey") || !payload.contains("userId")) continue;
+		const auto refused = admin_refusal("save_identity", payload, hub + ":" + payload.at("userId").get<std::string>());
+		LAPILLI_CHECK_EQ(refused, std::string(sample.at("ok") == true ? "400 Add this user to the organization first" : "400 Select a user and the Cloudflare subject UUID"));
+	}
+	LAPILLI_CHECK_EQ(w.db.query("SELECT 1 FROM enterprise_connections").size(), std::size_t{1});
+}
+
+LAPILLI_TEST("企業接続の保存は管理者・確認・版・登録済みの callback を求める") {
+	auto& w = world();
+	const auto revision = connect();
+	LAPILLI_CHECK_EQ(refusal([&] { w.command(alice, "enterprise", "list", Json::object()); }), std::string("403 System admin required"));
+	LAPILLI_CHECK_EQ(admin_refusal("save_connection", settings()).substr(0, 4), std::string("403 "));
+	LAPILLI_CHECK_EQ(admin_refusal("nope", Json::object()), std::string("400 Unknown enterprise administration action"));
+	LAPILLI_CHECK_EQ(admin_refusal("save_connection", settings(), hub), std::string("409 Connection changed. Reload before saving."));
+	const std::string unregistered = "400 Select a registered organization, project, and OIDC client with the exact Cloudflare callback";
+	LAPILLI_CHECK_EQ(admin_refusal("save_connection", settings(Json{{"expectedRevision", revision}, {"teamDomain", "other.cloudflareaccess.com"}}), hub), unregistered);
+	LAPILLI_CHECK_EQ(admin_refusal("save_connection", settings(Json{{"expectedRevision", revision}, {"organizationId", cf_subject}}), hub), unregistered);
+	w.db.query("UPDATE oidc_clients SET is_active = false WHERE client_id = 'sso-client'");
+	LAPILLI_CHECK_EQ(admin_refusal("save_connection", settings(Json{{"expectedRevision", revision}}), hub), std::string("400 Activate the project and OIDC client first"));
+	w.db.query("UPDATE oidc_clients SET is_active = true WHERE client_id = 'sso-client'");
+	const auto saved = admin_command("save_connection", settings(Json{{"expectedRevision", revision}, {"maxSessionSeconds", 120}}), hub);
+	LAPILLI_CHECK(saved.at("revision") != revision && saved.at("maxSessionSeconds") == 120 && saved.at("requireMfa") == true && saved.size() == 11);
+
+	const auto listed = admin_command("list", Json::object());
+	std::string keys;
+	for (const auto& [key, value] : listed.items()) keys += key + " ";
+	LAPILLI_CHECK_EQ(keys, std::string("connections identities organizations projects clients members suggestions "));
+	LAPILLI_CHECK(listed.at("connections") == Json::array({saved}));
+	LAPILLI_CHECK(listed.at("members") == Json::array({Json{{"organizationId", org}, {"userId", alice}, {"name", w.column(alice, "display_name")}, {"role", "member"}}}));
+	const Json client{{"clientId", "sso-client"}, {"name", "SSO"}, {"redirectUris", Json::array({callback_uri})}, {"isActive", true}};
+	const auto& clients = listed.at("clients");
+	LAPILLI_CHECK(std::find(clients.begin(), clients.end(), client) != clients.end());
+}
+
+LAPILLI_TEST("team が変わったら、前の対応付けを持ち込まない") {
+	auto& w = world();
+	const auto revision = connect();
+	sso_login(revision);
+	w.db.query("INSERT INTO enterprise_identity_suggestions (project_key, subject_hash, user_id) VALUES ($1, repeat('b', 64), $2)", {hub, alice});
+	const auto count = [&] { return w.db.query("SELECT 1 FROM enterprise_identities").size() + w.db.query("SELECT 1 FROM enterprise_identity_suggestions").size(); };
+	const auto same = admin_command("save_connection", settings(Json{{"expectedRevision", revision}}), hub).at("revision").get<std::string>();
+	LAPILLI_CHECK_EQ(count(), std::size_t{2});
+	w.db.query("UPDATE oidc_clients SET redirect_uris = '[\"https://new.cloudflareaccess.com/cdn-cgi/access/callback\"]' WHERE client_id = 'sso-client'");
+	admin_command("save_connection", settings(Json{{"expectedRevision", same}, {"teamDomain", "new.cloudflareaccess.com"}}), hub);
+	LAPILLI_CHECK_EQ(count(), std::size_t{0});
+}
+
+LAPILLI_TEST("対応付けの無いログインは提案だけを残し、管理者が確定すると通る") {
+	auto& w = world();
+	const auto revision = connect();
+	const std::string unassigned = "403 Cloudflare identity has not been assigned to an active organization member";
+	// 組織の外の人は提案にもしない。
+	LAPILLI_CHECK_EQ(project_refusal("login", Json{{"assertion", sso_assertion(revision, Json{{"cr_user_id", bob}})}}), unassigned);
+	LAPILLI_CHECK(admin_command("list", Json::object()).at("suggestions").empty());
+	LAPILLI_CHECK_EQ(project_refusal("login", Json{{"assertion", sso_assertion(revision)}}), unassigned);
+	LAPILLI_CHECK_EQ(project_refusal("login", Json{{"assertion", sso_assertion(revision)}}), unassigned);
+	const auto suggestions = admin_command("list", Json::object()).at("suggestions");
+	const auto digest = lapilli::crypto::sha256_hex(cf_subject);
+	LAPILLI_CHECK(suggestions.size() == 1 && suggestions.at(0).at("userId") == alice && suggestions.at(0).at("subjectHash") == digest);
+	const auto accept = [&](const std::string& user, const std::string& hash) {
+		return admin_refusal("accept_suggestion", Json{{"projectKey", hub}, {"userId", user}, {"subjectHash", hash}}, "");
+	};
+	LAPILLI_CHECK_EQ(accept(alice, digest).substr(0, 4), std::string("403 ")); // 確認が要る
+	const auto accept_with_proof = [&](const std::string& user, const std::string& hash) {
+		const auto proof = app::issue_action_proof(w.redis, {admin, "ws:session-" + admin, "enterprise.save_identity", hub + ":" + user}).at("proof").get<std::string>();
+		return refusal([&] { w.dispatcher->dispatch(admin, "session-" + admin, "enterprise", "accept_suggestion", Json{{"projectKey", hub}, {"userId", user}, {"subjectHash", hash}}, proof); });
+	};
+	LAPILLI_CHECK_EQ(accept_with_proof(bob, digest), std::string("404 This suggestion no longer exists; reload"));
+	LAPILLI_CHECK_EQ(accept_with_proof(alice, "x"), std::string("400 Select the suggestion to accept"));
+	LAPILLI_CHECK_EQ(accept_with_proof(alice, digest), std::string("ok"));
+	LAPILLI_CHECK_EQ(accept_with_proof(alice, digest), std::string("404 This suggestion no longer exists; reload"));
+	LAPILLI_CHECK(project_command("login", Json{{"assertion", sso_assertion(revision)}}).at("session").at("userId") == alice);
+	// 止めた対応付けのある subject は、提案し直さない。
+	LAPILLI_CHECK(admin_command("revoke_user", Json{{"projectKey", hub}, {"userId", alice}}, hub + ":" + alice).at("revoked") == true);
+	LAPILLI_CHECK_EQ(project_refusal("login", Json{{"assertion", sso_assertion(revision)}}), unassigned);
+	LAPILLI_CHECK(admin_command("list", Json::object()).at("suggestions").empty());
+	// 別の人のものになっている subject は割り当てられない。
+	w.db.query("INSERT INTO organization_members (organization_id, user_id, role) VALUES ($1, $2, 'member')", {org, bob});
+	LAPILLI_CHECK_EQ(admin_refusal("save_identity", Json{{"projectKey", hub}, {"userId", bob}, {"cloudflareSubject", cf_subject}, {"isActive", true}}, hub + ":" + bob),
+	                 std::string("409 Cloudflare subject is already assigned"));
+}
+
+LAPILLI_TEST("ces_ token は期限を延ばさずに入れ替わり、古いほうは使えなくなる") {
+	auto& w = world();
+	const auto revision = connect();
+	const auto first = sso_login(revision);
+	const auto token = first.at("enterpriseToken").get<std::string>();
+	LAPILLI_CHECK(token.starts_with("ces_") && token.size() == 47);
+	const auto key = "enterprise-session:" + lapilli::crypto::sha256_hex(token);
+	const auto record = lapilli::json::parse(*w.redis.get(key));
+	const auto now = core::now_ms() / 1000;
+	const auto expires = record.at("expiresAt").get<std::int64_t>();
+	LAPILLI_CHECK(record.size() == 12 && expires <= now + 600 && expires > now + 580);
+	const auto ttl = w.redis.command({"TTL", key}).integer;
+	LAPILLI_CHECK(ttl <= expires - now + 1 && ttl >= expires - now - 1);
+	LAPILLI_CHECK(project_command("verify", with_token(first)) == first.at("session"));
+	std::string keys;
+	for (const auto& [name, value] : first.at("session").items()) keys += name + " ";
+	LAPILLI_CHECK_EQ(keys, std::string("userId projectKey organizationId organizationRole authTime amr expiresAt "));
+
+	const auto second = project_command("refresh", with_token(first));
+	LAPILLI_CHECK(second.at("session") == first.at("session") && second.at("enterpriseToken") != token);
+	LAPILLI_CHECK_EQ(project_refusal("verify", with_token(first)), std::string("401 Enterprise session expired or revoked"));
+	// 並んで来た更新は 1 本だけが通り、負けた側の token は残らない。
+	const auto live = [&] { return w.redis.command({"KEYS", "enterprise-session:*"}).elements.size(); };
+	const auto before = live();
+	std::vector<std::future<std::string>> runs;
+	for (int i = 0; i < 6; ++i) runs.push_back(std::async(std::launch::async, [&] { return project_refusal("refresh", with_token(second)); }));
+	int passed = 0;
+	for (auto& run : runs) passed += run.get() == "ok";
+	LAPILLI_CHECK_EQ(passed, 1);
+	LAPILLI_CHECK_EQ(live(), before);
+
+	const auto third = project_command("login", Json{{"assertion", sso_assertion(revision)}});
+	LAPILLI_CHECK_EQ(project_refusal("verify", with_token(third), "other"), std::string("403 Enterprise session belongs to another application"));
+	LAPILLI_CHECK(project_command("logout", with_token(third)).at("revoked") == true);
+	LAPILLI_CHECK_EQ(project_refusal("logout", with_token(third)), std::string("401 Enterprise session expired or revoked"));
+	LAPILLI_CHECK_EQ(project_refusal("verify", Json{{"enterpriseToken", "ordinary.jwt.token"}}), std::string("401 Invalid enterprise session"));
+	LAPILLI_CHECK_EQ(project_refusal("verify", Json::object()), std::string("401 Invalid enterprise session"));
+	// 壊れた記録・期限を過ぎた記録は受けない。
+	for (const auto& patch : {Json{{"extra", 1}}, Json{{"expiresAt", now}}, Json{{"amr", "mfa"}}, Json{{"userId", "x"}}}) {
+		Json broken = record;
+		broken.update(patch);
+		w.redis.set_ex(key, lapilli::json::stringify(broken), 60);
+		LAPILLI_CHECK_EQ(project_refusal("verify", with_token(first)), std::string("401 Enterprise session expired or invalid"));
+	}
+	// Node 版が置いた記録 (同じ形) は使える。
+	w.redis.set_ex(key, lapilli::json::stringify(record), 60);
+	LAPILLI_CHECK_EQ(project_refusal("verify", with_token(first)), std::string("ok"));
+}
+
+LAPILLI_TEST("接続・対応付け・所属・役割・認証の世代のどれかが変われば、その場で使えなくなる") {
+	auto& w = world();
+	const std::string changed = "401 Enterprise session expired or authorization changed";
+	const auto after = [&](const std::function<void()>& change) {
+		const auto session = with_token(sso_login(connect()));
+		change();
+		return project_refusal("verify", session);
+	};
+	LAPILLI_CHECK_EQ(after([&] { w.db.query("UPDATE organization_members SET role = 'maintainer' WHERE user_id = $1", {alice}); }), changed);
+	LAPILLI_CHECK_EQ(after([&] { w.db.query("UPDATE organization_members SET joined_at = now() WHERE user_id = $1", {alice}); }), changed);
+	LAPILLI_CHECK_EQ(after([&] { w.db.query("DELETE FROM organization_members WHERE user_id = $1", {alice}); }), std::string("403 Organization membership is required"));
+	LAPILLI_CHECK_EQ(after([&] { w.db.query("UPDATE users SET mfa_revision = mfa_revision + 1 WHERE id = $1", {alice}); }), changed);
+	LAPILLI_CHECK_EQ(after([&] { w.db.query("UPDATE enterprise_connections SET revision = gen_random_uuid()"); }), changed);
+	LAPILLI_CHECK_EQ(after([&] { w.db.query("UPDATE enterprise_connections SET is_active = false"); }), std::string("403 Enterprise connection is disabled or missing"));
+	LAPILLI_CHECK_EQ(after([&] { w.db.query("UPDATE oidc_clients SET is_active = false WHERE client_id = 'sso-client'"); }),
+	                 std::string("403 Enterprise application or OIDC client is disabled or changed"));
+	LAPILLI_CHECK_EQ(after([&] { w.db.query("UPDATE enterprise_identities SET revision = gen_random_uuid()"); }), changed);
+	LAPILLI_CHECK_EQ(after([&] { LAPILLI_CHECK(project_command("revoke_user", Json{{"userId", alice}}).at("revoked") == true); }),
+	                 std::string("403 Cloudflare identity has not been assigned to an active organization member"));
+	LAPILLI_CHECK(project_command("revoke_user", Json{{"userId", bob}}).at("revoked") == false);
+	LAPILLI_CHECK_EQ(project_refusal("revoke_user", Json{{"userId", "x"}}), std::string("400 Invalid user ID"));
+	LAPILLI_CHECK_EQ(project_refusal("revoke_user", Json::object()), std::string("400 userId is required"));
+}
+
+LAPILLI_TEST("古い認証・別人の認証ではセッションを出さない") {
+	auto& w = world();
+	const auto revision = connect();
+	sso_login(revision);
+	const auto attempt = [&](const Json& patch) { return project_refusal("login", Json{{"assertion", sso_assertion(revision, patch)}}); };
+	const std::string stale = "401 Cloudflare authentication predates the current membership or credentials";
+	LAPILLI_CHECK_EQ(attempt(Json{{"cr_user_id", bob}}), stale);
+	LAPILLI_CHECK_EQ(attempt(Json{{"cr_auth_revision", 999}}), stale);
+	w.db.query("UPDATE organization_members SET joined_at = now() WHERE user_id = $1", {alice});
+	LAPILLI_CHECK_EQ(attempt(Json{{"auth_time", core::now_ms() / 1000 - 60}}), stale);
+	LAPILLI_CHECK_EQ(attempt(Json{{"cr_connection_revision", cf_subject}}),
+	                 std::string("401 Cloudflare assertion, authentication method, or authentication time could not be verified"));
+	LAPILLI_CHECK_EQ(project_refusal("login", Json{{"assertion", "x"}}, "other"), std::string("403 Enterprise connection is disabled or missing"));
+	// 1 分に 60 回まで。
+	std::string last;
+	for (int i = 0; i < 61; ++i) last = project_refusal("login", Json::object());
+	LAPILLI_CHECK_EQ(last, std::string("429 Rate limit exceeded. Please try again later."));
+	w.db.query("DELETE FROM enterprise_connections");
 }

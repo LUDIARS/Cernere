@@ -1,5 +1,6 @@
 #include "app/composite.hpp"
 #include "app/edge_login.hpp"
+#include "app/enterprise_session.hpp"
 #include "app/project_schema.hpp"
 #include "app/project_dispatch.hpp"
 
@@ -229,7 +230,7 @@ void register_project_ws_commands(ProjectDispatcher& d) {
 		return get_user_permissions(ctx.db, ctx.project_key, require_field(payload, "userId"));
 	});
 
-	d.add_unported("enterprise");
+	enterprise::register_project_commands(d);
 	d.add("managed_project", "update_schema", [](ProjectCommandContext &ctx, const Json &p) {
 		return update_schema(ctx.db, ctx.redis, ctx.config, ctx.project_key, p);
 	});

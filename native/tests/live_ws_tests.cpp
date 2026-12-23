@@ -338,7 +338,7 @@ LAPILLI_TEST("module_request: profile.get default, set_display_name validation, 
 	const Json strict = c.read_skip_ping();
 	LAPILLI_CHECK_EQ(strict["code"].get<std::string>(), std::string("command_error"));
 	LAPILLI_CHECK_EQ(strict["message"].get<std::string>(), std::string("displayName must be 1-80 characters"));
-	c.send(Json{{"type", "module_request"}, {"module", "enterprise"}, {"action", "list"}, {"payload", Json{{"accessToken", "secret-value"}}}});
+	c.send(Json{{"type", "module_request"}, {"module", "workload_authority"}, {"action", "list"}, {"payload", Json{{"accessToken", "secret-value"}}}});
 	const Json unported = c.read_skip_ping();
 	LAPILLI_CHECK(unported["message"].get<std::string>().find("not available in this server build") != std::string::npos);
 	c.send(Json{{"type", "module_request"}, {"module", "nonsense"}, {"action", "x"}});
@@ -353,7 +353,7 @@ LAPILLI_TEST("module_request: profile.get default, set_display_name validation, 
 	LAPILLI_CHECK(logs.at(1, "method") == std::optional<std::string>("Profile.Set_display_name"));
 	bool redacted = false;
 	for (std::size_t i = 0; i < logs.size(); ++i) {
-		if (logs.at(i, "method") == std::optional<std::string>("Enterprise.List")) {
+		if (logs.at(i, "method") == std::optional<std::string>("Workload_authority.List")) {
 			LAPILLI_CHECK(logs.at(i, "status") == std::optional<std::string>("error"));
 			LAPILLI_CHECK(logs.at(i, "params")->find("[REDACTED]") != std::string::npos);
 			LAPILLI_CHECK(logs.at(i, "params")->find("secret-value") == std::string::npos);
