@@ -16,6 +16,7 @@
 #include "app/mfa.hpp"
 #include "app/dispatch.hpp"
 #include "app/external.hpp"
+#include "app/glab.hpp"
 #include "app/oidc_keys.hpp"
 #include "app/project_dispatch.hpp"
 #include "app/project_registry.hpp"
@@ -60,6 +61,8 @@ struct ServerDeps {
 	const OidcKeys* oidc_keys = nullptr;
 	/** 外部の本人確認 (OAuth 連携・Cloudflare Access)。未設定ならどちらも使えない。 */
 	External* external = nullptr;
+	/** GLab の GitHub 組織への口。未設定なら webhook は 503。 */
+	glab::Runtime* glab = nullptr;
 };
 
 class WsServer {

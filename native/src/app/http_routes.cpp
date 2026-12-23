@@ -11,6 +11,7 @@
 
 #include "app/auth_http.hpp"
 #include "app/mfa.hpp"
+#include "app/glab.hpp"
 #include "app/oauth_link.hpp"
 #include "app/oidc_http.hpp"
 #include "app/vob.hpp"
@@ -223,21 +224,33 @@ void handle_oidc_request(const std::shared_ptr<WsServer::Impl>& server, Request&
 	});
 }
 
-bool is_vob_route(const Request& request) {
-	return (request.method == "POST" && request.path == "/api/discord/vob/interactions") || (request.method == "GET" && request.path == "/api/vob/shared-members");
+/** 外のサービスとの連携の経路 (V.O.B の Discord・GLab の GitHub)。成功は 200 の JSON、失敗は {error} だけ。 */
+using Integration = Json (*)(const ServerDeps& deps, const Request& request);
+
+Integration integration_for(const Request& request) {
+	if (request.method == "POST" && request.path == "/api/discord/vob/interactions") {
+		return [](const ServerDeps& d, const Request& r) {
+			return vob::interactions(d.db, d.config, d.external, header_or_empty(r, "x-signature-ed25519"), header_or_empty(r, "x-signature-timestamp"), r.body);
+		};
+	}
+	if (request.method == "GET" && request.path == "/api/vob/shared-members") {
+		return [](const ServerDeps& d, const Request& r) { return vob::shared_members(d.db, d.config, header_or_empty(r, "authorization")); };
+	}
+	if (request.method == "POST" && request.path == "/api/glab/github/webhook") {
+		return [](const ServerDeps& d, const Request& r) {
+			return glab::webhook(d.db, d.config, d.glab, header_or_empty(r, "x-hub-signature-256"), header_or_empty(r, "x-github-event"), r.body);
+		};
+	}
+	return nullptr;
 }
 
-void handle_vob(const std::shared_ptr<WsServer::Impl>& server, Request&& request, const lapilli::http::Responder& responder) {
+void handle_integration(const std::shared_ptr<WsServer::Impl>& server, Integration run, Request&& request, const lapilli::http::Responder& responder) {
 	auto shared = std::make_shared<Request>(std::move(request));
-	asio::post(server->pool(), [server, shared, responder] {
+	asio::post(server->pool(), [server, run, shared, responder] {
 		const auto& deps = server->deps;
 		Response res;
 		try {
-			res = json_response(deps.config, 200,
-			                    shared->method == "POST"
-			                        ? vob::interactions(deps.db, deps.config, deps.external, header_or_empty(*shared, "x-signature-ed25519"),
-			                                            header_or_empty(*shared, "x-signature-timestamp"), shared->body)
-			                        : vob::shared_members(deps.db, deps.config, header_or_empty(*shared, "authorization")));
+			res = json_response(deps.config, 200, run(deps, *shared));
 		} catch (const std::exception& error) {
 			const auto failure = classify_error(error, deps.config.is_development);
 			res = json_response(deps.config, failure.status, Json{{"error", failure.message}});
@@ -262,8 +275,8 @@ void handle_request(const std::shared_ptr<WsServer::Impl>& server, Request&& req
 		handle_oauth(server, request, responder);
 		return;
 	}
-	if (is_vob_route(request)) {
-		handle_vob(server, std::move(request), responder);
+	if (const auto integration = integration_for(request)) {
+		handle_integration(server, integration, std::move(request), responder);
 		return;
 	}
 	if (auto action = routed_action(request)) {
