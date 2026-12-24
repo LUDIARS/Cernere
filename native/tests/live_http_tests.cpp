@@ -35,6 +35,7 @@
 #include "app/ws_server.hpp"
 #include "core/bcrypt.hpp"
 #include "core/integer.hpp"
+#include "core/openssl_bytes.hpp"
 #include "core/secret_box.hpp"
 #include "core/paseto_keys.hpp"
 #include "core/jwt.hpp"
@@ -628,7 +629,7 @@ LAPILLI_TEST("project-launch-credential: issue, idempotent retry, rotation close
 	LAPILLI_CHECK(r.body["adminUserIds"] == Json::array({"cccccccc-0000-4000-8000-0000000000ad"}));
 	LAPILLI_CHECK(r.body["idempotent"] == false);
 	const std::string issued_at = r.body["issuedAt"].get<std::string>();
-	LAPILLI_CHECK_EQ(issued_at.size(), std::size_t(24));
+	LAPILLI_CHECK_EQ(issued_at.size(), std::size_t{24});
 	LAPILLI_CHECK_EQ(closed, 1);
 	auto mp = w.db.query("SELECT credential_generation, client_secret_hash FROM managed_projects WHERE key = 'livetest-launched'");
 	LAPILLI_CHECK(mp.at(0, "credential_generation") == std::optional<std::string>("6"));
@@ -1812,14 +1813,14 @@ LAPILLI_TEST("venue: scoped Ed25519 LAN statement, purpose, binding, one-use cha
 		auto body = lapilli::crypto::base64url_encode(p.dump());
 		std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(
 		    EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr,
-		                                 reinterpret_cast<const unsigned char *>(seed.data()), seed.size()),
+		                                 core::openssl_bytes(std::string_view(seed)), seed.size()),
 		    EVP_PKEY_free);
 		std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
 		std::string signature(64, '\0');
 		auto len = signature.size();
 		LAPILLI_CHECK(key && ctx && EVP_DigestSignInit(ctx.get(), nullptr, nullptr, nullptr, key.get()) == 1);
-		LAPILLI_CHECK(EVP_DigestSign(ctx.get(), reinterpret_cast<unsigned char *>(signature.data()), &len,
-		                             reinterpret_cast<const unsigned char *>(body.data()), body.size()) == 1);
+		LAPILLI_CHECK(EVP_DigestSign(ctx.get(), core::openssl_bytes(signature), &len,
+		                             core::openssl_bytes(std::string_view(body)), body.size()) == 1);
 		return Json{{"attestation", body + "." + lapilli::crypto::base64url_encode(signature)}}.dump();
 	};
 	auto submit = [&]() { return post(root + "attestations", sign(), project); };

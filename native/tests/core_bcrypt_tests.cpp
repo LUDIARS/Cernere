@@ -6,6 +6,7 @@
 
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace bcrypt = cr::core::bcrypt;
@@ -136,5 +137,5 @@ LAPILLI_TEST("compare is safe to call from several threads") {
 		});
 	}
 	for (auto& th : threads) th.join();
-	for (int n : ok) LAPILLI_CHECK_EQ(n, static_cast<int>(node_vectors.size()));
+	for (int n : ok) LAPILLI_CHECK(std::cmp_equal(n, node_vectors.size()));
 }

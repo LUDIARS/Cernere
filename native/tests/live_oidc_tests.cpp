@@ -289,7 +289,7 @@ struct Device {
 	[[nodiscard]] std::string public_key() const {
 		unsigned char* der = nullptr;
 		const int size = i2d_PUBKEY(key.get(), &der);
-		std::string out = lapilli::crypto::base64url_encode(std::string(reinterpret_cast<char*>(der), static_cast<std::size_t>(size)));
+		std::string out = lapilli::crypto::base64url_encode(std::string(der, der + size));
 		OPENSSL_free(der);
 		return out;
 	}

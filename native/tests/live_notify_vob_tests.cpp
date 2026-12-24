@@ -7,6 +7,7 @@
 #include "app/notify.hpp"
 #include "app/security_event.hpp"
 #include "app/vob.hpp"
+#include "core/openssl_bytes.hpp"
 #include "live_world.hpp"
 #include "sample_data.hpp"
 #include "venue_signup_samples.hpp"
@@ -37,7 +38,7 @@ struct DiscordKey {
 	[[nodiscard]] std::string public_hex() const {
 		std::string raw(32, '\0');
 		std::size_t size = raw.size();
-		EVP_PKEY_get_raw_public_key(key.get(), reinterpret_cast<unsigned char*>(raw.data()), &size);
+		EVP_PKEY_get_raw_public_key(key.get(), core::openssl_bytes(raw), &size);
 		return lapilli::crypto::to_hex(raw);
 	}
 	[[nodiscard]] std::string sign(const std::string& text) const {
@@ -45,7 +46,7 @@ struct DiscordKey {
 		std::string out(64, '\0');
 		std::size_t size = out.size();
 		EVP_DigestSignInit(ctx.get(), nullptr, nullptr, nullptr, key.get());
-		EVP_DigestSign(ctx.get(), reinterpret_cast<unsigned char*>(out.data()), &size, reinterpret_cast<const unsigned char*>(text.data()), text.size());
+		EVP_DigestSign(ctx.get(), core::openssl_bytes(out), &size, core::openssl_bytes(std::string_view(text)), text.size());
 		return lapilli::crypto::to_hex(out);
 	}
 };

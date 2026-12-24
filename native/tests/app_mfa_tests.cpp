@@ -51,7 +51,7 @@ LAPILLI_TEST("TOTP: RFC 6238 SHA-1 values (6 digits), the +-1 window and replay 
 
 LAPILLI_TEST("TOTP: new secrets are 32 base32 characters and usable") {
 	const std::string s = app::new_totp_secret();
-	LAPILLI_CHECK_EQ(s.size(), std::size_t(32));
+	LAPILLI_CHECK_EQ(s.size(), std::size_t{32});
 	LAPILLI_CHECK(s != app::new_totp_secret());
 	LAPILLI_CHECK(app::verify_totp_step(s, app::totp_code_at(s, 100), -1, 100 * 30000).has_value());
 }

@@ -28,7 +28,16 @@ const Json& data() {
 }
 
 void prepare(World& w) {
-	w.config.glab = app::GlabConfig{organization, app::GlabConfig::Github{"glab-org", "123", "456", w.key.private_pem(), secret, "students", "alumni"}};
+	w.config.glab = app::GlabConfig{
+	    .organization_id = organization,
+	    .github = app::GlabConfig::Github{.org = "glab-org",
+	                                      .app_id = "123",
+	                                      .installation_id = "456",
+	                                      .private_key_pem = w.key.private_pem(),
+	                                      .webhook_secret = secret,
+	                                      .student_team = "students",
+	                                      .alumni_team = "alumni"},
+	};
 	w.db.query("INSERT INTO organizations (id, name, slug, created_by) VALUES ($1, 'GLab', 'glab', $2)", {organization, admin});
 	w.db.query("INSERT INTO users (id, login, display_name, access_status) VALUES ($1, 'outsider', 'outsider', 'active')", {outsider});
 	// alice が leader、bob は GitHub 連携済みの member。
@@ -206,7 +215,7 @@ LAPILLI_TEST("webhook は署名を確かめ、在校生が作ったものにだ�
 		LAPILLI_CHECK(calls() == expected);
 		const auto rows = w.db.query("SELECT repo_full_name, creator_github_id::text, creator_user_id, creator_status, granted_at IS NOT NULL FROM glab_github_repos");
 		const auto& recorded = sample.at("recorded");
-		LAPILLI_CHECK_EQ(rows.size(), std::size_t(recorded.is_null() ? 0 : 1));
+		LAPILLI_CHECK_EQ(rows.size(), std::size_t{recorded.is_null() ? 0U : 1U});
 		if (rows.empty() || recorded.is_null()) continue;
 		const auto& r = rows.rows[0];
 		LAPILLI_CHECK(r[0] == recorded.at("repoFullName").get<std::string>() && (r[4] == "t") == recorded.at("grantedAt").get<bool>());
