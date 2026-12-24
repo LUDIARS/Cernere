@@ -58,7 +58,7 @@ void WsSession::on_open_task() {
 			self->guest_timer_.expires_after(self->server_->limits.guest.lifetime);
 			self->guest_timer_.async_wait([self](error_code ec) {
 				if (ec) return;
-				if (!self->closed_.load() && self->id_.is_guest && !self->promoted_) self->close(1008, "Guest session expired");
+				if (!self->closed_.load() && self->id_.is_guest) self->close(1008, "Guest session expired");
 			});
 		});
 		return;
@@ -109,7 +109,7 @@ void WsSession::on_close_task() {
 		server_->guests.release(*id_.guest_source);
 		id_.guest_source.reset();
 	}
-	if (id_.is_guest && !promoted_) return;
+	if (id_.is_guest) return;
 	server_->deps.registry.unregister(id_.session_id);
 	core::log::info("[ws] disconnect user=" + id_.user_id + " sid=" + id_.session_id);
 	// ustate は利用者 1 つの鍵なので、他に生きているセッションがあれば落とさない。
@@ -122,7 +122,7 @@ void WsSession::on_close_task() {
 
 void WsSession::handle_text(const std::string& text) {
 	if (closed_.load()) return;
-	const bool guest = id_.is_guest && !promoted_;
+	const bool guest = id_.is_guest;
 	if (guest && text.size() > server_->limits.guest.max_message_bytes) {
 		close(1009, "Message too large");
 		return;
@@ -167,85 +167,14 @@ void WsSession::handle_text(const std::string& text) {
 }
 
 void WsSession::handle_guest_auth(const core::ws::ClientMessage& msg) {
-	Json result;
-	try {
-		result = guest_auth_command(msg.action, msg.payload);
-	} catch (const std::exception& e) {
-		send(core::ws::error_message("auth_error", guest_error_message(e)));
-		return;
+	// ログインはパスキー (HTTP) だけなので、ゲストの接続から認証済みになる操作は無い。
+	const auto refuse = [this](const std::string& message) { send(core::ws::error_message("auth_error", message)); };
+	if (msg.payload.is_null()) return refuse("Payload required");
+	const bool password = msg.action == "register" || msg.action == "login";
+	if (password || msg.action == "mfa-verify") {
+		return refuse(std::string("This sign-in method has been retired. Sign in with a passkey. (") + (password ? "password" : "mfa") + ")");
 	}
-	const auto str = [&result](const char* k) -> std::string {
-		const auto it = result.find(k);
-		return it != result.end() && it->is_string() ? it->get<std::string>() : std::string();
-	};
-	const std::string user_id = str("userId");
-	const std::string access_token = str("accessToken");
-	const std::string refresh_token = str("refreshToken");
-	if (user_id.empty() || access_token.empty() || refresh_token.empty()) {
-		send(core::ws::module_response("auth", msg.action, std::move(result)));
-		return;
-	}
-	if (closed_.load()) return;
-	const std::string new_session_id = random_uuid();
-	const auto now = core::now_ms();
-	UserFullState state;
-	try {
-		server_->deps.sessions.put_session(new_session_id, user_id, now + session_ttl_secs * 1000, access_token);
-		state.user_id = user_id;
-		state.session_id = new_session_id;
-		state.last_ping_at = static_cast<double>(now / 1000);
-	} catch (const std::exception& e) {
-		send(core::ws::error_message("auth_error", guest_error_message(e)));
-		return;
-	}
-	if (id_.guest_source) {
-		server_->guests.release(*id_.guest_source);
-		id_.guest_source.reset();
-	}
-	id_.user_id = user_id;
-	id_.session_id = new_session_id;
-	promoted_.store(true);
-	server_->deps.registry.register_session(new_session_id, user_id, self_as<WsSession>());
-	try {
-		server_->deps.sessions.set_user_state(state);
-	} catch (const std::exception& e) {
-		core::log::error(std::string("[ws] set_user_state failed: ") + e.what());
-	}
-	Json authenticated = Json::object();
-	authenticated["type"] = "authenticated";
-	authenticated["session_id"] = new_session_id;
-	authenticated["user_state"] = state.to_json();
-	authenticated["access_token"] = access_token;
-	authenticated["refresh_token"] = refresh_token;
-	send(authenticated);
-	core::log::info("[ws] guest promoted user=" + user_id + " sid=" + new_session_id);
-	on_strand([self = self_as<WsSession>()] {
-		self->guest_timer_.cancel();
-		self->arm_ping();
-	});
-}
-
-Json WsSession::guest_auth_command(const std::string& action, const Json& payload) {
-	if (payload.is_null()) throw AppError(400, "Payload required");
-	if (action == "register" || action == "login") {
-		throw AppError(410, "This sign-in method has been retired. Sign in with a passkey. (password)", "login_method_retired");
-	}
-	MfaDeps mfa{server_->deps.db, server_->deps.redis, server_->deps.config};
-	const auto field = [](const Json& p, const char* k) {
-		const auto it = p.find(k);
-		return it != p.end() && it->is_string() ? it->get<std::string>() : std::string();
-	};
-	if (action == "mfa-verify") {
-		const Json input = parse_mfa_input(payload);
-		return verify_mfa_challenge(mfa, field(input, "mfaToken"), require_mfa_method(input), field(input, "code"), "guest",
-		                            std::nullopt, std::nullopt,
-		                            [&mfa](const MfaUser& u, io::Database& tx, const Json& a) { return issue_mfa_login(mfa, u, tx, a); });
-	}
-	throw AppError(400, "Guest auth action '" + action + "' not supported. Use 'register' or 'login'.");
-}
-
-std::string WsSession::guest_error_message(const std::exception& e) const {
-	return classify_error(e, server_->deps.config.is_development).message;
+	refuse("Guest auth action '" + msg.action + "' not supported. Use 'register' or 'login'.");
 }
 
 void WsSession::handle_module_request(const core::ws::ClientMessage& msg) {

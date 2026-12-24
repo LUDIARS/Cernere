@@ -100,16 +100,16 @@ Access access(io::Database &db, const std::string &project, const std::string &u
 		invalid();
 	return result;
 }
-Json view(const ServiceIdentity &id, const Access &a) {
+Json view(const ServiceIdentity &id) {
 	return Json{{"id", id.subject},
 	            {"displayName", id.display_name},
 	            {"role", id.role},
-	            {"email", a.allowed.contains("identity_claim.email") ? cmd::nullable(id.email) : Json(nullptr)}};
+	            {"email", nullptr}};
 }
 Json actor(const Json &source, const ServiceIdentity &identity) {
 	Json result = {{"userId", source.at("sub")},
 	               {"displayName", identity.display_name},
-	               {"email", cmd::nullable(identity.email)},
+	               {"email", nullptr},
 	               {"role", identity.role},
 	               {"authEpoch", source.at("authEpoch")}};
 	for (auto k : {"authentication", "deviceId"})
@@ -538,7 +538,7 @@ HttpReply upload(AuthDeps &d, const std::string &route, const Json &p, const std
 	                  {"sourceProject", src.project},
 	                  {"risk", dst.level},
 	                  {"expiresAt", core::to_iso8601(deadline)},
-	                  {"user", view(src.identity, dst.permissions)}});
+	                  {"user", view(src.identity)}});
 }
 HttpReply delegate(AuthDeps &d, const Json &p, const std::string &header, bool issue, bool transfer = false) {
 	Json op;
@@ -602,7 +602,7 @@ HttpReply delegate(AuthDeps &d, const Json &p, const std::string &header, bool i
 	                  {"sourceProject", src.project},
 	                  {"risk", dst.level},
 	                  {"expiresAt", core::to_iso8601(expires)},
-	                  {"user", view(src.identity, dst.permissions)}});
+	                  {"user", view(src.identity)}});
 }
 HttpReply scoped_identity(AuthDeps &d, const std::string &route, const Json &p, const std::string &header) {
 	struct Contract {
@@ -779,7 +779,7 @@ HttpReply exchange(AuthDeps &d, const Json &p, const std::string &header) {
 	    audience, composite_grant_ttl_seconds};
 	auto token =
 	    core::paseto::sign(*d.config.paseto, core::paseto::project_claims(params, core::now_ms(), random_uuid()));
-	return reply(Json{{"user", view(*identity, a)}, {"projectToken", token}});
+	return reply(Json{{"user", view(*identity)}, {"projectToken", token}});
 }
 HttpReply authority(AuthDeps &d, const std::string &action, const std::string &body, const std::string &header) {
 	bool op = action == "authorize" || action == "consume";
@@ -820,7 +820,7 @@ HttpReply authority(AuthDeps &d, const std::string &action, const std::string &b
 		}
 		if (op)
 			return operation(redis, c, *p, action == "authorize");
-		return reply(Json{{"user", view(c.identity, c.permissions)},
+		return reply(Json{{"user", view(c.identity)},
 		                  {"projectKey", c.project},
 		                  {"expiresAt", core::to_iso8601(c.expires)}});
 	} catch (const AppError &e) {

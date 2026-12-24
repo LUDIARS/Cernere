@@ -112,68 +112,7 @@ for (const steps of edgeSequences) {
   edgeKeys.push(await replay(steps, (kid, now, f, stale = true) => edgeJwks.getEdgeSigningKey(TEAM, kid, now(), f, stale)));
 }
 
-// ── Cloudflare Access の assertion ──
 Object.assign(globalThis.deps, { getEdgeSigningKey: edgeJwks.getEdgeSigningKey });
-const edge = await load("auth/edge-assertion.ts", "jwt, createHash, getEdgeSigningKey");
-const binding = { teamDomain: TEAM, audTags: ["aud-tag-1", "aud-tag-2"], subjectClaim: "sub", allowedEmailDomains: ["example.co.jp"] };
-const a = { iss: `https://${TEAM}`, aud: ["aud-tag-1"], sub: "cf-user-1", email: " Taro@Example.co.jp", iat: seconds - 10, exp: seconds + 3600,
-  identity_nonce: "nonce-1", custom: { sub: " google-sub-1 ", name: " 山田 太郎 " } };
-const edgeCases = [
-  ["正常", a], ["aud の文字列", { ...a, aud: "aud-tag-2" }], ["aud の大文字と空白", { ...a, aud: [" AUD-TAG-1 "] }], ["aud のどれか", { ...a, aud: ["x", "aud-tag-1"] }],
-  ["別の aud", { ...a, aud: ["x"] }], ["aud なし", without(a, "aud")], ["別の iss", { ...a, iss: "https://evil.cloudflareaccess.com" }], ["iss なし", without(a, "iss")],
-  ["iss と aud の両方", { ...a, iss: "x", aud: "x" }], ["期限切れ 59 秒", { ...a, exp: seconds - 59 }], ["期限切れ 60 秒", { ...a, exp: seconds - 60 }],
-  ["exp なし", without(a, "exp")], ["nbf が 60 秒先", { ...a, nbf: seconds + 60 }], ["nbf が 61 秒先", { ...a, nbf: seconds + 61 }],
-  ["サービストークン", { ...a, common_name: "ci.access", sub: "" }], ["common_name だけ", { ...a, common_name: "x" }], ["common_name の空白", { ...a, common_name: " " }],
-  ["空の sub", { ...a, sub: " " }], ["sub なし", without(a, "sub")], ["メールなし", without(a, "email")],
-  ["@ の前なし", { ...a, email: "@example.co.jp" }], ["@ の後なし", { ...a, email: "taro@" }], ["@ が 2 つ", { ...a, email: "taro@@example.co.jp" }],
-  ["別の domain", { ...a, email: "a@gmail.com" }], ["似た domain", { ...a, email: "a@evil-example.co.jp" }], ["下の domain", { ...a, email: "a@sub.example.co.jp" }],
-  ["custom なし", without(a, "custom", "identity_nonce")], ["custom の配列", { ...a, custom: ["x"] }], ["空の subject", { ...a, custom: { sub: " ", name: "" } }],
-  ["subject の数", { ...a, custom: { sub: 1 } }], ["subject を使わない", a, { subjectClaim: null }],
-  ["別の鍵の署名", a, {}, { key: other.privateKey }], ["知らない kid", a, {}, { kid: "kid-9" }], ["kid なし", a, {}, { kid: null }],
-  ["HS256", a, {}, { algorithm: "HS256" }], ["署名なし", a, {}, { algorithm: "none" }],
-];
-const edgeAssertions = [];
-for (const [name, payload, patch = {}, signing = {}] of edgeCases) {
-  edgeJwks.resetEdgeJwksCache();
-  const token = sign(payload, signing), b = { ...binding, ...patch };
-  edgeAssertions.push({ name, token, binding: b, ...await outcome(() => edge.verifyEdgeAssertion(b, token, { now: NOW, fetchImpl: async () => reply({ keys: [e1] }) })) });
-}
-for (const token of ["not-a-jwt", " ", "a.b.c", "..", sign(a) + "x"]) {
-  edgeJwks.resetEdgeJwksCache();
-  edgeAssertions.push({ name: "壊れた形", token, binding, ...await outcome(() => edge.verifyEdgeAssertion(binding, token, { now: NOW, fetchImpl: async () => reply({ keys: [e1] }) })) });
-}
-
-// ── get-identity ──
-const stored = new Map();
-globalThis.deps.redis = { get: async (k) => stored.get(k) ?? null, set: async (k, v) => void stored.set(k, v) };
-const { fetchEdgeIdentity } = await load("auth/edge-identity.ts", "redis");
-const identities = [];
-for (const raw of [
-  { email: "Taro@example.co.jp", name: " 山田 ", user_uuid: "u-1", idp: { id: "x", type: "google" }, groups: [{ id: "g1", name: "Dev" }, { id: "g2" }, { name: "Ops" }, {}, null, "x", { id: 1, name: "n" }], amr: ["mfa", 1, "pwd"], extra: 1 },
-  { name: "", idp: null, groups: "x", amr: null }, {}, { email: 1, name: 2, user_uuid: 3, idp: { type: 4 }, groups: [] }]) {
-  stored.clear();
-  const value = await fetchEdgeIdentity(TEAM, "nonce-1", "cookie", async () => reply(raw));
-  identities.push({ raw, value, stored: Object.fromEntries(stored) });
-}
-const cookies = [];
-for (const value of ["abc.DEF-_~", "a;b", "a b", "a,b", "a\"b", "a\\b", "a\nb", "é", "", "a=b&c%20"]) {
-  let sent = null;
-  await fetchEdgeIdentity(TEAM, null, value, async (url, init) => { sent = [url, init.headers.cookie]; return reply({}); });
-  cookies.push({ value, sent });
-}
-
-// ── binding の入力 ──
-const { parseInput } = await load("project/edge-bindings.ts", "AppError", "\nexport { parseInput };");
-const input = { projectKey: " corp-hub ", teamDomain: " Example.cloudflareaccess.com ", audTags: [" AUD-1 ", ""], allowedEmailDomains: ["Example.co.jp"], provisioning: " auto " };
-const inputs = [];
-for (const payload of [input, { ...input, subjectClaim: " oid ", defaultRole: " Admin ", adminGroups: [""], fetchIdentity: false, requireDeviceCheck: true }, {},
-  { ...input, projectKey: 1 }, without(input, "teamDomain"), ...["evil.example", "a.b.cloudflareaccess.com", "-a.cloudflareaccess.com", "a-.cloudflareaccess.com", "cloudflareaccess.com",
-    "a.cloudflareaccess.com.evil.example", "a.cloudflareaccess.com/x"].map((teamDomain) => ({ ...input, teamDomain })),
-  { ...input, audTags: "x" }, { ...input, audTags: [] }, { ...input, audTags: [{}] }, { ...input, allowedEmailDomains: [" "] }, without(input, "allowedEmailDomains"),
-  { ...input, provisioning: "open" }, without(input, "provisioning"), { ...input, subjectClaim: null }, { ...input, subjectClaim: " " }, { ...input, defaultRole: "root" },
-  { ...input, defaultRole: null }, { ...input, adminGroups: ["ops"] }, { ...input, adminGroups: null }, { ...input, fetchIdentity: "true" }, { ...input, requireDeviceCheck: 1 }]) {
-  inputs.push({ payload, ...await outcome(() => parseInput(payload)) });
-}
 
 // ── 企業認証 ──
 const { z } = createRequire(process.env.NODE_PATH + "/")("zod");
@@ -245,6 +184,6 @@ for (const patch of [{}, { googleOidcHostedDomains: " Example.com " }, { googleO
   Object.assign(config, before);
 }
 
-const data = { now: NOW, team: TEAM, googleJwk, edgeJwk: e1, google, googleKeys, edgeKeys, edgeAssertions, identities, cookies, inputs, enterprise, connectionInputs, identityInputs,
+const data = { now: NOW, team: TEAM, googleJwk, edgeJwk: e1, google, googleKeys, edgeKeys, enterprise, connectionInputs, identityInputs,
   link: { config, state, nonce, codeVerifier, urls, googleConfigs } };
 print("external_samples", "external_samples.mjs", data);

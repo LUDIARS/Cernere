@@ -1,7 +1,5 @@
 #include <atomic>
-#include "app/composite.hpp"
 #include "app/auth_code.hpp"
-#include "composite_samples.hpp"
 #include "lapilli/crypto.hpp"
 #include "schema_samples.hpp"
 #include "core/bcrypt.hpp"
@@ -479,59 +477,36 @@ LAPILLI_TEST("disconnect marks ustate session_expired when no other session is o
 	LAPILLI_CHECK(false);
 }
 
-LAPILLI_TEST("guest: auth.mfa-verify promotes the connection; mfa-send-code and other actions") {
+LAPILLI_TEST("guest: no auth action signs the connection in") {
 	auto& w = world();
 	const app::MfaUser mu = app::load_mfa_user(w.db, user_g);
-	const auto ticket = [&](const std::string& purpose) {
-		return app::issue_mfa_ticket(w.redis, Json{{"userId", user_g}, {"snapshot", app::mfa_snapshot(mu)}, {"purpose", purpose},
-		                                           {"binding", nullptr}, {"projectKey", nullptr}, {"mfaRevision", mu.mfa_revision},
-		                                           {"onsite", nullptr}});
-	};
+	const auto ticket = app::issue_mfa_ticket(w.redis, Json{{"userId", user_g}, {"snapshot", app::mfa_snapshot(mu)}, {"purpose", "guest"},
+	                                                        {"binding", nullptr}, {"projectKey", nullptr}, {"mfaRevision", mu.mfa_revision},
+	                                                        {"onsite", nullptr}});
+	const auto sessions = [&] { return w.db.query("SELECT 1 FROM refresh_sessions WHERE user_id = $1", {user_g}).size(); };
+	const auto before = sessions();
 	Client g;
 	g.connect(w.port, "/auth");
-	const std::string guest_sid = g.read()["session_id"].get<std::string>();
+	LAPILLI_CHECK(g.read()["type"] == "guest_connected");
 	const auto auth = [&g](const std::string& action, Json payload) {
 		Json m{{"type", "module_request"}, {"module", "auth"}, {"action", action}};
 		if (!payload.is_null()) m["payload"] = std::move(payload);
 		g.send(m);
-		return g.read();
+		const Json r = g.read();
+		LAPILLI_CHECK_EQ(r["code"].get<std::string>(), std::string("auth_error"));
+		return r["message"].get<std::string>();
 	};
-	LAPILLI_CHECK_EQ(auth("mfa-verify", nullptr)["message"].get<std::string>(), std::string("Payload required"));
-	LAPILLI_CHECK_EQ(auth("login", Json::object())["message"].get<std::string>(),
-	                 std::string("This sign-in method has been retired. Sign in with a passkey. (password)"));
-	LAPILLI_CHECK_EQ(auth("refresh", Json::object())["message"].get<std::string>(),
-	                 std::string("Guest auth action 'refresh' not supported. Use 'register' or 'login'."));
-	LAPILLI_CHECK_EQ(auth("mfa-send-code", Json{{"mfaToken", ticket("guest")}})["message"].get<std::string>(),
-	                 std::string("Guest auth action 'mfa-send-code' not supported. Use 'register' or 'login'."));
-	// REST 用の券はゲストでは使えない。
-	Json r = auth("mfa-verify", Json{{"mfaToken", ticket("rest")}, {"method", "totp"}, {"code", "000000"}});
-	LAPILLI_CHECK_EQ(r["code"].get<std::string>(), std::string("auth_error"));
-	LAPILLI_CHECK_EQ(r["message"].get<std::string>(), std::string("MFA challenge does not match this operation"));
-	// 正しいコードで昇格: 新しいセッション、トークン対、同じ接続で認証済みの操作ができる。
+	const std::string retired = "This sign-in method has been retired. Sign in with a passkey. ";
+	LAPILLI_CHECK_EQ(auth("mfa-verify", nullptr), std::string("Payload required"));
+	LAPILLI_CHECK_EQ(auth("login", Json::object()), retired + "(password)");
+	LAPILLI_CHECK_EQ(auth("register", Json::object()), retired + "(password)");
+	LAPILLI_CHECK_EQ(auth("refresh", Json::object()), std::string("Guest auth action 'refresh' not supported. Use 'register' or 'login'."));
+	// 正しい券と正しいコードでも、認証済みにはならない。
 	const std::int64_t step = core::now_ms() / 1000 / 30;
-	r = auth("mfa-verify", Json{{"mfaToken", ticket("guest")}, {"method", "totp"}, {"code", app::totp_code_at(totp_secret, step)}});
-	LAPILLI_CHECK_EQ(r["type"].get<std::string>(), std::string("authenticated"));
-	const std::string sid = r["session_id"].get<std::string>();
-	LAPILLI_CHECK(sid != guest_sid && sid.rfind("guest_", 0) != 0);
-	LAPILLI_CHECK(r["user_state"]["userId"] == user_g);
-	LAPILLI_CHECK(r["user_state"]["state"] == "logged_in");
-	LAPILLI_CHECK(r["refresh_token"].is_string());
-	const auto claims = core::jwt::verify_hs256(r["access_token"].get<std::string>(), w.config.jwt_secret, core::now_ms() / 1000);
-	LAPILLI_CHECK(claims["sub"] == user_g);
-	LAPILLI_CHECK(w.redis.get("session:" + sid).has_value());
+	LAPILLI_CHECK_EQ(auth("mfa-verify", Json{{"mfaToken", ticket}, {"method", "totp"}, {"code", app::totp_code_at(totp_secret, step)}}), retired + "(mfa)");
+	LAPILLI_CHECK_EQ(sessions(), before);
 	g.send(Json{{"type", "module_request"}, {"module", "profile"}, {"action", "get"}});
-	Json reply;
-	for (int i = 0; i < 5; ++i) {
-		reply = g.read();
-		if (reply["type"] != "ping") break;
-	}
-	LAPILLI_CHECK_EQ(reply["type"].get<std::string>(), std::string("module_response"));
-	// 昇格したので relay も使える (自分だけ宛てなので届く先は無いが、拒まれない)。
-	LAPILLI_CHECK(w.registry.is_online(user_g));
-	// 昇格した接続のセッションでも再接続できる。
-	Client again;
-	again.connect(w.port, "/auth", "session, " + sid);
-	LAPILLI_CHECK_EQ(again.read()["type"].get<std::string>(), std::string("connected"));
+	LAPILLI_CHECK_EQ(g.read()["code"].get<std::string>(), std::string("guest_restricted"));
 }
 
 LAPILLI_TEST("guests: restricted modules, no relay, per-source limit, unknown path") {
@@ -1113,11 +1088,11 @@ LAPILLI_TEST("/ws/project: profile and identity claims use primary data, subject
 	LAPILLI_CHECK(rpc("managed_project", "get_oauth_token", oauth).at("payload").is_null());
 	LAPILLI_CHECK(rpc("profile", "get", who).at("message") == "Service profile_access grant is missing or invalid");
 	LAPILLI_CHECK(rpc("managed_project", "get_identity_claims", who).at("type") == "error");
-	Json patch{{"profile_access", {{"users", Json::array({user_c})}, {"read", Json::array({"displayName","bio","login"})},
+	Json patch{{"profile_access", {{"users", Json::array({user_c})}, {"read", Json::array({"displayName","bio","login","email"})},
 	                               {"write", Json::array({"displayName","bio","avatarUrl"})}}},
 	           {"identity_claims", Json::array({"discord_username"})}};
 	w.db.query("UPDATE managed_projects SET schema_definition=schema_definition || $1::jsonb WHERE key='livews-proj'", {patch.dump()});
-	w.db.query("UPDATE users SET discord_username='profile_test' WHERE id=$1", {user_d});
+	w.db.query("UPDATE users SET discord_username='profile_test',email='dave@example.test' WHERE id=$1", {user_d});
 	LAPILLI_CHECK(rpc("profile", "get", Json{{"userId",user_b}}).at("message") == "User is outside the service profile_access grant");
 	LAPILLI_CHECK(rpc("profile", "update", Json{{"userId",user_c},{"role","general"}}).at("message") == "Invalid profile request");
 	auto written = rpc("profile","update",Json{{"userId",user_c},{"displayName"," Name "},{"avatarUrl",nullptr},{"bio","About"}}).at("payload");
@@ -1128,6 +1103,8 @@ LAPILLI_TEST("/ws/project: profile and identity claims use primary data, subject
 	auto read = rpc("profile","get",who).at("payload");
 	LAPILLI_CHECK(read.at("login") == "dave" && read.at("bio") == "About" && read.at("displayName") == "Name");
 	LAPILLI_CHECK(read.at("id").get<std::string>() == user_c && !read.contains("avatarUrl"));
+	// 許可された email は欄だけを返し、保存されたアドレスは渡さない。
+	LAPILLI_CHECK(read.at("email").is_null());
 	auto claim = rpc("managed_project","get_identity_claims",who).at("payload");
 	LAPILLI_CHECK(claim.at("discord_username") == "profile_test" && !claim.contains("discord_id"));
 	Json reverse{{"claim","discord_username"},{"value","profile_test"}};
@@ -1717,136 +1694,24 @@ LAPILLI_TEST("organization proofs: actor rank, role change, member and facility 
 	        .size() == 2);
 }
 
-LAPILLI_TEST("composite: MFA ticket, trusted device only, one-shot code and epoch") {
-	auto &w = world();
-	const auto sample = lapilli::json::parse(composite_sample);
-	auto norm = app::composite::normalize(sample.at("fp"));
-	LAPILLI_CHECK(norm == sample.at("norm"));
-	LAPILLI_CHECK(sample.at("hash") == app::composite::device_hash(norm));
-	auto uid = app::random_uuid();
-	auto secret = app::new_totp_secret();
-	w.db.query(
-	    "INSERT INTO "
-	    "users(id,login,display_name,role,access_status,email,mfa_enabled,mfa_methods,totp_enabled,totp_secret) "
-	    "VALUES($1,'composite-user','Composite','general','active','composite@example.test',true,'[\"totp\"]',true,$2)",
-	    {uid, core::secret_box::encrypt(*w.config.secret_key, secret)});
-	auto mu = app::load_mfa_user(w.db, uid);
-	std::string verifier(48, 'v');
-	auto challenge = lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw(verifier));
-	std::string key = "composite-live", origin = "https://composite.example.test";
+LAPILLI_TEST("composite: the MFA continuation of the retired password login is gone") {
+	auto& w = world();
 	w.db.query("INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) "
-	           "VALUES($1,'composite_live','Composite','composite-client','unused',$2)",
-	           {key, Json{{"hub_url", origin}, {"composite_origins", Json::array({origin})}}.dump()});
-	w.db.query("INSERT INTO user_service_consents(user_id,subject_kind,subject_key,declaration_version,granted,denied) "
-	           "VALUES($1,'project',$2,1,'[\"identity.basic\"]','[]')",
-	           {uid, key});
-	auto token = app::issue_mfa_ticket(w.redis, Json{{"userId", uid},
-	                                                 {"snapshot", app::mfa_snapshot(mu)},
-	                                                 {"purpose", "composite"},
-	                                                 {"binding", nullptr},
-	                                                 {"projectKey", key},
-	                                                 {"mfaRevision", mu.mfa_revision},
-	                                                 {"onsite", nullptr}});
-	Json input = {{"mfaToken", token}, {"method", "totp"}, {"code", app::totp_code_at(secret, core::now_ms() / 30000)}};
+	           "VALUES('composite-live','composite_live','Composite','composite-client','unused','{}')");
 	Client project;
-	project.connect(w.port, "/ws/project", "bearer, " + w.project_token("composite-client", key, 0));
+	project.connect(w.port, "/ws/project", "bearer, " + w.project_token("composite-client", "composite-live", 0));
 	LAPILLI_CHECK(project.read().at("type") == "connected");
-	auto rpc = [&](const Json &payload) {
-		project.send(
-		    Json{{"type", "module_request"}, {"module", "auth"}, {"action", "mfa-verify"}, {"payload", payload}});
-		return project.read_skip_ping();
-	};
-	input["code_challenge"] = challenge;
-	input["client_id"] = "composite-client";
-	input["target"] = origin;
-	auto wrong = input;
-	wrong["target"] = "https://other.example.test";
-	LAPILLI_CHECK(rpc(wrong).at("type") == "error");
-	wrong = input;
-	wrong["userId"] = user_b;
-	LAPILLI_CHECK(rpc(wrong).at("message") == "Invalid MFA request");
-	wrong = input;
-	wrong["code_challenge"] = "invalid";
-	LAPILLI_CHECK(rpc(wrong).at("message") == "S256 code_challenge is required");
-	wrong = input;
-	wrong["code_audience"] = "kiosk";
-	LAPILLI_CHECK(rpc(wrong).at("type") == "error");
-	for (auto scope : {"other-project", ""}) {
-		wrong = input;
-		wrong["mfaToken"] = app::issue_mfa_ticket(w.redis, Json{{"userId", uid},
-		                                                        {"snapshot", app::mfa_snapshot(mu)},
-		                                                        {"purpose", "composite"},
-		                                                        {"binding", nullptr},
-		                                                        {"projectKey", *scope ? Json(scope) : Json(nullptr)},
-		                                                        {"mfaRevision", mu.mfa_revision}});
-		LAPILLI_CHECK(rpc(wrong).at("message") == "MFA challenge does not match this operation");
+	for (const auto& [action, method] : {std::pair{"mfa-verify", "mfa"}, {"edge_assertion", "cloudflare_access"}}) {
+		project.send(Json{{"type", "module_request"}, {"module", "auth"}, {"action", action}, {"payload", Json{{"mfaToken", "x"}}}});
+		const auto r = project.read_skip_ping();
+		LAPILLI_CHECK(r.at("type") == "error");
+		LAPILLI_CHECK_EQ(r.at("message").get<std::string>(),
+		                 std::string("This sign-in method has been retired. Sign in with a passkey. (") + method + ")");
 	}
-	auto issued = rpc(input).at("payload");
-	LAPILLI_CHECK(rpc(input).at("type") == "error");
-	auto ticket = issued.at("ticket").get<std::string>();
-	auto path = issued.at("wsPath").get<std::string>();
-	LAPILLI_CHECK(issued.at("deviceVerificationRequired") == true && path == "/auth/composite-ws?ticket=" + ticket);
-	LAPILLI_CHECK(issued.at("wsUrl") == "ws://localhost:5173" + path);
-	auto redis_key = "auth_session:" + ticket;
-	auto saved = w.redis.get(redis_key).value();
-	LAPILLI_CHECK(w.redis.command({"TTL", redis_key}).integer > 590);
-	LAPILLI_CHECK(handshake_status(w.port, "/auth/composite-ws") == 401);
-	Client first;
-	first.connect(w.port, "/auth/composite-ws", "ticket, " + ticket);
-	LAPILLI_CHECK(first.accepted_protocol == "ticket" && first.read().at("state") == "pending_device");
-	for (const char *gone : {"verify_code", "resend"}) {
-		first.send(Json{{"type", gone}});
-		LAPILLI_CHECK(first.read_skip_ping().at("reason") == "unknown message type");
-	}
-	first.send(Json{{"type", "device"}});
-	LAPILLI_CHECK(first.read_skip_ping().at("reason") == "fingerprint is empty — please retry");
-	Json device = {{"type", "device"}, {"payload", sample.at("fp")}};
-	// 初めての端末は、確認番号の届け方が無いので通さない。確認が済んだ端末だけが先へ進む。
-	first.send(device);
-	auto refused = first.read_skip_ping();
-	LAPILLI_CHECK(refused.at("reason") == "This device cannot be verified. Sign in with a passkey." && refused.at("retryable") == false);
-	LAPILLI_CHECK(read_until_closed(first) == 4403);
-	w.db.query("INSERT INTO trusted_devices(id,user_id,device_hash,label,machine_info,browser_info) "
-	           "VALUES(gen_random_uuid(),$1,$2,'Linux',$3::jsonb,$4::jsonb)",
-	           {uid, sample.at("hash").get<std::string>(), norm.at("machine").dump(), norm.at("browser").dump()});
-	Client resumed;
-	resumed.connect(w.port, path);
-	LAPILLI_CHECK(resumed.read().at("state") == "pending_device");
-	resumed.send(device);
-	LAPILLI_CHECK(resumed.read_skip_ping().at("state") == "authenticated");
-	auto auth = resumed.read_skip_ping();
-	LAPILLI_CHECK(auth.at("type") == "authenticated" && read_until_closed(resumed) == 1000);
-	auto consumed =
-	    app::consume_auth_code(w.redis, auth.at("authCode").get<std::string>(), {"service", key, "", verifier});
-	LAPILLI_CHECK(consumed && consumed->at("subject").at("sub") == uid);
-	LAPILLI_CHECK(!w.redis.get(redis_key) && handshake_status(w.port, path) == 401);
-	auto reopen = [&](Client &c) {
-		auto copy = lapilli::json::parse(saved);
-		auto fresh = app::random_uuid();
-		copy["ticket"] = fresh;
-		w.redis.set_ex("auth_session:" + fresh, copy.dump(), 600);
-		c.connect(w.port, "/auth/composite-ws?ticket=" + fresh);
-		LAPILLI_CHECK(c.read().at("state") == "pending_device");
-	};
-	w.db.query("UPDATE user_service_consents SET revoked_at=now() WHERE user_id=$1", {uid});
-	Client known;
-	reopen(known);
-	known.send(device);
-	auto blocked = known.read_skip_ping();
-	LAPILLI_CHECK(blocked.at("type") == "consent_required" && !blocked.contains("authCode") &&
-	              read_until_closed(known) == 1000);
-	// The Node hash omits nested OS fields. A hash match alone cannot authorize a changed fingerprint.
-	Client changed;
-	reopen(changed);
-	auto other = device;
-	other["payload"]["machine"]["os"] = "Other";
-	changed.send(other);
-	LAPILLI_CHECK(changed.read_skip_ping().at("retryable") == false && read_until_closed(changed) == 4403);
-	Client revoked;
-	reopen(revoked);
-	w.db.query("UPDATE users SET auth_epoch=auth_epoch+1 WHERE id=$1", {uid});
-	revoked.send(device);
-	LAPILLI_CHECK(revoked.read_skip_ping().at("reason") == "session expired" && read_until_closed(revoked) == 4401);
+	// 券を持っていても、端末確認の接続は開かない (未知のパス)。
+	const auto ticket = app::random_uuid();
+	w.redis.set_ex("auth_session:" + ticket, R"({"ticket":")" + ticket + R"(","state":"pending_device"})", 60);
+	LAPILLI_CHECK_EQ(handshake_status(w.port, "/auth/composite-ws?ticket=" + ticket), 404);
 }
 
 LAPILLI_TEST("account_recovery: scoped administrator grants, freeze and revoke") {

@@ -10,10 +10,8 @@
 #include <boost/asio/post.hpp>
 
 #include "app/auth_http.hpp"
-#include "app/composite.hpp"
 #include "app/project_dispatch.hpp"
 #include "app/session_store.hpp"
-#include "app/ws_composite_session.hpp"
 #include "app/ws_project_session.hpp"
 #include "app/ws_user_session.hpp"
 #include "core/jwt.hpp"
@@ -93,40 +91,10 @@ void handle_project_upgrade(const std::shared_ptr<WsServer::Impl>& server, const
 	});
 }
 
-/** /auth/composite-ws: ticket (subprotocol か ?ticket=) を worker で確かめてから開く。合わなければ 401。 */
-void handle_composite_upgrade(const std::shared_ptr<WsServer::Impl>& server, const Request& request,
-                              const lapilli::http::Responder& responder) {
-	const auto proto = core::ws::parse_auth_protocol(header_or_empty(request, "sec-websocket-protocol"));
-	std::string ticket;
-	if (const auto it = proto.creds.find("ticket"); it != proto.creds.end()) ticket = it->second;
-	else ticket = lapilli::url::query_get(query_of(request), "ticket").value_or("");
-	asio::post(server->pool(), [server, responder, ticket, echo = proto.echo] {
-		auto& deps = server->deps;
-		AuthDeps auth{deps.db, deps.sessions, deps.config, &deps.projects};
-		bool valid = false;
-		try {
-			valid = composite::valid_ticket(auth, ticket);
-		} catch (const std::exception& e) {
-			core::log::error(std::string("[composite-ws] upgrade auth failed: ") + e.what());
-			responder.send(text_response(503, "Service unavailable"));
-			return;
-		}
-		if (!valid) {
-			responder.send(text_response(401, "Invalid or expired ticket"));
-			return;
-		}
-		std::make_shared<CompositeWsSession>(server, ticket)->open(responder, echo);
-	});
-}
-
 } // namespace
 
 void handle_upgrade(const std::shared_ptr<WsServer::Impl>& server, Request&& request, lapilli::http::Responder responder) {
 	const Config& config = server->deps.config;
-	if (request.path == "/auth/composite-ws") {
-		handle_composite_upgrade(server, request, responder);
-		return;
-	}
 	if (request.path == "/ws/project") {
 		handle_project_upgrade(server, request, responder);
 		return;

@@ -3,7 +3,6 @@
 #include <atomic>
 #include <thread>
 
-#include "app/edge_login.hpp"
 #include "app/enterprise_session.hpp"
 #include "app/google_oidc.hpp"
 #include "core/rs256.hpp"
@@ -29,15 +28,13 @@ app::OutboundResponse respond(const Json& sample) {
 	return out;
 }
 
-/** Node 版の結果 ({value} か {status, error}) と同じ形にする。Rejected は status を持たない。 */
+/** Node 版の結果 ({value} か {status, error}) と同じ形にする。 */
 template <class Fn>
 Json outcome(Fn&& run) {
 	try {
 		return Json{{"value", run()}};
 	} catch (const app::AppError& e) {
 		return Json{{"status", e.status()}, {"error", e.what()}};
-	} catch (const app::edge::Rejected& e) {
-		return Json{{"status", nullptr}, {"error", e.what()}};
 	}
 }
 
@@ -151,28 +148,6 @@ LAPILLI_TEST("鍵の取得は同時に 1 本だけで、待っていた側もそ
 		LAPILLI_CHECK_EQ(network.count(google_certs), std::size_t{1});
 		// 一度も取れていない team は、次に来た要求がまた取りに行く。待っていた分は増やさない。
 		LAPILLI_CHECK(network.count(edge_certs()) == 1 || !ok);
-	}
-}
-
-LAPILLI_TEST("Cloudflare Access の assertion の拒否の理由は Node 版と同じ") {
-	const auto& data = test::external_data();
-	for (const auto& sample : data.at("edgeAssertions")) {
-		test::FakeNetwork network;
-		network.on(edge_certs(), 200, Json{{"keys", Json::array({data.at("edgeJwk")})}});
-		app::External external(network.outbound());
-		const auto& b = sample.at("binding");
-		app::edge::Binding binding;
-		binding.team_domain = b.at("teamDomain").get<std::string>();
-		binding.aud_tags = strings(b.at("audTags"));
-		binding.allowed_email_domains = strings(b.at("allowedEmailDomains"));
-		if (!b.at("subjectClaim").is_null()) binding.subject_claim = b.at("subjectClaim").get<std::string>();
-		const Json got = outcome([&] {
-			const auto c = app::edge::verify_assertion(external, binding, sample.at("token").get<std::string>(), data.at("now").get<std::int64_t>());
-			return Json{{"email", c.email}, {"cfSub", c.cf_sub}, {"idpSubject", maybe(c.idp_subject)}, {"identityNonce", maybe(c.identity_nonce)},
-			            {"customName", maybe(c.custom_name)}};
-		});
-		const auto name = sample.at("name").get<std::string>() + " ";
-		LAPILLI_CHECK_EQ(name + lapilli::json::stringify(got), name + lapilli::json::stringify(expected(sample)));
 	}
 }
 

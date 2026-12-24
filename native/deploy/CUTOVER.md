@@ -58,7 +58,25 @@
 5. **Ostiarius が先。** 会場の Ostiarius が、`facilityId` を付けてパスキーを受け取る版になっていることを、すべての会場で確かめる。
    まだなら Cernere を切り替えない。古い Ostiarius は C++ 版から 400 を受け、切り替え後に登録したパスキーが会場に届かない。
    新しい Ostiarius は Node 版の Cernere でも動くので、先に入れてよい。会場ごとの所属者の数も見ておく (所属の無い利用者は会場で使えない)。
-6. **呼び出し元を確かめる。** `server/scripts/` と `scripts/site/*-data.mjs` を呼ぶ手順は、Node 版が残っている間はそのまま使える。
+6. **Cloudflare Access から直接入っている利用者がいないか確かめる。** C++ 版のログインはパスキーだけで、Access が確かめた
+   メールだけで入る入口 (`auth.edge_assertion`) は無い。本番の DB を読むだけで、値は書き換えない。
+   ```sql
+   -- その入口を登録しているサービス
+   SELECT project_key, provisioning, is_active FROM edge_idp_bindings ORDER BY project_key;
+   -- その入口で入った人数、うち使えるパスキーが無い人数、最後に入った日
+   SELECT count(DISTINCT e.user_id) AS users,
+          count(DISTINCT e.user_id) FILTER (WHERE NOT EXISTS (
+            SELECT 1 FROM passkeys p WHERE p.user_id = e.user_id AND p.revoked_at IS NULL)) AS without_passkey,
+          max(e.last_seen_at) AS last_seen
+     FROM edge_identities e;
+   ```
+   - どちらも 0 なら、することは無い。
+   - 有効なサービスがあれば、そのサービスのログインを先にパスキー (Corpus なら `CORPUS_AUTH_MODE=composite`) へ替える。
+     替えないまま切り替えると、そのサービスには 410 が返り、誰も入れない。
+   - パスキーが無い人がいれば、切り替えの前に登録を案内する。ふつうに新しく登録すると別のアカウントになるので、
+     管理者が管理画面の「アカウントの復旧」 (`account_recovery.issue`) の案内を本人に渡し、同じアカウントにパスキーを付けてもらう。
+   - 企業認証 (`enterprise_connections`、Concordia の画面など) は対象外。先に Cernere へパスキーでログインする作りで、C++ 版にも残る。
+7. **呼び出し元を確かめる。** `server/scripts/` と `scripts/site/*-data.mjs` を呼ぶ手順は、Node 版が残っている間はそのまま使える。
    Node 版を消すときに `cernere-admin` へ向け替える (`cernere-container.sh admin <引数>`)。
 
 ### 当日
@@ -105,6 +123,8 @@ Node 版との違い:
 - メールは送らない。`AWS_*`・`CERNERE_SMTP_*`・`CERNERE_MAIL_FROM` は読まないので、残っていても害は無い。
   ログイン通知の宛先を Google (メール) にしている利用者には、画面の通知だけが届く。Discord の宛先はそのまま使える。
   画面 (`frontend/`) は変えていないので、設定にメールの MFA と Google への通知の欄が残る。押せないか、未連携と出る。
+- ほかのサービスに渡す `email` の欄は、欄を残していつも空 (`null`) にする。
+- ログインはパスキーだけ。Cloudflare Access のメールだけのログインと、パスワードの続きだった MFA のログインは 410 を返す (§2 の 6)。
 - `CERNERE_IDENTITY_VERIFICATION_DISABLED` と `CERNERE_DEV_LOG` は効かない。
 - サーバの起動の前に、同じコンテナの `cernere-migrate` が migration を流す (`serve` が続けて行う)。
 
@@ -119,7 +139,9 @@ Node 版との違い:
 
 決まったこと: コンテナは GitHub の CI から取る (2026-12-24、§2)。
 
-決まったこと: メールアドレスは使わない。C++ 版からメールの処理を外した (2026-12-24、[PORTING.md](../PORTING.md) §4)。
+決まったこと: メールアドレスは使わない。C++ 版からメールの処理を外し、ほかのサービスに渡す欄は常に空にした (2026-12-24、[PORTING.md](../PORTING.md) §4)。
+
+決まったこと: パスキー以外のログインはしない (2026-12-24、同 §4)。
 
 決まったこと: パスキーの一括出力 (`GET /api/auth/passkey/export`) で会場 (Ostiarius) に渡すのは、その会場の所属者の分だけ
 (2026-12-24)。Node 版は変えない。

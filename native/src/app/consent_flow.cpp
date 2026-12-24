@@ -481,7 +481,7 @@ std::optional<Json> service_consent_gate(AuthDeps &deps, const Json &actor, cons
 		Json auth = Json::object();
 		for (auto field : {"userId", "displayName", "email", "role", "authentication", "deviceId"})
 			if (actor.contains(field))
-				auth[field] = actor.at(field);
+				auth[field] = field == std::string_view("email") ? Json(nullptr) : actor.at(field);
 		auth["authEpoch"] = subject.at("authEpoch");
 		auto cont = continuation;
 		if (cont.is_null() && channel == "service")

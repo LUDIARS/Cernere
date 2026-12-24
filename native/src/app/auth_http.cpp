@@ -2,7 +2,6 @@
 #include "app/onsite.hpp"
 #include "app/identity.hpp"
 #include "app/logging.hpp"
-#include "app/composite.hpp"
 #include "app/service.hpp"
 #include "app/federation_http.hpp"
 #include "app/device.hpp"
@@ -80,6 +79,8 @@ HttpReply ok(Json body, int status = 200) {
 	return r;
 }
 
+} // namespace
+
 HttpReply retired_login_result(const std::string& method) {
 	Json body = Json::object();
 	body["error"] = "login_method_retired";
@@ -87,6 +88,8 @@ HttpReply retired_login_result(const std::string& method) {
 	body["message"] = retired_message;
 	return ok(std::move(body), 410);
 }
+
+namespace {
 
 std::optional<Json> read_authentication_evidence(const io::PgValue& raw) {
 	if (!raw) return std::nullopt;
@@ -339,7 +342,7 @@ HttpReply verify(AuthDeps& d, const Json& p, const AuthRequestCtx& ctx) {
 	Json user = Json::object();
 	user["id"] = identity->subject;
 	user["name"] = identity->display_name;
-	user["email"] = identity->email ? Json(*identity->email) : Json(nullptr);
+	user["email"] = nullptr; // 欄は残し、値は常に空 (PORTING.md §4)
 	user["role"] = identity->role;
 	Json body = Json::object();
 	body["valid"] = true;
@@ -393,7 +396,7 @@ HttpReply me(AuthDeps& d, const std::string& auth_header) {
 	const Json claims = verify_user_token(d.db, d.config, *token, core::now_ms() / 1000);
 	const std::string user_id = claims["sub"].get<std::string>();
 	const auto rows = d.db.query(
-	    "SELECT u.id::text AS id, u.display_name, u.email, u.google_id, u.github_id::text AS github_id, u.discord_id, "
+	    "SELECT u.id::text AS id, u.display_name, u.google_id, u.github_id::text AS github_id, u.discord_id, "
 	    "u.discord_username, (u.password_hash IS NOT NULL AND u.password_hash <> '') AS has_password, "
 	    "u.google_scopes::text AS google_scopes, "
 	    "(SELECT count(*) FROM passkeys p WHERE p.user_id = u.id AND p.revoked_at IS NULL)::text AS passkeys "
@@ -412,7 +415,7 @@ HttpReply me(AuthDeps& d, const std::string& auth_header) {
 	Json body = Json::object();
 	body["id"] = user_id;
 	body["name"] = rows.at(0, "display_name").value_or("");
-	body["email"] = rows.at(0, "email") ? Json(*rows.at(0, "email")) : Json(nullptr);
+	body["email"] = nullptr; // 欄は残し、値は常に空 (PORTING.md §4)
 	// role は有効な role (連携していれば主の role、account-federation §3.1)。
 	body["role"] = current_user_state(d.db, user_id).role;
 	body["hasGoogleAuth"] = present("google_id");
@@ -711,7 +714,7 @@ HttpReply exchange_self(AuthDeps& d, const Json& p, const AuthRequestCtx& ctx) {
 	const Json& subject = (*record)["subject"];
 	assert_user_session_current(d.db, d.config, subject);
 	const std::string user_id = subject["sub"].get<std::string>();
-	const auto users = d.db.query("SELECT id::text AS id, display_name, email, role FROM users WHERE id = $1::uuid LIMIT 1", {user_id});
+	const auto users = d.db.query("SELECT id::text AS id, display_name, role FROM users WHERE id = $1::uuid LIMIT 1", {user_id});
 	if (users.empty()) throw invalid_auth_code();
 	const auto authentication = subject_authentication(subject);
 	const auto device_id = subject_device_id(subject);
@@ -727,7 +730,7 @@ HttpReply exchange_self(AuthDeps& d, const Json& p, const AuthRequestCtx& ctx) {
 	Json user = Json::object();
 	user["id"] = user_id;
 	user["displayName"] = cmd::nullable(users.at(0, "display_name"));
-	user["email"] = cmd::nullable(users.at(0, "email"));
+	user["email"] = nullptr;
 	user["role"] = pair.role;
 	Json body = Json::object();
 	body["accessToken"] = pair.access_token;
@@ -902,10 +905,7 @@ HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std
 	if (action.starts_with("device/")) return browser_device::route(deps, action.substr(7), auth_header, ctx);
 	if (action.starts_with("composite/")) {
 		if (action == "composite/login" || action == "composite/register") return retired_login_result("password");
-		if (action == "composite/mfa-verify") {
-			MfaDeps mfa{deps.db, deps.sessions.redis(), deps.config};
-			return ok(composite::public_action(mfa, parse_body(body), std::nullopt, ctx));
-		}
+		if (action == "composite/mfa-verify") return retired_login_result("mfa");
 		throw AppError(404, "Unknown composite action: " + action.substr(10));
 	}
 	if (action.starts_with("action/") || action.starts_with("passkey/")) return passkey_route(deps, action, body, auth_header, ctx);

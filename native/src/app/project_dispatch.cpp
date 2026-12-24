@@ -1,5 +1,3 @@
-#include "app/composite.hpp"
-#include "app/edge_login.hpp"
 #include "app/enterprise_session.hpp"
 #include "app/project_schema.hpp"
 #include "app/project_dispatch.hpp"
@@ -227,11 +225,6 @@ void register_project_ws_commands(ProjectDispatcher& d) {
 		return update_schema(ctx.db, ctx.redis, ctx.config, ctx.project_key, p);
 	});
 	register_project_passkeys(d);
-	d.add("auth", "edge_assertion", edge::project_login);
-	d.add("auth", "mfa-verify", [](ProjectCommandContext &ctx, const Json &input) {
-		MfaDeps mfa{ctx.db, ctx.redis, ctx.config};
-		return composite::public_action(mfa, input, ctx.project_key, {});
-	});
 }
 
 } // namespace cr::app

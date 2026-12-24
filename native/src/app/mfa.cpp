@@ -139,7 +139,7 @@ bool valid_onsite(const Json& o) {
 // recordSchema (zod strict)。
 bool valid_record(const Json& r) {
 	if (!r.is_object()) return false;
-	static const std::array<std::string_view, 6> purposes = {"rest", "guest", "composite", "manage", "settings", "project-token"};
+	static const std::array<std::string_view, 4> purposes = {"composite", "manage", "settings", "project-token"};
 	for (const auto& [k, v] : r.items()) {
 		if (k == "userId") {
 			if (!v.is_string() || !is_zod_uuid(v.get<std::string>())) return false;
@@ -749,29 +749,6 @@ Json verify_mfa_challenge(MfaDeps& d, const std::string& token, const std::strin
 	return result;
 }
 
-Json issue_mfa_login(MfaDeps& d, const MfaUser& user, io::Database& tx, const Json& authentication) {
-	const TokenPair tokens = generate_token_pair(tx, d.config, user.id, user.role, authentication, user.auth_epoch, std::nullopt);
-	tx.query("UPDATE users SET last_login_at = now(), updated_at = now() WHERE id = $1::uuid", {user.id});
-	const std::string expires_at = core::to_iso8601(core::now_ms() + std::int64_t{30} * 24 * 60 * 60 * 1000);
-	tx.query(
-	    "INSERT INTO refresh_sessions (auth_epoch, id, user_id, refresh_token, authentication, expires_at) "
-	    "VALUES ($1, $2, $3, $4, $5::jsonb, $6::timestamptz)",
-	    {std::to_string(tokens.auth_epoch), random_uuid(), user.id, hash_refresh_token(tokens.refresh_token),
-	     lapilli::json::stringify(authentication), expires_at});
-	Json u = Json::object();
-	u["id"] = user.id;
-	u["displayName"] = nullable_str(user.display_name);
-	u["email"] = nullable_str(user.email);
-	u["role"] = tokens.role;
-	Json out = Json::object();
-	out["accessToken"] = tokens.access_token;
-	out["refreshToken"] = tokens.refresh_token;
-	out["authEpoch"] = tokens.auth_epoch;
-	out["userId"] = user.id;
-	out["user"] = std::move(u);
-	return out;
-}
-
 Json parse_mfa_input(const Json& body) {
 	const auto invalid = [] { return AppError(400, "Invalid MFA request"); };
 	if (!body.is_object()) throw invalid();
@@ -802,10 +779,6 @@ Json handle_mfa_route(MfaDeps& d, const std::string& action, const Json& body, c
 	const Json p = parse_mfa_input(body);
 	const std::string mfa_token = str_or_empty(p, "mfaToken");
 	if (action == "onsite/start") return start_onsite(d, mfa_token);
-	if (action == "verify") {
-		return verify_mfa_challenge(d, mfa_token, require_mfa_method(p), str_or_empty(p, "code"), "rest", std::nullopt, std::nullopt,
-		                            [&](const MfaUser& u, io::Database& tx, const Json& a) { return issue_mfa_login(d, u, tx, a); });
-	}
 	const MfaActor actor = require_actor(d, auth_header, action_proof);
 	const std::string management = str_or_empty(p, "managementToken");
 	if (action == "status") return mfa_status(d, actor.user_id);
@@ -831,6 +804,11 @@ Json handle_mfa_route(MfaDeps& d, const std::string& action, const Json& body, c
 
 MfaHttpReply run_mfa_route(MfaDeps& d, const std::string& action, bool post, const std::string& body, const std::string& auth_header,
                            const std::string& action_proof, const std::optional<std::string>& ip) {
+	if (action == "verify") {
+		// MFA のコードはログインに使わない (ログインはパスキーだけ)。
+		HttpReply retired = retired_login_result("mfa");
+		return MfaHttpReply{retired.status, std::move(retired.body)};
+	}
 	try {
 		Json input = Json::object();
 		if (post) {

@@ -25,7 +25,7 @@ struct ServiceIdentity {
 	std::string subject;
 	std::string primary_user_id;
 	std::string display_name;
-	std::optional<std::string> email;
+	// メールアドレスは持たない。応答の email の欄は常に null (PORTING.md §4)。
 	std::string role;
 };
 
