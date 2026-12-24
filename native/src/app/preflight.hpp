@@ -16,6 +16,6 @@ using PreflightLog = std::function<void(const std::string&)>;
 
 /** 起動を妨げるものが無ければ true。止めるほどではないこと (使えない機能など) は warn の行に出す。 */
 bool preflight(const Config& config, const core::EnvSource& env, io::Database& db, const std::function<bool()>& redis_ping,
-               const std::filesystem::path& migrations, const MailSender& mail, const PreflightLog& log);
+               const std::filesystem::path& migrations, const PreflightLog& log);
 
 } // namespace cr::app

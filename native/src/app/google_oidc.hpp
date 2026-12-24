@@ -16,7 +16,6 @@ namespace cr::app::google {
 
 struct Identity {
 	std::string sub;
-	std::string email;
 	std::optional<std::string> name;
 	std::optional<std::string> picture;
 };

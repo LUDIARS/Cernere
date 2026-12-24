@@ -32,7 +32,7 @@ bool stored_signing_key(io::Database& db, const Config& config, const PreflightL
 } // namespace
 
 bool preflight(const Config& config, const core::EnvSource& env, io::Database& db, const std::function<bool()>& redis_ping,
-               const std::filesystem::path& migrations, const MailSender& mail, const PreflightLog& log) {
+               const std::filesystem::path& migrations, const PreflightLog& log) {
 	bool ok = true;
 	const auto step = [&](const std::string& name, const std::function<bool()>& run) {
 		try {
@@ -76,9 +76,6 @@ bool preflight(const Config& config, const core::EnvSource& env, io::Database& d
 	feature("discord alerts", !config.discord_alert_bot_token.empty(), "CERNERE_DISCORD_ALERT_BOT_TOKEN");
 	feature("glab", config.glab.has_value(), "CERNERE_GLAB_ORGANIZATION_ID");
 	feature("workload tls", config.workload_tls.has_value(), "CERNERE_TLS_* / CERNERE_WORKLOAD_TLS_PORT");
-	feature("mail", static_cast<bool>(mail), "AWS_SES_ENABLED / AWS_SES_FROM_EMAIL");
-	// Node 版だけが読む送り方。設定が残っていても、C++ 版からは届かない。
-	if (const auto smtp = env("CERNERE_SMTP_HOST"); !mail && smtp && !smtp->empty()) log("warn  mail: CERNERE_SMTP_* is set but not used by this version (SES only)");
 	log(ok ? "check passed" : "check failed");
 	return ok;
 }

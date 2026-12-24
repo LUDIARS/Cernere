@@ -173,10 +173,6 @@ Config load_config(const core::EnvSource& env) {
 		throw core::ConfigError(err.what());
 	}
 	c.secret_key = core::secret_box::load_key(env);
-	c.aws_region = core::env_string(env, "AWS_REGION", std::string("ap-northeast-1"));
-	c.aws_ses_enabled = core::env_bool(env, "AWS_SES_ENABLED");
-	c.aws_ses_from_email = core::env_string(env, "AWS_SES_FROM_EMAIL", std::string());
-	c.mfa_mail_configured = c.aws_ses_enabled && !c.aws_ses_from_email.empty();
 	c.public_url = without_trailing_slash(
 	    core::env_string(env, "CERNERE_PUBLIC_URL", "http://localhost:" + std::to_string(c.listen_port)));
 	c.oidc_issuer = without_trailing_slash(core::env_string(env, "CERNERE_OIDC_ISSUER", c.public_url));

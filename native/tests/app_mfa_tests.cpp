@@ -86,9 +86,10 @@ LAPILLI_TEST("enabled methods need the configured list and the factor's data") {
 	u.totp_enabled = true;
 	u.totp_secret = "v1:a:b:c";
 	u.email = "a@example.com";
-	LAPILLI_CHECK((app::enabled_mfa_methods(u) == std::vector<std::string>{"totp", "email"}));
+	LAPILLI_CHECK((app::enabled_mfa_methods(u) == std::vector<std::string>{"totp"}));
+	// 前に登録したメールの要素は、保存されていても使わない。
 	u.mfa_methods = Json::array({"email"});
-	LAPILLI_CHECK((app::enabled_mfa_methods(u) == std::vector<std::string>{"email"}));
+	LAPILLI_CHECK(app::enabled_mfa_methods(u).empty());
 }
 
 LAPILLI_TEST("parseMfaInput is strict like the zod schema") {
@@ -98,6 +99,7 @@ LAPILLI_TEST("parseMfaInput is strict like the zod schema") {
 	LAPILLI_CHECK(throws_400(Json(nullptr)));
 	LAPILLI_CHECK(throws_400(Json{{"extra", 1}}));
 	LAPILLI_CHECK(throws_400(Json{{"method", "sms"}}));
+	LAPILLI_CHECK(throws_400(Json{{"method", "email"}}));
 	LAPILLI_CHECK(throws_400(Json{{"code", 123456}}));
 	LAPILLI_CHECK(throws_400(Json{{"code", std::string(33, '1')}}));
 	LAPILLI_CHECK(throws_400(Json{{"mfaToken", nullptr}}));

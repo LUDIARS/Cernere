@@ -11,7 +11,6 @@
 
 #include "app/background.hpp"
 #include "app/config.hpp"
-#include "app/ses.hpp"
 #include "app/dispatch.hpp"
 #include "app/external.hpp"
 #include "app/glab.hpp"
@@ -42,7 +41,6 @@ int check() {
 	try {
 		const auto env = core::process_env();
 		const app::Config config = app::load_config(env);
-		const auto mail = app::make_ses_sender(config);
 		io::PgPoolOptions options;
 		options.max_connections = 1;
 		io::PgPool db(config.database_url, options);
@@ -51,7 +49,7 @@ int check() {
 			app::SessionStore sessions(redis, db, config);
 			const app::workload::WorkloadListener certificate(db, sessions, config); // 証明書と鍵を読むだけ
 		}
-		return app::preflight(config, env, db, [&redis] { return redis.ping(); }, io::resolve_migrations_dir(std::filesystem::current_path()), mail, say) ? 0 : 1;
+		return app::preflight(config, env, db, [&redis] { return redis.ping(); }, io::resolve_migrations_dir(std::filesystem::current_path()), say) ? 0 : 1;
 	} catch (const std::exception& e) {
 		say(std::string("error settings: ") + e.what());
 		say("check failed");
@@ -71,7 +69,6 @@ int main(int argc, char** argv) {
 	try {
 		logs.emplace(core::process_env());
 		const app::Config config = app::load_config(core::process_env());
-		const auto mail = app::make_ses_sender(config);
 		if (!config.paseto) {
 			core::log::warn("[paseto] CERNERE_PASETO_SECRET_KEY/_PUBLIC_KEY not set — falling back to HS256 only");
 		} else {
@@ -103,7 +100,7 @@ int main(int argc, char** argv) {
 		app::register_commands(dispatcher);
 		app::oidc::register_client_commands(dispatcher, oidc_keys);
 		app::External external(app::make_outbound());
-		const app::notify::Notifier notifier{db, config, &registry, mail, external.fetch};
+		const app::notify::Notifier notifier{db, config, &registry, external.fetch};
 		app::notify::register_alert_start(dispatcher, notifier);
 		app::vob::register_commands(dispatcher, external);
 		app::glab::Runtime glab(config, external.fetch);
@@ -112,7 +109,7 @@ int main(int argc, char** argv) {
 		app::ProjectDispatcher project_dispatcher;
 		app::register_project_ws_commands(project_dispatcher);
 
-		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, mail, &oidc_keys, &external, &glab});
+		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, &oidc_keys, &external, &glab});
 		const auto port = static_cast<unsigned short>(config.listen_port);
 		if (config.listen_hosts.empty()) {
 			server.listen("0.0.0.0", port);

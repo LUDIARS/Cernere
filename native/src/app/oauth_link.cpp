@@ -32,18 +32,18 @@ struct AlreadyLinked : std::exception {};
 /** 事業者で確かめた本人。users のどの列へ入れるかも持つ。 */
 struct Profile {
 	std::string id;
-	std::string label; // Google の検証済みメール / Discord の表示名。GitHub は空
+	std::string label; // Discord の表示名。ほかは空
 };
 
 struct Provider {
 	std::string_view name;
 	std::string_view display;
 	const char* id_column;
-	const char* update; // $1 = 外部の id、$2 = 利用者、$3 = label
+	const char* update; // $1 = 外部の id、$2 = 利用者、$3 = label (Discord だけ)
 };
 constexpr std::array<Provider, 3> providers = {{
     {"github", "GitHub", "github_id", "UPDATE users SET github_id=$1::bigint,updated_at=now() WHERE id=$2"},
-    {"google", "Google", "google_id", "UPDATE users SET google_id=$1,google_verified_email=$3,updated_at=now() WHERE id=$2"},
+    {"google", "Google", "google_id", "UPDATE users SET google_id=$1,google_verified_email=CASE WHEN google_id=$1 THEN google_verified_email END,updated_at=now() WHERE id=$2"},
     {"discord", "Discord", "discord_id", "UPDATE users SET discord_id=$1,discord_username=$3,updated_at=now() WHERE id=$2"},
 }};
 
@@ -152,7 +152,7 @@ Profile github_profile(External& external, const Config& config, const std::stri
 	const Json user = get_profile(external, "https://api.github.com/user", token, "Failed to fetch GitHub profile");
 	const auto nullable_text = [&](const char* key) { return user.contains(key) && (user.at(key).is_null() || user.at(key).is_string()); };
 	if (!user.is_object() || !user.contains("id") || !core::jwt::is_js_safe_integer(user.at("id")) || text(user, "login").empty() ||
-	    !user.contains("avatar_url") || !user.at("avatar_url").is_string() || !nullable_text("name") || !nullable_text("email")) {
+	    !user.contains("avatar_url") || !user.at("avatar_url").is_string() || !nullable_text("name")) {
 		throw LinkError("GitHub returned an invalid user profile");
 	}
 	return {std::to_string(user.at("id").get<std::int64_t>()), {}};
@@ -190,7 +190,7 @@ void save_link(AuthDeps& deps, const Provider& provider, const Grant& grant, con
 				throw AlreadyLinked();
 			}
 			io::PgParams params{profile.id, grant.user};
-			if (provider.name != "github") params.emplace_back(profile.label);
+			if (provider.name == "discord") params.emplace_back(profile.label);
 			tx.query(provider.update, params);
 		});
 	} catch (const Revoked&) {
@@ -214,7 +214,7 @@ Redirect callback(AuthDeps& deps, const Provider& provider, const AuthRequestCtx
 	Profile profile;
 	if (provider.name == "google") {
 		const auto identity = google::complete(*deps.external, redis, deps.config, state, code);
-		profile = {identity.sub, identity.email};
+		profile = {identity.sub, {}};
 	}
 	const auto grant = take_grant(redis, state, provider.name);
 	if (!grant) {
@@ -300,7 +300,7 @@ HttpReply start(AuthDeps& deps, const Json& body, const std::string& auth_header
 		// 連携に要るのは本人の確認だけ。リポジトリの権限は求めない。
 		url = "https://github.com/login/oauth/authorize?" +
 		      lapilli::url::serialize_query({{"client_id", client.client_id}, {"redirect_uri", client.redirect_uri},
-		                                     {"scope", "read:user user:email"}, {"state", state}});
+		                                     {"scope", "read:user"}, {"state", state}});
 	} else {
 		url = "https://discord.com/api/oauth2/authorize?" +
 		      lapilli::url::serialize_query({{"client_id", client.client_id}, {"redirect_uri", client.redirect_uri},

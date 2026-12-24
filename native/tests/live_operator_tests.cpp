@@ -182,10 +182,9 @@ LAPILLI_TEST("起動の前の点検は、何も書かずに足りないものを
 		out.clear();
 		const core::EnvSource settings = [&skip](const std::string& name) -> std::optional<std::string> {
 			if (name == "CERNERE_MIGRATIONS_SKIP") return skip;
-			if (name == "CERNERE_SMTP_HOST") return "smtp.example.test";
 			return std::nullopt;
 		};
-		return app::preflight(config, settings, w.db, [redis] { return redis; }, migrations, {}, [&out](const std::string& line) { out += line + "\n"; });
+		return app::preflight(config, settings, w.db, [redis] { return redis; }, migrations, [&out](const std::string& line) { out += line + "\n"; });
 	};
 	const auto count = [&](const std::string& table) { return *w.db.query("SELECT count(*)::text AS n FROM " + table).at(0, "n"); };
 	const auto has = [&](const std::string& text) { return out.find(text) != std::string::npos; };
@@ -194,7 +193,7 @@ LAPILLI_TEST("起動の前の点検は、何も書かずに足りないものを
 
 	w.db.query("DELETE FROM oidc_signing_keys");
 	const auto applied = count("_migrations");
-	LAPILLI_CHECK(check(kFreshDbSkip) && has("ok    migrations: none pending") && has("no signing key yet") && has("CERNERE_SMTP_* is set but not used"));
+	LAPILLI_CHECK(check(kFreshDbSkip) && has("ok    migrations: none pending") && has("no signing key yet"));
 	LAPILLI_CHECK(count("oidc_signing_keys") == "0"); // 点検では鍵を作らない
 	LAPILLI_CHECK(check("") && has("warn  migrations: 5 pending (075_"));
 	LAPILLI_CHECK(!check("no-such-group") && has("error database: CERNERE_MIGRATIONS_SKIP"));

@@ -100,11 +100,6 @@ Json call_discord(const Config& config, const Outbound& fetch, const std::string
 	return res.json().value_or(Json());
 }
 
-void send_mail(const Notifier& n, const std::string& to, const Message& message) {
-	if (!n.mail) throw std::runtime_error("Mail delivery is not configured");
-	n.mail({to, message.subject, message.body});
-}
-
 void deliver(const Notifier& n, const std::string& channel, const std::string& target, const Event& event) {
 	if (channel == "relay") {
 		// 接続中のセッションが無ければ何もしない (外部の宛先へは別の行で届く)。
@@ -118,9 +113,10 @@ void deliver(const Notifier& n, const std::string& channel, const std::string& t
 		                                                       {"createdAt", core::to_iso8601(event.created_at)},
 		                                                       {"securityUrl", security_page_url(n.config.frontend_url)}}}});
 	} else if (channel == "discord") {
-		send_discord_dm(n.config, n.fetch, target, render_alert(event, n.config.frontend_url, true).body);
+		send_discord_dm(n.config, n.fetch, target, render_alert(event, n.config.frontend_url));
 	} else if (channel == "google") {
-		send_mail(n, target, render_alert(event, n.config.frontend_url, false));
+		// 切り替えの前に Node 版が積んだ分。メールは送らない。
+		throw DeliveryError("The Google (mail) channel is no longer available", true);
 	} else {
 		throw std::runtime_error("Unknown alert channel: " + channel);
 	}
@@ -154,7 +150,7 @@ void deliver_leased(const Notifier& n, const io::PgRows& rows, std::size_t i) {
 	} catch (const std::exception& e) {
 		error = e.what();
 	}
-	if (permanent && (channel == "discord" || channel == "google")) {
+	if (permanent && channel == "discord") {
 		// 画面に「届いていない」を出す。
 		n.db.query("UPDATE login_alert_targets SET degraded_at = now() WHERE channel = $1 AND address = $2 AND removed_at IS NULL", {channel, target});
 	}
@@ -169,20 +165,18 @@ void deliver_leased(const Notifier& n, const io::PgRows& rows, std::size_t i) {
 
 Json start_target(CommandContext& ctx, const Json& payload, const Notifier& n) {
 	const auto* requested = cmd::field(payload, "channel");
-	if (payload.size() != 1 || requested == nullptr || (*requested != "google" && *requested != "discord")) {
-		throw AppError(400, "channel must be discord or google");
+	if (payload.size() != 1 || requested == nullptr || *requested != "discord") {
+		throw AppError(400, "channel must be discord");
 	}
 	const auto channel = requested->get<std::string>();
-	const bool discord = channel == "discord";
-	const std::string column = discord ? "discord_id" : "google_verified_email";
 	const auto id = random_uuid();
 	const auto code = verification_code();
 	std::string address;
 	ctx.db.transaction([&](io::Database& tx) {
-		const auto user = tx.query("SELECT " + column + " FROM users WHERE id = $1 FOR UPDATE", {ctx.user_id});
+		const auto user = tx.query("SELECT discord_id FROM users WHERE id = $1 FOR UPDATE", {ctx.user_id});
 		if (user.empty()) throw AppError(401, "User not found");
 		address = user.rows.front()[0].value_or("");
-		if (address.empty()) throw AppError(409, std::string("Link your ") + (discord ? "Discord" : "Google") + " account first");
+		if (address.empty()) throw AppError(409, "Link your Discord account first");
 		const auto rows = tx.query("SELECT id, verified_at, address FROM login_alert_targets WHERE user_id = $1 AND channel = $2 AND removed_at IS NULL FOR UPDATE",
 		                           {ctx.user_id, channel});
 		if (!rows.empty()) {
@@ -194,14 +188,9 @@ Json start_target(CommandContext& ctx, const Json& payload, const Notifier& n) {
 		tx.query("INSERT INTO login_alert_targets(id, user_id, channel, address, verification_expires_at) VALUES ($1, $2, $3, $4, now() + interval '10 minutes')",
 		         {id, ctx.user_id, channel, address});
 	});
-	const auto message = render_verification(code);
 	std::string failure;
 	try {
-		if (discord) {
-			send_discord_dm(n.config, n.fetch, address, message.body);
-		} else {
-			send_mail(n, address, message);
-		}
+		send_discord_dm(n.config, n.fetch, address, render_verification(code));
 	} catch (const DeliveryError& e) {
 		failure = e.what();
 	} catch (const std::exception&) {
@@ -214,7 +203,7 @@ Json start_target(CommandContext& ctx, const Json& payload, const Notifier& n) {
 	}
 	const auto digest = lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw(id + ":" + code));
 	const auto updated = ctx.db.query("UPDATE login_alert_targets t SET verification_digest = $2 FROM users u WHERE t.id = $1 AND t.user_id = $3 AND u.id = t.user_id "
-	                                  "AND u." + column + " = t.address AND t.removed_at IS NULL AND t.verified_at IS NULL "
+	                                  "AND u.discord_id = t.address AND t.removed_at IS NULL AND t.verified_at IS NULL "
 	                                  "AND t.verification_expires_at > clock_timestamp() RETURNING t.id",
 	                                  {id, digest, ctx.user_id});
 	if (updated.empty()) throw AppError(409, "Notification target changed; start again");
@@ -237,12 +226,11 @@ std::int64_t backoff_ms(int attempts, double random) {
 	return static_cast<std::int64_t>(std::floor(delay * (0.5 + random / 2) + 0.5));
 }
 
-Message render_alert(const Event& event, const std::string& frontend_url, bool discord) {
+std::string render_alert(const Event& event, const std::string& frontend_url) {
 	const std::string headline(find(headlines, event.kind));
-	const auto escape = [discord](const std::string& value) { return discord ? escape_discord(value) : value; };
 	std::string body = "Cernere: " + headline + "\n\n日時: " + format_time(event.created_at);
-	if (const auto device = text_field(event.detail, "device"); !device.empty()) body += "\n端末: " + escape(device);
-	if (const auto country = text_field(event.detail, "country"); !country.empty()) body += "\n地域: " + escape(country);
+	if (const auto device = text_field(event.detail, "device"); !device.empty()) body += "\n端末: " + escape_discord(device);
+	if (const auto country = text_field(event.detail, "country"); !country.empty()) body += "\n地域: " + escape_discord(country);
 	if (const auto channel = text_field(event.detail, "channel"); !channel.empty()) body += channel == "discord" ? "\n宛先: Discord" : "\n宛先: Google";
 	if (const auto* count = cmd::field(event.detail, "count"); count != nullptr && count->is_number()) body += "\n件数: " + lapilli::json::stringify(*count);
 	if (const auto eligible = text_field(event.detail, "eligibleAt"); !eligible.empty()) {
@@ -253,14 +241,13 @@ Message render_alert(const Event& event, const std::string& frontend_url, bool d
 	if (const auto advice = find(guidance, event.kind); !advice.empty()) body += "\n\n" + std::string(advice);
 	body += "\n\n確認: " + security_page_url(frontend_url) + " (パスキーでのログインが必要です)\nイベント番号: " + event.id.substr(0, 8) +
 	        "\n\nCernere はログインリンクを送らず、DM やメールでパスキーや QR を尋ねることはありません。";
-	return {"[Cernere] " + headline, std::move(body)};
+	return body;
 }
 
-Message render_verification(const std::string& code) {
-	return {"[Cernere] ログイン通知の確認番号",
-	        "Cernere のログイン通知をこの宛先に設定しようとしています。\n\n確認番号: " + code +
+std::string render_verification(const std::string& code) {
+	return "Cernere のログイン通知をこの宛先に設定しようとしています。\n\n確認番号: " + code +
 	            "\n\nCernere の設定画面にこの番号を入力すると、通知が届くようになります (10 分で無効になります)。"
-	            "\n心当たりがなければ、このメッセージは無視してください。"};
+	            "\n心当たりがなければ、このメッセージは無視してください。";
 }
 
 void send_discord_dm(const Config& config, const Outbound& fetch, const std::string& discord_user_id, const std::string& text) {

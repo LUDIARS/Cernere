@@ -1,6 +1,4 @@
-#include "mail_samples.hpp"
 #include <atomic>
-#include "ses_mock.hpp"
 #include "self_recovery_samples.hpp"
 #include "device_proof_samples.hpp"
 #include "venue_signup_samples.hpp"
@@ -81,9 +79,6 @@ struct World {
 	std::unique_ptr<app::Dispatcher> dispatcher;
 	std::unique_ptr<app::WsServer> server;
 	unsigned short port = 0;
-	std::mutex mail_mu;
-	std::vector<app::MailMessage> mails;
-	std::atomic_bool fail_mail{false};
 
 	World() {
 		config.jwt_secret = "live-http-secret";
@@ -154,18 +149,11 @@ struct World {
 		sessions = std::make_unique<app::SessionStore>(redis, db, config);
 		dispatcher = std::make_unique<app::Dispatcher>(db, *sessions, config);
 		app::register_project_ws_commands(project_dispatcher);
-		config.mfa_mail_configured = true;
 		db.query("INSERT INTO users (id, login, display_name, email, role, access_status, password_hash) "
 		         "VALUES ($1, 'mona', 'mona', 'mona@example.com', 'general', 'active', $2)",
 		         {user_m, core::bcrypt::hash("mona-password", 4)});
-		auto mail = test::mock_mail(config, [this](const app::MailMessage& m) {
-			std::lock_guard lock(mail_mu);
-			if (fail_mail) return false;
-			mails.push_back(m);
-			return true;
-		});
 		server = std::make_unique<app::WsServer>(
-		    app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, mail});
+		    app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher});
 		port = server->listen("127.0.0.1", 0);
 		server->start();
 	}
@@ -800,29 +788,19 @@ Reply mfa(const std::string& action, const Json& body, const std::string& auth =
 	return post("/api/auth/mfa/" + action, body.dump(), auth);
 }
 
-std::string last_mail_code() {
-	auto& w = world();
-	std::lock_guard lock(w.mail_mu);
-	if (w.mails.empty()) return {};
-	std::smatch m;
-	const std::string text = w.mails.back().text;
-	return std::regex_search(text, m, std::regex("([0-9]{6})")) ? m[1].str() : std::string();
-}
-
 std::int64_t current_step() { return core::now_ms() / 1000 / 30; }
 
 } // namespace
 
-LAPILLI_TEST("mfa: status, password re-authentication, email then TOTP enrollment, MFA-gated management") {
+LAPILLI_TEST("mfa: status without mail fields, password re-authentication, TOTP enrollment, MFA-gated management") {
 	auto& w = world();
 	auto r = get("/api/auth/mfa/status", current_token(user_m));
 	LAPILLI_CHECK_EQ(r.status, 200);
 	LAPILLI_CHECK_EQ(std::string(r.raw[http::field::cache_control]), std::string("no-store"));
 	LAPILLI_CHECK(r.body["mfaEnabled"] == false);
 	LAPILLI_CHECK(r.body["hasPassword"] == true);
-	LAPILLI_CHECK(r.body["hasEmail"] == true);
 	LAPILLI_CHECK(r.body["totpAvailable"] == true);
-	LAPILLI_CHECK(r.body["emailMfaAvailable"] == true);
+	for (const char* gone : {"hasEmail", "emailEnabled", "emailMfaAvailable"}) LAPILLI_CHECK(!r.body.contains(gone));
 	LAPILLI_CHECK(r.body["smsAvailable"] == false);
 	LAPILLI_CHECK_EQ(get("/api/auth/mfa/status").status, 401);
 	LAPILLI_CHECK_EQ(error_of(get("/api/auth/mfa/status")), std::string("User authentication required"));
@@ -831,85 +809,61 @@ LAPILLI_TEST("mfa: status, password re-authentication, email then TOTP enrollmen
 	r = mfa("manage/begin", Json{{"password", "wrong"}}, current_token(user_m));
 	LAPILLI_CHECK_EQ(r.status, 403);
 	LAPILLI_CHECK_EQ(error_of(r), std::string("Re-enter your password or verify a registered passkey"));
+	// 前にメールの要素を登録した利用者。保存された設定は書き換えず、使える方式にも数えない。
+	w.db.query("UPDATE users SET mfa_methods = '[\"email\"]' WHERE id = $1", {user_m});
 	const std::string token1 = current_token(user_m);
 	r = mfa("manage/begin", Json{{"password", "mona-password"}}, token1);
 	LAPILLI_CHECK_EQ(r.status, 200);
 	const std::string management1 = r.body["managementToken"].get<std::string>();
 	// 管理券は発行したトークンに結び付く (別のトークンでは使えない)。
 	std::this_thread::sleep_for(std::chrono::milliseconds(1100));
-	r = mfa("email/setup", Json{{"managementToken", management1}}, current_token(user_m));
+	r = mfa("totp/setup", Json{{"managementToken", management1}}, current_token(user_m));
 	LAPILLI_CHECK_EQ(r.status, 401);
 	LAPILLI_CHECK_EQ(error_of(r), std::string("MFA challenge does not match this operation"));
 
-	// メールの要素: 送信に失敗したら 503 で code は残らない。
-	w.fail_mail = true;
-	r = mfa("email/setup", Json{{"managementToken", management1}}, token1);
-	LAPILLI_CHECK_EQ(r.status, 503);
-	// 本番扱い (is_development = false) では 5xx の文言を伏せる (Node 版の classifyError と同じ)。
-	LAPILLI_CHECK_EQ(error_of(r), std::string("Internal server error"));
-	LAPILLI_CHECK(w.redis.get("mfa-mail:" + lapilli::crypto::sha256_hex(management1)) == std::nullopt);
-	w.fail_mail = false;
-	w.redis.command({"DEL", "mfa-limit:send-spacing:" + user_m});
-	r = mfa("email/setup", Json{{"managementToken", management1}}, token1);
-	LAPILLI_CHECK_EQ(r.status, 200);
-	LAPILLI_CHECK(r.body["sent"] == true);
-	LAPILLI_CHECK(w.mails.back().to == "mona@example.com");
-	const std::string mail_code = last_mail_code();
-	LAPILLI_CHECK_EQ(mail_code.size(), std::size_t(6));
-	{
-		std::lock_guard lock(w.mail_mu);
-		auto text = w.mails.back().text;
-		LAPILLI_CHECK(w.mails.back().subject == sample_mfa_subject);
-		LAPILLI_CHECK(text.replace(text.find(mail_code), 6, "012345") == sample_mfa_body);
+	// メールの要素と確認番号の送信は無い。
+	for (const char* gone : {"email/setup", "email/enable", "email/disable", "send-code", "manage/send-code"}) {
+		LAPILLI_CHECK_EQ(mfa(gone, Json{{"managementToken", management1}}, token1).status, 404);
 	}
-	r = mfa("email/enable", Json{{"managementToken", management1}, {"code", mail_code == "000000" ? "111111" : "000000"}}, token1);
-	LAPILLI_CHECK_EQ(r.status, 401);
-	LAPILLI_CHECK_EQ(error_of(r), std::string("Invalid or expired MFA code"));
+
+	// TOTP: setup は同じ券の間は同じ秘密鍵を返す。
+	r = mfa("totp/setup", Json{{"managementToken", management1}}, token1);
+	LAPILLI_CHECK_EQ(r.status, 200);
+	const std::string secret = r.body["secret"].get<std::string>();
+	LAPILLI_CHECK(r.body["provisioningUri"].get<std::string>().find("otpauth://totp/Cernere%3Amona?secret=" + secret) == 0);
+	LAPILLI_CHECK(mfa("totp/setup", Json{{"managementToken", management1}}, token1).body["secret"] == secret);
+	r = mfa("totp/enable", Json{{"managementToken", management1}, {"code", "12345"}}, token1);
+	LAPILLI_CHECK_EQ(error_of(r), std::string("Invalid Authenticator code"));
+	const std::int64_t step = current_step();
 	w.db.query("INSERT INTO refresh_sessions (auth_epoch, id, user_id, refresh_token, expires_at) "
 	           "VALUES (0, gen_random_uuid(), $1, 'mona-refresh', now() + interval '1 day')", {user_m});
-	r = mfa("email/enable", Json{{"managementToken", management1}, {"code", mail_code}}, token1);
+	r = mfa("totp/enable", Json{{"managementToken", management1}, {"code", app::totp_code_at(secret, step)}}, token1);
 	LAPILLI_CHECK_EQ(r.status, 200);
 	LAPILLI_CHECK(r.body["updated"] == true);
-	// 要素を変えたら refresh session を消し、mfa_revision が進んで前のトークンは使えない。
+	// 要素を変えたら refresh session を消し、mfa_revision が進んで前のトークンは使えない。券は使い切り。
 	LAPILLI_CHECK(w.db.query("SELECT 1 FROM refresh_sessions WHERE user_id = $1", {user_m}).empty());
 	LAPILLI_CHECK_EQ(get("/api/auth/mfa/status", token1).status, 401);
-	// 券は使い切り。
-	LAPILLI_CHECK_EQ(mfa("email/enable", Json{{"managementToken", management1}, {"code", mail_code}}, token1).status, 401);
+	LAPILLI_CHECK_EQ(mfa("totp/enable", Json{{"managementToken", management1}, {"code", app::totp_code_at(secret, step)}}, token1).status, 401);
+	const auto row = w.db.query("SELECT totp_secret, totp_enabled, mfa_methods::text AS m, mfa_revision FROM users WHERE id = $1", {user_m});
+	LAPILLI_CHECK(row.at(0, "totp_secret")->rfind("v1:", 0) == 0); // 保存は secret-box の暗号文
+	LAPILLI_CHECK(row.at(0, "totp_enabled") == std::optional<std::string>("t"));
+	LAPILLI_CHECK(lapilli::json::parse(*row.at(0, "m")) == Json::array({"email", "totp"}));
+	LAPILLI_CHECK(row.at(0, "mfa_revision") == std::optional<std::string>("1"));
+	r = get("/api/auth/mfa/status", current_token(user_m));
+	LAPILLI_CHECK(r.body["methods"] == Json::array({"totp"}));
 
 	// MFA が有効なら、管理の開始はパスワードの後に MFA を求める。
 	const std::string token2 = current_token(user_m);
 	r = mfa("manage/begin", Json{{"password", "mona-password"}}, token2);
 	LAPILLI_CHECK_EQ(r.status, 200);
 	LAPILLI_CHECK(r.body["mfaRequired"] == true);
-	LAPILLI_CHECK(r.body["mfaMethods"] == Json::array({"email"}));
+	LAPILLI_CHECK(r.body["mfaMethods"] == Json::array({"totp"}));
 	const std::string challenge = r.body["mfaToken"].get<std::string>();
-	r = mfa("manage/send-code", Json{{"mfaToken", challenge}, {"method", "totp"}}, token2);
-	LAPILLI_CHECK_EQ(r.status, 400);
-	LAPILLI_CHECK_EQ(error_of(r), std::string("An enabled email MFA factor is required"));
-	w.redis.command({"DEL", "mfa-limit:send-spacing:" + user_m});
-	LAPILLI_CHECK_EQ(mfa("manage/send-code", Json{{"mfaToken", challenge}, {"method", "email"}}, token2).status, 200);
-	r = mfa("manage/verify", Json{{"mfaToken", challenge}, {"method", "email"}, {"code", last_mail_code()}}, token2);
+	LAPILLI_CHECK_EQ(error_of(mfa("manage/verify", Json{{"mfaToken", challenge}, {"method", "email"}, {"code", "123456"}}, token2)), std::string("Invalid MFA request"));
+	w.db.query("UPDATE users SET totp_last_step = NULL WHERE id = $1", {user_m});
+	r = mfa("manage/verify", Json{{"mfaToken", challenge}, {"method", "totp"}, {"code", app::totp_code_at(secret, current_step())}}, token2);
 	LAPILLI_CHECK_EQ(r.status, 200);
-	const std::string management2 = r.body["managementToken"].get<std::string>();
-
-	// TOTP: setup は同じ券の間は同じ秘密鍵を返す。
-	r = mfa("totp/setup", Json{{"managementToken", management2}}, token2);
-	LAPILLI_CHECK_EQ(r.status, 200);
-	const std::string secret = r.body["secret"].get<std::string>();
-	LAPILLI_CHECK(r.body["provisioningUri"].get<std::string>().find("otpauth://totp/Cernere%3Amona%40example.com?secret=" + secret) == 0);
-	LAPILLI_CHECK(mfa("totp/setup", Json{{"managementToken", management2}}, token2).body["secret"] == secret);
-	r = mfa("totp/enable", Json{{"managementToken", management2}, {"code", "12345"}}, token2);
-	LAPILLI_CHECK_EQ(error_of(r), std::string("Invalid Authenticator code"));
-	const std::int64_t step = current_step();
-	r = mfa("totp/enable", Json{{"managementToken", management2}, {"code", app::totp_code_at(secret, step)}}, token2);
-	LAPILLI_CHECK_EQ(r.status, 200);
-	const auto row = w.db.query("SELECT totp_secret, totp_enabled, mfa_methods::text AS m, mfa_revision FROM users WHERE id = $1", {user_m});
-	LAPILLI_CHECK(row.at(0, "totp_secret")->rfind("v1:", 0) == 0); // 保存は secret-box の暗号文
-	LAPILLI_CHECK(row.at(0, "totp_enabled") == std::optional<std::string>("t"));
-	LAPILLI_CHECK(lapilli::json::parse(*row.at(0, "m")) == Json::array({"email", "totp"}));
-	LAPILLI_CHECK(row.at(0, "mfa_revision") == std::optional<std::string>("2"));
-	r = get("/api/auth/mfa/status", current_token(user_m));
-	LAPILLI_CHECK(r.body["methods"] == Json::array({"totp", "email"}));
+	LAPILLI_CHECK(!r.body["managementToken"].get<std::string>().empty());
 
 	// REST の verify: TOTP でトークン対。使った step は 2 度目に通らない。
 	const app::MfaUser mu = app::load_mfa_user(w.db, user_m);
@@ -926,7 +880,7 @@ LAPILLI_TEST("mfa: status, password re-authentication, email then TOTP enrollmen
 	LAPILLI_CHECK(r.body["authEpoch"] == 0);
 	const auto claims = core::jwt::verify_hs256(r.body["accessToken"].get<std::string>(), w.config.jwt_secret, core::now_ms() / 1000);
 	LAPILLI_CHECK(claims["authentication"]["amr"] == Json::array({"pwd", "otp", "mfa"}));
-	LAPILLI_CHECK(claims["authentication"]["revision"] == 2);
+	LAPILLI_CHECK(claims["authentication"]["revision"] == 1);
 	LAPILLI_CHECK_EQ(post("/api/auth/refresh", Json{{"refreshToken", r.body["refreshToken"]}}.dump()).status, 200);
 	LAPILLI_CHECK_EQ(mfa("verify", Json{{"mfaToken", rest}, {"method", "totp"}, {"code", app::totp_code_at(secret, step + 1)}}).status, 401);
 }
@@ -961,7 +915,7 @@ LAPILLI_TEST("mfa: attempt limits, malformed requests, settings change invalidat
 	// 券を出した後に設定が変わったら 409。
 	const std::string t2 = app::issue_mfa_ticket(w.redis, record);
 	w.db.query("UPDATE users SET email = 'mona2@example.com' WHERE id = $1", {user_m});
-	r = mfa("verify", Json{{"mfaToken", t2}, {"method", "email"}, {"code", "123456"}});
+	r = mfa("verify", Json{{"mfaToken", t2}, {"method", "totp"}, {"code", "123456"}});
 	LAPILLI_CHECK_EQ(r.status, 409);
 	LAPILLI_CHECK_EQ(error_of(r), std::string("Authentication settings changed. Start again."));
 	w.db.query("UPDATE users SET email = 'mona@example.com' WHERE id = $1", {user_m});
@@ -1076,19 +1030,16 @@ LAPILLI_TEST("WebAuthn HTTP: register, action, MFA, self login and destination b
 	LAPILLI_CHECK(post("/api/auth/passkey/list", "{}", token).body.at("items").size() == 1);
 }
 
-LAPILLI_TEST("passkey login: per-account and source limits, stable decoy and usernameless options") {
-	const auto& w = world();
-	const auto expected = lapilli::crypto::base64url_encode(
-	    lapilli::crypto::hmac_sha256(w.config.jwt_secret, "passkey-login-decoy:absent@example.org"));
-	for (int i = 0; i < 31; ++i) {
-		auto result = post("/api/auth/passkey/login-begin", R"({"email":" Absent@example.org "})");
-		LAPILLI_CHECK(result.status == (i < 30 ? 200 : 429));
-		if (i == 0 || i == 29) {
-			auto entry = result.body.at("options").at("allowCredentials").at(0);
-			LAPILLI_CHECK(entry.at("id").get<std::string>() == expected && !entry.contains("transports"));
-		}
-	}
-	LAPILLI_CHECK(post("/api/auth/passkey/login-begin", "{}").status == 200);
+LAPILLI_TEST("passkey login: an email address is neither used nor revealed") {
+	const auto options = [](const char* body) {
+		const auto result = post("/api/auth/passkey/login-begin", body);
+		LAPILLI_CHECK_EQ(result.status, 200);
+		auto out = result.body.at("options");
+		out.erase("challenge");
+		return out;
+	};
+	const auto plain = options("{}");
+	LAPILLI_CHECK(options(R"({"email":"alice@example.com"})") == plain && options(R"({"email":"absent@example.org"})") == plain);
 }
 
 LAPILLI_TEST("consent: service viewer, browser origin, one-shot decisions and PKCE code") {
@@ -1318,7 +1269,7 @@ LAPILLI_TEST("device: Origin, rotation header and missing credential; composite 
 	LAPILLI_CHECK(post("/api/auth/device/revoke", "{}").status == 403);
 	LAPILLI_CHECK(post("/api/auth/composite/login", "{}").status == 410);
 	LAPILLI_CHECK(post("/api/auth/composite/mfa-verify", "{}").status == 401);
-	LAPILLI_CHECK(post("/api/auth/composite/mfa-send-code", "{}").status == 401);
+	LAPILLI_CHECK(post("/api/auth/composite/mfa-send-code", "{}").status == 404);
 }
 
 LAPILLI_TEST("recovery: operator grant, single-use ceremony, session and old key invalidation") {
@@ -1605,13 +1556,14 @@ LAPILLI_TEST("federation: two account proofs, one-time claim, revision, handoff 
 	LAPILLI_CHECK(w.db.query("SELECT 1 FROM account_federation_events WHERE federation_id=$1", {fid}).size() == 4);
 }
 
-LAPILLI_TEST("public composite MFA: origin, purpose, expiry, email, session scope and one-time consumption") {
+LAPILLI_TEST("public composite MFA: origin, purpose, expiry, TOTP, session scope and one-time consumption") {
 	auto &w = world();
 	auto uid = app::random_uuid(), other = app::random_uuid();
-	w.db.query(R"(INSERT INTO users(id,login,display_name,email,role,access_status,mfa_enabled,mfa_methods)
-	VALUES($1,'mfa-composite','MFA','challenge@example.test','general','active',true,'["email"]'),
-	($2,'mfa-composite-two','Other','other@example.test','general','active',true,'["email"]'))",
-	           {uid, other});
+	const auto secret = app::new_totp_secret(), other_secret = app::new_totp_secret();
+	w.db.query(R"(INSERT INTO users(id,login,display_name,role,access_status,mfa_enabled,mfa_methods,totp_enabled,totp_secret)
+	VALUES($1,'mfa-composite','MFA','general','active',true,'["totp"]',true,$3),
+	($2,'mfa-composite-two','Other','general','active',true,'["totp"]',true,$4))",
+	           {uid, other, core::secret_box::encrypt(*w.config.secret_key, secret), core::secret_box::encrypt(*w.config.secret_key, other_secret)});
 	auto ticket = [&](const std::string &id, std::string purpose = "composite") {
 		auto u = app::load_mfa_user(w.db, id);
 		return app::issue_mfa_ticket(w.redis, Json{{"userId", id},
@@ -1622,19 +1574,14 @@ LAPILLI_TEST("public composite MFA: origin, purpose, expiry, email, session scop
 		                                           {"mfaRevision", u.mfa_revision}});
 	};
 	const std::string origin = "http://localhost:5173";
-	auto call = [&](const Json &p, bool send = false, std::string source = "http://localhost:5173") {
-		return request(http::verb::post, send ? "/api/auth/composite/mfa-send-code" : "/api/auth/composite/mfa-verify",
-		               p.dump(), "", source);
+	auto call = [&](const Json &p, std::string source = "http://localhost:5173") {
+		return request(http::verb::post, "/api/auth/composite/mfa-verify", p.dump(), "", source);
 	};
 	auto token = ticket(uid);
 	auto key = "mfa-ticket:" + lapilli::crypto::sha256_hex(token);
-	Json send = {{"method", "email"}, {"mfaToken", token}};
-	LAPILLI_CHECK(call(send, true, "https://other.example.test").status == 401);
-	LAPILLI_CHECK(call(send, true).status == 200);
-	auto code = last_mail_code();
-	LAPILLI_CHECK(code.size() == 6 && call(send, true).status == 429);
-	Json input = send;
-	input["code"] = code;
+	Json input = {{"method", "totp"}, {"mfaToken", token}, {"code", app::totp_code_at(secret, current_step())}};
+	LAPILLI_CHECK(call(input, "https://other.example.test").status == 401);
+	LAPILLI_CHECK(post("/api/auth/composite/mfa-send-code", input.dump()).status == 404);
 	input["code_challenge"] = pkce_challenge(pkce_verifier);
 	auto wrong = input;
 	wrong["target"] = "https://other.example.test";
@@ -1642,6 +1589,8 @@ LAPILLI_TEST("public composite MFA: origin, purpose, expiry, email, session scop
 	wrong = input;
 	wrong["code"] = "invalid";
 	LAPILLI_CHECK(call(wrong).status == 401);
+	wrong["method"] = "email";
+	LAPILLI_CHECK(call(wrong).status == 400);
 	wrong = input;
 	wrong["userId"] = other;
 	LAPILLI_CHECK(call(wrong).status == 400);
@@ -2400,7 +2349,8 @@ LAPILLI_TEST("unlink: provider and bearer proof, revoked credential, one final a
 	                         "AND discord_username IS NULL", {user}).size() == 1);
 	LAPILLI_CHECK(w.db.query("SELECT 1 FROM login_alert_targets WHERE user_id=$1 AND removed_at IS NULL", {user}).empty());
 	LAPILLI_CHECK(w.db.query("SELECT 1 FROM security_events e JOIN notification_outbox o ON o.event_id=e.id "
-	                         "WHERE e.user_id=$1 AND e.kind='alert_target.removed' AND o.channel='google'", {user}).size() == 1);
+	                         "WHERE e.user_id=$1 AND e.kind='alert_target.removed' AND o.channel='relay'", {user}).size() == 1);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM notification_outbox WHERE channel='google'").empty());
 	LAPILLI_CHECK(w.db.query("SELECT 1 FROM security_events WHERE user_id=$1 AND kind='alert_target.removed'",
 	                         {user}).size() == 1);
 }

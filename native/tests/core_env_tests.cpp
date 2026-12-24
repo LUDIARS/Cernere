@@ -106,14 +106,10 @@ LAPILLI_TEST("recovery key has no fallback and requires an explicit identifier a
 	LAPILLI_CHECK(c.recovery_key && c.recovery_key->id=="fixture" && c.recovery_key->key.size()==32);
 }
 
-LAPILLI_TEST("SES configuration never reads unused SMTP or AWS credentials at startup") {
-	const auto config = app::load_config([](const std::string &key) -> std::optional<std::string> {
-		if (key.starts_with("CERNERE_SMTP_") || key == "CERNERE_MAIL_FROM" ||
-		    (key.starts_with("AWS_") && key != "AWS_SES_ENABLED" && key != "AWS_SES_FROM_EMAIL" && key != "AWS_REGION"))
-			throw std::runtime_error("Unexpected mail credential lookup at startup");
-		if (key == "JWT_SECRET") return "fixture";
-		if (key == "AWS_SES_ENABLED") return "true";
-		return std::nullopt;
+LAPILLI_TEST("config: mail and AWS settings left over from the Node version are never read") {
+	const auto config = app::load_config([](const std::string& key) -> std::optional<std::string> {
+		LAPILLI_CHECK(!key.starts_with("CERNERE_SMTP_") && key != "CERNERE_MAIL_FROM" && !key.starts_with("AWS_"));
+		return key == "JWT_SECRET" ? std::optional<std::string>("fixture") : std::nullopt;
 	});
-	LAPILLI_CHECK(config.aws_ses_enabled && config.aws_ses_from_email.empty() && !config.mfa_mail_configured);
+	LAPILLI_CHECK_EQ(config.jwt_secret, std::string("fixture"));
 }

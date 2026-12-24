@@ -185,7 +185,7 @@ Json user_get(CommandContext& ctx, const Json& p) {
 	const std::string target = require_str(p, "userId");
 	// users.id は UUID。形が違えば Node 版は Postgres の 22P02 をそのまま返す。C++ 版は見つからない扱い (PORTING.md §4)。
 	if (!is_uuid(target)) throw AppError(404, "User not found");
-	const auto rows = ctx.db.query("SELECT id::text AS id, login, display_name, avatar_url, email, role FROM users WHERE id = $1 LIMIT 1",
+	const auto rows = ctx.db.query("SELECT id::text AS id, login, display_name, avatar_url, role FROM users WHERE id = $1 LIMIT 1",
 	                               {target});
 	if (rows.empty()) throw AppError(404, "User not found");
 	Json out = Json::object();
@@ -193,9 +193,8 @@ Json user_get(CommandContext& ctx, const Json& p) {
 	out["login"] = rows.at(0, "login").value_or("");
 	out["displayName"] = rows.at(0, "display_name").value_or("");
 	out["avatarUrl"] = nullable(rows.at(0, "avatar_url"));
-	// メールと role は本人と system admin にだけ返す (誰でも作れるアカウントから全員の連絡先を集めさせない)。
+	// role は本人と system admin にだけ返す。
 	if (target == ctx.user_id || is_effective_admin(ctx.db, ctx.user_id)) {
-		out["email"] = nullable(rows.at(0, "email"));
 		const auto role = load_effective_role(ctx.db, target);
 		out["role"] = role ? role->role : rows.at(0, "role").value_or("general");
 	}
@@ -206,12 +205,8 @@ Json user_search(CommandContext& ctx, const Json& p) {
 	const std::string query = require_str(p, "query");
 	if (lapilli::text::js_length(query) < 2) throw AppError(400, "Query must be at least 2 characters");
 	const std::string pattern = ilike_contains_pattern(query);
-	// メールでの検索とメールの表示は system admin だけ (メールは任意の MFA 用で、公開情報ではない)。
-	const bool admin = is_effective_admin(ctx.db, ctx.user_id);
 	const auto rows = ctx.db.query(
-	    std::string("SELECT id::text AS id, login, display_name, avatar_url, email FROM users WHERE ") +
-	        (admin ? "(login ILIKE $1 OR display_name ILIKE $1 OR email ILIKE $1)" : "(login ILIKE $1 OR display_name ILIKE $1)") +
-	        " LIMIT 10",
+	    "SELECT id::text AS id, login, display_name, avatar_url FROM users WHERE login ILIKE $1 OR display_name ILIKE $1 LIMIT 10",
 	    {pattern});
 	Json out = Json::array();
 	for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -220,7 +215,6 @@ Json user_search(CommandContext& ctx, const Json& p) {
 		u["login"] = rows.at(i, "login").value_or("");
 		u["displayName"] = rows.at(i, "display_name").value_or("");
 		u["avatarUrl"] = nullable(rows.at(i, "avatar_url"));
-		if (admin) u["email"] = nullable(rows.at(i, "email"));
 		out.push_back(std::move(u));
 	}
 	return out;
@@ -579,29 +573,28 @@ Json revoke_all(CommandContext &ctx, const Json &) {
 
 // notify/alert-targets.ts. start (確認番号の送信) は notify.cpp。
 Json alert_list(CommandContext &ctx, const Json &) {
-	auto links = ctx.db.query("SELECT discord_id,google_verified_email FROM users WHERE id=$1", {ctx.user_id});
+	auto links = ctx.db.query("SELECT discord_id FROM users WHERE id=$1", {ctx.user_id});
 	if (links.empty()) throw AppError(401, "User not found");
 	const auto &u = links.rows.front();
 	auto targets = Json::array();
 	auto rows = ctx.db.query("SELECT channel,verified_at,degraded_at FROM login_alert_targets "
-	                         "WHERE user_id=$1 AND removed_at IS NULL", {ctx.user_id});
+	                         "WHERE user_id=$1 AND channel='discord' AND removed_at IS NULL", {ctx.user_id});
 	for (const auto &r : rows.rows)
 		targets.push_back(Json{{"channel", *r[0]}, {"verified", bool(r[1])}, {"degraded", bool(r[2])}});
-	return Json{{"targets", targets}, {"linked", {{"discord", !u[0].value_or("").empty()},
-	                                             {"google", !u[1].value_or("").empty()}}}};
+	return Json{{"targets", targets}, {"linked", {{"discord", !u[0].value_or("").empty()}}}};
 }
 Json alert_change(CommandContext &ctx, const Json &p, bool remove) {
 	if (!p.is_object() || p.size() != (remove ? 1u : 2u) || !p.contains("channel") ||
-	    (p.at("channel") != "discord" && p.at("channel") != "google") ||
+	    p.at("channel") != "discord" ||
 	    (!remove && (!p.contains("code") || !p.at("code").is_string() || p.at("code").get<std::string>().size() > 16)))
-		throw AppError(400, remove ? "channel must be discord or google" : "channel and code are required");
+		throw AppError(400, remove ? "channel must be discord" : "channel and code are required");
 	auto channel = p.at("channel").get<std::string>();
 	auto code = remove ? std::string{} : p.at("code").get<std::string>();
 	if (!remove && (code.size() != 6 || code.find_first_not_of("0123456789") != std::string::npos))
 		throw AppError(400, "Enter the 6-digit code");
 	bool changed = false, mismatch = false;
 	ctx.db.transaction([&](io::Database &tx) {
-		auto user = tx.query("SELECT discord_id,google_verified_email FROM users WHERE id=$1 FOR UPDATE", {ctx.user_id});
+		auto user = tx.query("SELECT discord_id FROM users WHERE id=$1 FOR UPDATE", {ctx.user_id});
 		if (user.empty()) throw AppError(401, "User not found");
 		auto rows = tx.query("SELECT id,verified_at,verification_digest,address,"
 		                     "(verification_expires_at>clock_timestamp() AND verification_attempts<5) "
@@ -615,7 +608,7 @@ Json alert_change(CommandContext &ctx, const Json &p, bool remove) {
 			if (r[1]) record_security_event(tx, ctx.user_id, "alert_target.removed", detail);
 			tx.query("UPDATE login_alert_targets SET removed_at=now() WHERE id=$1", {r[0]});
 		} else {
-			const auto &address = user.rows.front()[channel == "discord" ? 0 : 1];
+			const auto &address = user.rows.front()[0];
 			if (r[1] || !r[2] || address.value_or("").empty() || address != r[3] || r[4] != "t")
 				throw AppError(401, "The code has expired; send a new one");
 			auto digest = lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw(*r[0] + ":" + code));

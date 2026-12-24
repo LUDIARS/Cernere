@@ -81,21 +81,20 @@ app::vob::VobConfig vob_config() {
 
 } // namespace
 
-LAPILLI_TEST("通知の文面は、出来事と宛先ごとに Node 版と同じ") {
+LAPILLI_TEST("Discord への通知の文面は、出来事ごとに Node 版と同じ") {
 	const auto now = data().at("now").get<std::int64_t>();
 	for (const auto& sample : data().at("messages")) {
+		if (!sample.at("discord").get<bool>()) continue; // メールの文面。C++ 版は送らない
 		const app::notify::Event event{"0f3c2a10-1111-4222-8333-944445555666", sample.at("kind").get<std::string>(), "normal", sample.at("detail"), now + 7};
 		std::string got;
 		try {
-			const auto message = app::notify::render_alert(event, data().at("frontendUrl").get<std::string>(), sample.at("discord").get<bool>());
-			got = dump(Json{{"subject", message.subject}, {"body", message.body}});
+			got = app::notify::render_alert(event, data().at("frontendUrl").get<std::string>());
 		} catch (const std::exception& e) {
 			got = e.what();
 		}
-		LAPILLI_CHECK_EQ(got, sample.contains("value") ? dump(sample.at("value")) : sample.at("error").get<std::string>());
+		LAPILLI_CHECK_EQ(got, sample.contains("value") ? sample.at("value").at("body").get<std::string>() : sample.at("error").get<std::string>());
 	}
-	const auto verification = app::notify::render_verification("012345");
-	LAPILLI_CHECK_EQ(dump(Json{{"subject", verification.subject}, {"body", verification.body}}), dump(data().at("verification")));
+	LAPILLI_CHECK_EQ(app::notify::render_verification("012345"), data().at("verification").at("body").get<std::string>());
 }
 
 LAPILLI_TEST("失敗の後の待ち時間は Node 版と同じ") {

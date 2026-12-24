@@ -56,7 +56,6 @@ struct ServerDeps {
 	ProjectRegistry& projects;
 	ProjectDispatcher& project_dispatcher;
 	/** MFA と端末確認のメールを送る。未設定なら送信不可。 */
-	MailSender mail = {};
 	/** OIDC の署名鍵。未設定なら OIDC / MCP の経路はすべて 503 oidc_disabled。 */
 	const OidcKeys* oidc_keys = nullptr;
 	/** 外部の本人確認 (OAuth 連携・Cloudflare Access)。未設定ならどちらも使えない。 */

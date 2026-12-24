@@ -1,8 +1,8 @@
 #pragma once
-// MFA (auth/mfa-records.ts・mfa-user.ts・mfa-totp.ts・mfa-mail.ts・mfa-challenge.ts・mfa-settings.ts・mfa-contract.ts・
+// MFA (auth/mfa-records.ts・mfa-user.ts・mfa-totp.ts・mfa-challenge.ts・mfa-settings.ts・mfa-contract.ts・
 // http/mfa-handler.ts)。
 //
-// OTP の送信は ServerDeps::mail 経由で app/ses に渡す。送信できなければ OTP を無効化する。
+// メールアドレスは使わない方針なので、mfa-mail.ts と method "email" は持たない (PORTING.md §4)。
 
 #include <functional>
 #include <optional>
@@ -19,20 +19,11 @@ namespace cr::app {
 using Json = lapilli::json::Json;
 
 std::string verification_code();
-struct MailMessage {
-	std::string to;
-	std::string subject;
-	std::string text;
-};
-/** メールを 1 通送る。失敗は例外。 */
-using MailSender = std::function<void(const MailMessage&)>;
 
 struct MfaDeps {
 	io::Database& db;
 	io::Redis& redis;
 	const Config& config;
-	/** 無ければメールを送れない。 */
-	MailSender mail;
 };
 
 inline constexpr std::int64_t mfa_ttl_seconds = 300;
@@ -73,11 +64,7 @@ MfaUser load_mfa_user(io::Database& db, const std::string& user_id);
 // ── 経路 ─────────────────────────────────────────────────────
 using MfaComplete = std::function<Json(const MfaUser& user, io::Database& tx, const Json& authentication)>;
 
-/** sendMfaChallengeCode。purpose は rest | guest | composite | manage。 */
-void send_mfa_challenge_code(MfaDeps& d, const std::string& token, const std::string& method, const std::string& purpose,
-                             const std::optional<std::string>& binding = std::nullopt,
-                             const std::optional<std::string>& project_key = std::nullopt);
-/** verifyMfaChallenge。 */
+/** verifyMfaChallenge。purpose は rest | guest | composite | manage | project-token。 */
 Json verify_mfa_challenge(MfaDeps& d, const std::string& token, const std::string& method, const std::string& code,
                           const std::string& purpose, const std::optional<std::string>& binding,
                           const std::optional<std::string>& project_key, const MfaComplete& complete);

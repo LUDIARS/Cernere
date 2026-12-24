@@ -195,17 +195,16 @@ std::int64_t remaining_seconds(const MfaTicket& t) {
 
 const char* const consume_script = R"(
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-if ARGV[2] ~= '' and redis.call('GET', KEYS[2]) ~= ARGV[2] then return 0 end
-if ARGV[3] ~= '' and redis.call('GET', KEYS[4]) ~= ARGV[3] then return 0 end
-redis.call('DEL', KEYS[1], KEYS[2], KEYS[3], KEYS[4])
+if ARGV[2] ~= '' and redis.call('GET', KEYS[3]) ~= ARGV[2] then return 0 end
+redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
 return 1
 )";
 
-void consume_ticket(io::Redis& redis, const MfaTicket& t, const std::string& mail_raw = {}, const std::string& onsite_raw = {}) {
+void consume_ticket(io::Redis& redis, const MfaTicket& t, const std::string& onsite_raw = {}) {
 	(void)remaining_seconds(t);
 	const auto r = redis.eval(consume_script,
-	                          {t.key, "mfa-mail:" + t.digest, "mfa-setup:" + t.digest, "mfa-onsite:" + t.digest},
-	                          {t.raw, mail_raw, onsite_raw});
+	                          {t.key, "mfa-setup:" + t.digest, "mfa-onsite:" + t.digest},
+	                          {t.raw, onsite_raw});
 	if (r.type != io::RedisReply::Type::integer || r.integer != 1) {
 		throw AppError(401, "MFA challenge expired, changed, or was already used");
 	}
@@ -273,44 +272,6 @@ Json completed_authentication(const std::string& method, std::int64_t revision) 
 	return a;
 }
 
-// ── メール (mfa-mail.ts) ─────────────────────────────────────
-
-std::string mail_code_hash(const Config& config, const MfaTicket& t, const std::string& code) {
-	return lapilli::crypto::hmac_sha256_hex(config.jwt_secret, "mfa-email:" + t.digest + ":" + code);
-}
-
-void send_mfa_mail(MfaDeps& d, const MfaTicket& t, const std::optional<std::string>& email) {
-	if (!truthy(email) || !d.config.mfa_mail_configured) throw AppError(503, "MFA email delivery is not configured");
-	if (!d.mail) throw AppError(501, "MFA email delivery is not available in this server build");
-	const std::string uid = t.record["userId"].get<std::string>();
-	limit_mfa(d.redis, "send-spacing:" + uid, 1, 60);
-	limit_mfa(d.redis, "send-ticket:" + t.digest, 3, 300);
-	limit_mfa(d.redis, "send-user:" + uid, 5);
-	const std::string code = random_six_digits();
-	const std::string raw = mail_code_hash(d.config, t, code);
-	const std::string key = "mfa-mail:" + t.digest;
-	d.redis.set_ex(key, raw, remaining_seconds(t));
-	try {
-		d.mail(MailMessage{*email, "【Cernere】本人確認コード",
-		                   "Cernere の本人確認コードは " + code +
-		                       " です。\n有効期限は認証開始から5分、入力は5回までです。\n心当たりがない場合は入力・共有しないでください。"});
-	} catch (...) {
-		// この送信の code だけを消す (並行する操作の分は消さない)。
-		d.redis.eval("if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0", {key}, {raw});
-		throw AppError(503, "MFA email could not be sent. Please retry later.");
-	}
-}
-
-std::string verify_mfa_mail(MfaDeps& d, const MfaTicket& t, const std::string& code) {
-	const auto expected = d.redis.get("mfa-mail:" + t.digest);
-	const std::string actual = mail_code_hash(d.config, t, code);
-	if (!all_digits(code, 6) || !expected || expected->size() != actual.size() ||
-	    !lapilli::crypto::constant_time_equal(*expected, actual)) {
-		throw AppError(401, "Invalid or expired MFA code");
-	}
-	return *expected;
-}
-
 std::string decrypt_totp(const Config& config, const std::string& stored) {
 	if (!config.secret_key) throw std::runtime_error("CERNERE_SECRET_KEY is not set");
 	return core::secret_box::decrypt(*config.secret_key, stored);
@@ -366,12 +327,9 @@ Json mfa_status(MfaDeps& d, const std::string& user_id) {
 	out["methods"] = Json::array();
 	for (const auto& m : enabled_mfa_methods(user)) out["methods"].push_back(m);
 	out["totpEnabled"] = user.totp_enabled;
-	out["emailEnabled"] = user.mfa_methods.is_array() && std::find(user.mfa_methods.begin(), user.mfa_methods.end(), Json("email")) != user.mfa_methods.end();
 	out["hasPassword"] = truthy(user.password_hash);
 	out["hasPasskey"] = has_passkey;
-	out["hasEmail"] = truthy(user.email);
 	out["totpAvailable"] = d.config.secret_key.has_value();
-	out["emailMfaAvailable"] = d.config.mfa_mail_configured && static_cast<bool>(d.mail);
 	out["hasPhone"] = truthy(user.phone_number);
 	out["phoneVerified"] = user.phone_verified;
 	out["smsAvailable"] = false;
@@ -412,16 +370,8 @@ Json setup_totp(MfaDeps& d, const MfaActor& actor, const std::string& token) {
 	const std::string secret = decrypt_totp(d.config, *stored);
 	Json out = Json::object();
 	out["secret"] = secret;
-	out["provisioningUri"] = totp_provisioning_uri(secret, user.email ? *user.email : user.login);
+	out["provisioningUri"] = totp_provisioning_uri(secret, user.login);
 	return out;
-}
-
-void setup_email_mfa(MfaDeps& d, const MfaActor& actor, const std::string& token) {
-	const MfaTicket t = settings_ticket(d, actor, token);
-	const MfaUser user = read_user(d.db, actor.user_id, false);
-	assert_snapshot(user, t.record["snapshot"].get<std::string>());
-	if (contains(enabled_mfa_methods(user), "email")) throw AppError(409, "Email MFA is already enabled");
-	send_mfa_mail(d, t, user.email);
 }
 
 void change_mfa_factor(MfaDeps& d, const MfaActor& actor, const std::string& token, const std::string& method, bool enable,
@@ -435,7 +385,6 @@ void change_mfa_factor(MfaDeps& d, const MfaActor& actor, const std::string& tok
 		std::optional<std::string> totp_secret = user.totp_secret;
 		io::PgValue totp_last_step;
 		if (user.totp_last_step) totp_last_step = std::to_string(*user.totp_last_step);
-		std::string mail_raw;
 		if (enable && method == "totp") {
 			totp_secret = d.redis.get("mfa-setup:" + t.digest);
 			if (!totp_secret) throw AppError(401, "Start Authenticator setup first");
@@ -443,12 +392,11 @@ void change_mfa_factor(MfaDeps& d, const MfaActor& actor, const std::string& tok
 			if (!step) throw AppError(401, "Invalid Authenticator code");
 			totp_last_step = std::to_string(*step);
 		}
-		if (enable && method == "email") mail_raw = verify_mfa_mail(d, t, code);
 		if (!enable && method == "totp") {
 			totp_secret.reset();
 			totp_last_step.reset();
 		}
-		consume_ticket(d.redis, t, mail_raw);
+		consume_ticket(d.redis, t);
 		// 移していない古い方式は残す (この操作で黙って無効にしない)。
 		Json next = Json::array();
 		if (user.mfa_methods.is_array()) {
@@ -624,7 +572,7 @@ return 1
 std::optional<Json> service::onsite_step(AuthDeps &d, bool begin, const std::string &token, const std::string &binding,
                                          const std::string &user, const Json &requirement, const std::string &bearer) {
 	auto &redis = d.sessions.redis();
-	MfaDeps deps{d.db, redis, d.config, d.mail};
+	MfaDeps deps{d.db, redis, d.config};
 	if (begin) {
 		auto u = load_mfa_user(d.db, user);
 		limit_mfa(redis, "issue:" + user, 10);
@@ -684,7 +632,7 @@ std::optional<Json> project_onsite(AuthDeps &d, const Json &def, const std::stri
 	    record.at("onsite").at("minAssurance") != requirement->at("minAssurance") ||
 	    record.at("onsite").at("allowedPlaceIds") != requirement->at("allowedPlaceIds"))
 		throw AppError(403, "Onsite challenge does not match the current project requirement");
-	MfaDeps deps{d.db, redis, d.config, d.mail};
+	MfaDeps deps{d.db, redis, d.config};
 	verify_mfa_challenge(
 	    deps, token, "onsite", "", "project-token", binding, project,
 	    [&](const MfaUser &u, io::Database &tx, const Json &) -> Json {
@@ -721,7 +669,6 @@ std::vector<std::string> enabled_mfa_methods(const MfaUser& u) {
 	};
 	std::vector<std::string> out;
 	if (u.totp_enabled && truthy(u.totp_secret) && has("totp")) out.emplace_back("totp");
-	if (truthy(u.email) && has("email")) out.emplace_back("email");
 	return out;
 }
 
@@ -741,15 +688,6 @@ std::string issue_mfa_ticket(io::Redis& redis, Json record) {
 	record["expiresAt"] = core::now_ms() + mfa_ttl_seconds * 1000;
 	redis.set_ex(ticket_key(token), lapilli::json::stringify(record), mfa_ttl_seconds);
 	return token;
-}
-
-void send_mfa_challenge_code(MfaDeps& d, const std::string& token, const std::string& method, const std::string& purpose,
-                             const std::optional<std::string>& binding, const std::optional<std::string>& project_key) {
-	const MfaTicket t = read_ticket(d.redis, token, purpose, binding, project_key);
-	const MfaUser user = read_user(d.db, t.record["userId"].get<std::string>(), false);
-	assert_snapshot(user, t.record["snapshot"].get<std::string>());
-	if (method != "email" || !is_method_allowed(user, t, method)) throw AppError(400, "An enabled email MFA factor is required");
-	send_mfa_mail(d, t, user.email);
 }
 
 Json verify_mfa_challenge(MfaDeps& d, const std::string& token, const std::string& method, const std::string& code,
@@ -773,7 +711,6 @@ Json verify_mfa_challenge(MfaDeps& d, const std::string& token, const std::strin
 		assert_snapshot(user, t.record["snapshot"].get<std::string>());
 		if (!is_method_allowed(user, t, method)) throw AppError(401, "MFA method is not enabled");
 		std::optional<std::int64_t> step;
-		std::string mail_raw;
 		if (method == "onsite") {
 			if (!onsite_raw) throw AppError(401, "MFA method is not enabled");
 			const auto evidence = lapilli::json::try_parse(*onsite_raw);
@@ -800,11 +737,11 @@ Json verify_mfa_challenge(MfaDeps& d, const std::string& token, const std::strin
 			step = verify_totp_step(decrypt_totp(d.config, *user.totp_secret), code, user.totp_last_step.value_or(-1), core::now_ms());
 			if (!step) throw AppError(401, "Invalid or already used Authenticator code. Wait for the next code.");
 		} else {
-			mail_raw = verify_mfa_mail(d, t, code);
+			throw AppError(401, "MFA method is not enabled");
 		}
 		const Json authentication = completed_authentication(method, user.mfa_revision);
 		// 券は 1 回だけ (並行する要求のどれか 1 つ)。セッションを出す前に使い切る。
-		consume_ticket(d.redis, t, mail_raw, onsite_raw.value_or(""));
+		consume_ticket(d.redis, t, onsite_raw.value_or(""));
 		if (step) tx.query("UPDATE users SET totp_last_step = $2 WHERE id = $1::uuid", {user.id, std::to_string(*step)});
 		result = complete(user, tx, authentication);
 	});
@@ -844,7 +781,7 @@ Json parse_mfa_input(const Json& body) {
 		else if (k == "code") max = 32;
 		else if (k == "password") max = 1024;
 		else if (k == "method") {
-			if (!(v == "totp" || v == "email" || v == "onsite")) throw invalid();
+			if (!(v == "totp" || v == "onsite")) throw invalid();
 			continue;
 		} else {
 			throw invalid();
@@ -864,10 +801,6 @@ Json handle_mfa_route(MfaDeps& d, const std::string& action, const Json& body, c
                       const std::string& action_proof) {
 	const Json p = parse_mfa_input(body);
 	const std::string mfa_token = str_or_empty(p, "mfaToken");
-	if (action == "send-code") {
-		send_mfa_challenge_code(d, mfa_token, require_mfa_method(p), "rest");
-		return Json{{"sent", true}};
-	}
 	if (action == "onsite/start") return start_onsite(d, mfa_token);
 	if (action == "verify") {
 		return verify_mfa_challenge(d, mfa_token, require_mfa_method(p), str_or_empty(p, "code"), "rest", std::nullopt, std::nullopt,
@@ -888,18 +821,9 @@ Json handle_mfa_route(MfaDeps& d, const std::string& action, const Json& body, c
 			                            return issue_management(d, u, actor);
 		                            });
 	}
-	if (action == "manage/send-code") {
-		send_mfa_challenge_code(d, mfa_token, require_mfa_method(p), "manage", http_action_binding(actor.token));
-		return Json{{"sent", true}};
-	}
 	if (action == "totp/setup") return setup_totp(d, actor, management);
-	if (action == "email/setup") {
-		setup_email_mfa(d, actor, management);
-		return Json{{"sent", true}};
-	}
-	if (action == "totp/enable" || action == "totp/disable" || action == "email/enable" || action == "email/disable") {
-		const std::string method = action.starts_with("totp/") ? "totp" : "email";
-		change_mfa_factor(d, actor, management, method, action.ends_with("/enable"), str_or_empty(p, "code"));
+	if (action == "totp/enable" || action == "totp/disable") {
+		change_mfa_factor(d, actor, management, "totp", action.ends_with("/enable"), str_or_empty(p, "code"));
 		return Json{{"updated", true}};
 	}
 	throw AppError(404, "Unknown MFA action");
@@ -922,7 +846,7 @@ MfaHttpReply run_mfa_route(MfaDeps& d, const std::string& action, bool post, con
 		const ClassifiedError c = classify_error(err, d.config.is_development);
 		return MfaHttpReply{c.status, Json{{"error", c.message}}};
 	} catch (const std::exception& err) {
-		// DB・暗号・送信の内部の誤りは、秘密・SQL の値・送信先を出さない。
+		// DB・暗号の内部の誤りは、秘密・SQL の値を出さない。
 		core::log::error("[http] auth/mfa/" + action + " 503: " + err.what());
 		return MfaHttpReply{503, Json{{"error", "MFA is temporarily unavailable"}}};
 	}

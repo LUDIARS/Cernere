@@ -53,7 +53,7 @@
    ```
    - `error` が 1 つでもあれば切り替えない。
    - `migrations` は `none pending` になること。残っていれば、先に Node 版の deploy で適用する。
-   - `off` と出た機能は、Node 版でも使っていないものだけになること。特に `mail` (§4)。
+   - `off` と出た機能は、Node 版でも使っていないものだけになること (§4)。
 4. **外の実物と 1 回ずつ往復する** (§6)。本番と別の DB・Redis・ポートで C++ 版を起動して行う。
 5. **Ostiarius が先。** 会場の Ostiarius が、`facilityId` を付けてパスキーを受け取る版になっていることを、すべての会場で確かめる。
    まだなら Cernere を切り替えない。古い Ostiarius は C++ 版から 400 を受け、切り替え後に登録したパスキーが会場に届かない。
@@ -97,13 +97,14 @@ catalog の `command` を `node --run start:server` に戻して deploy する�
 | 公開の URL | `FRONTEND_URL` `CERNERE_PUBLIC_URL` `WEBAUTHN_*` `CERNERE_TRUSTED_PROXIES` | パスキーと案内の URL が合わない |
 | 鍵 | `CERNERE_SECRET_KEY` `CERNERE_PASETO_*` `CERNERE_OIDC_*` `CERNERE_AUTH_SESSION_KEY*` `CERNERE_RECOVERY_CODE_KEY*` | その機能が止まる。違う値だと、保存済みの値を読めない |
 | 外部 | `GITHUB_*` `GOOGLE_*` `DISCORD_*` `CERNERE_DISCORD_ALERT_BOT_TOKEN` `CERNERE_GLAB_*` | その連携だけ使えない |
-| メール | `AWS_SES_ENABLED` `AWS_SES_FROM_EMAIL` `AWS_REGION` と資格情報 | メールでの確認が使えない |
 | workload | `CERNERE_TLS_CERT_FILE` `CERNERE_TLS_KEY_FILE` `CERNERE_WORKLOAD_TLS_PORT` | 3 つとも無ければ待ち受けない。一部だけなら起動しない |
 | 切り替えで足す | `CERNERE_IMAGE` | 起動しない |
 
 Node 版との違い:
 
-- `CERNERE_SMTP_*` と `CERNERE_MAIL_FROM` は読まない。メールは SES だけ。
+- メールは送らない。`AWS_*`・`CERNERE_SMTP_*`・`CERNERE_MAIL_FROM` は読まないので、残っていても害は無い。
+  ログイン通知の宛先を Google (メール) にしている利用者には、画面の通知だけが届く。Discord の宛先はそのまま使える。
+  画面 (`frontend/`) は変えていないので、設定にメールの MFA と Google への通知の欄が残る。押せないか、未連携と出る。
 - `CERNERE_IDENTITY_VERIFICATION_DISABLED` と `CERNERE_DEV_LOG` は効かない。
 - サーバの起動の前に、同じコンテナの `cernere-migrate` が migration を流す (`serve` が続けて行う)。
 
@@ -111,7 +112,6 @@ Node 版との違い:
 
 | いつ | 決めること | 案 |
 |---|---|---|
-| **いま** | 本番のメールの送り方。C++ 版は SES だけで、SMTP は使えない | いま SES なら変更なし。SMTP なら、切り替えの前に SES の送信元と資格情報 (EC2 のロールか Vault) を用意する |
 | Ostiarius の直しが会場に入った後 | 切り替える日 | 利用の少ない時間に |
 | 同上 | 外の実物との往復 (§6) をどこで試すか | 本番の機械の別のポート。DB と Redis は別に作る。GitHub などに試し用の戻り先の URL の登録が要る |
 | 切り替えの後でもよい | OIDC / PASETO の署名鍵を配る人・替える人と、替える間隔 | 切り替えでは今の値をそのまま使う。担当だけ決める |
@@ -119,13 +119,16 @@ Node 版との違い:
 
 決まったこと: コンテナは GitHub の CI から取る (2026-12-24、§2)。
 
+決まったこと: メールアドレスは使わない。C++ 版からメールの処理を外した (2026-12-24、[PORTING.md](../PORTING.md) §4)。
+
 決まったこと: パスキーの一括出力 (`GET /api/auth/passkey/export`) で会場 (Ostiarius) に渡すのは、その会場の所属者の分だけ
 (2026-12-24)。Node 版は変えない。
 
 ## 6. まだ確かめていないこと
 
+- `gh run download` で CI からコンテナを取ること (保存されたことと、保存前の照合は CI で確かめてある)。
 - 実物の GitHub・Google・Discord でのログインと連携、Discord の Bot と Interactions Endpoint、GLab の GitHub App と webhook、
-  Cloudflare Access、SES の到達、Excubitor の Vault。隔離した環境では作り物の相手で確かめてある。
+  Cloudflare Access、Excubitor の Vault。隔離した環境では作り物の相手で確かめてある。
 - 本番の機械で、Excubitor を動かす利用者が docker を使えること (使えなければ権限を足す必要がある)、CPU の種類 (`uname -m`)、
   空き容量 (読み込みに 400 MB ほど)。`load-image.sh` と `check` で分かる。
 - Excubitor がこの起動のしかたで、停止・再起動・自動の再試行を正しく行うこと。

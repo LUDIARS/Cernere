@@ -228,12 +228,10 @@ void register_project_ws_commands(ProjectDispatcher& d) {
 	});
 	register_project_passkeys(d);
 	d.add("auth", "edge_assertion", edge::project_login);
-	for (const bool send : {false, true}) {
-		d.add("auth", send ? "mfa-send-code" : "mfa-verify", [send](ProjectCommandContext &ctx, const Json &input) {
-			MfaDeps mfa{ctx.db, ctx.redis, ctx.config, ctx.mail};
-			return composite::public_action(mfa, send, input, ctx.project_key, {});
-		});
-	}
+	d.add("auth", "mfa-verify", [](ProjectCommandContext &ctx, const Json &input) {
+		MfaDeps mfa{ctx.db, ctx.redis, ctx.config};
+		return composite::public_action(mfa, input, ctx.project_key, {});
+	});
 }
 
 } // namespace cr::app

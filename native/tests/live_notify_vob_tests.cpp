@@ -60,21 +60,7 @@ struct Sink : app::SessionSink {
 	void close(int, const std::string&) override {}
 };
 
-struct Mailbox {
-	std::vector<app::MailMessage> sent;
-	bool fail = false;
-};
-Mailbox& mailbox() {
-	static Mailbox box;
-	return box;
-}
-
-app::notify::Notifier notifier(World& w) {
-	return {w.db, w.config, &w.registry, [](const app::MailMessage& m) {
-		        if (mailbox().fail) throw std::runtime_error("smtp down");
-		        mailbox().sent.push_back(m);
-	        }, w.network.outbound()};
-}
+app::notify::Notifier notifier(World& w) { return {w.db, w.config, &w.registry, w.network.outbound()}; }
 
 void prepare(World& w) {
 	w.config.secret_key = core::secret_box::decode_key(std::string(32, 'k'));
@@ -178,7 +164,7 @@ World& test::world() {
 	return w;
 }
 
-LAPILLI_TEST("配送は、接続中の画面・Discord・メールへ 1 回ずつ届ける") {
+LAPILLI_TEST("配送は、接続中の画面と Discord へ 1 回ずつ届け、登録済みのメールへは積まない") {
 	auto& w = world();
 	const auto n = notifier(w);
 	const auto sink = std::make_shared<Sink>();
@@ -189,9 +175,9 @@ LAPILLI_TEST("配送は、接続中の画面・Discord・メールへ 1 回ず�
 	w.network.on(dm_url, 200, Json{{"id", "555555555555555555"}});
 	w.network.on(dm_message_url, 200, Json::object());
 	record_event(alice, "passkey.added", Json{{"device", "@everyone"}});
-	LAPILLI_CHECK_EQ(app::notify::drain_outbox(n), std::size_t{3});
+	LAPILLI_CHECK_EQ(app::notify::drain_outbox(n), std::size_t{2});
 	LAPILLI_CHECK_EQ(app::notify::drain_outbox(n), std::size_t{0});
-	LAPILLI_CHECK_EQ(one("SELECT count(*) FROM notification_outbox WHERE delivered_at IS NOT NULL AND leased_until IS NULL AND attempts = 1"), std::string("3"));
+	LAPILLI_CHECK_EQ(one("SELECT count(*) FROM notification_outbox WHERE delivered_at IS NOT NULL AND leased_until IS NULL AND attempts = 1"), std::string("2"));
 	LAPILLI_CHECK_EQ(sink->received.size(), std::size_t{1});
 	const auto& event = sink->received.at(0);
 	LAPILLI_CHECK(event.at("type") == "event" && event.at("event") == "security_alert");
@@ -201,7 +187,6 @@ LAPILLI_TEST("配送は、接続中の画面・Discord・メールへ 1 回ず�
 	LAPILLI_CHECK_EQ(payload.at("createdAt").get<std::string>(), one("SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') FROM security_events"));
 	const auto dm = lapilli::json::parse(w.network.sent().back().body);
 	LAPILLI_CHECK((dm.at("content").get<std::string>().contains("端末: \\@everyone") && dm.at("allowed_mentions") == Json{{"parse", Json::array()}}));
-	LAPILLI_CHECK(mailbox().sent.size() == 1 && mailbox().sent[0].to == "alice@example.test" && mailbox().sent[0].text.contains("端末: @everyone"));
 	w.registry.unregister("s-alice");
 	w.network.clear();
 }
@@ -215,33 +200,33 @@ LAPILLI_TEST("一時の失敗は待って再送し、直らない失敗は止め
 	};
 	// Discord が時間を指定した。
 	w.network.on(dm_url, [](const app::OutboundRequest&) { return app::OutboundResponse{429, {{"Retry-After", "42"}}, "{}"}; });
-	mailbox().fail = true;
 	record_event(alice, "session.new", Json::object());
 	app::notify::drain_outbox(n);
 	LAPILLI_CHECK_EQ(state("discord"), std::string("1 f Discord rate limited t"));
 	LAPILLI_CHECK_EQ(one("SELECT round(extract(epoch FROM next_attempt_at - now()))::int BETWEEN 40 AND 42 FROM notification_outbox WHERE channel = 'discord'"), std::string("t"));
-	LAPILLI_CHECK_EQ(state("google"), std::string("1 f smtp down t"));
 	LAPILLI_CHECK_EQ(app::notify::drain_outbox(n), std::size_t{0}); // まだ時間になっていない
 	// 直ってから届く。DM を受け取らない相手は止める。
-	mailbox().fail = false;
 	w.network.on(dm_url, 403, Json::object());
 	w.db.query("UPDATE notification_outbox SET next_attempt_at = now() - interval '1 second'");
-	LAPILLI_CHECK_EQ(app::notify::drain_outbox(n), std::size_t{2});
+	LAPILLI_CHECK_EQ(app::notify::drain_outbox(n), std::size_t{1});
 	LAPILLI_CHECK_EQ(state("discord").substr(0, 3), std::string("2 t"));
 	LAPILLI_CHECK_EQ(one("SELECT string_agg(channel, ',') FROM login_alert_targets WHERE degraded_at IS NOT NULL"), std::string("discord"));
-	LAPILLI_CHECK_EQ(one("SELECT last_error IS NULL AND delivered_at IS NOT NULL FROM notification_outbox WHERE channel = 'google'"), std::string("t"));
 	// 10 回目の失敗で諦める。途中で落ちて借りたままの行は、期限が過ぎれば別の回が送る。
-	mailbox().fail = true;
+	w.network.on(dm_url, 500, Json::object());
 	record_event(alice, "session.new", Json::object());
-	w.db.query("DELETE FROM notification_outbox WHERE channel <> 'google'");
+	w.db.query("DELETE FROM notification_outbox WHERE channel <> 'discord'");
+	w.db.query("UPDATE login_alert_targets SET degraded_at = NULL");
 	w.db.query("UPDATE notification_outbox SET attempts = 9, leased_until = now() + interval '5 seconds'");
 	LAPILLI_CHECK_EQ(app::notify::drain_outbox(n), std::size_t{0});
 	w.db.query("UPDATE notification_outbox SET leased_until = now() - interval '1 second'");
 	LAPILLI_CHECK_EQ(app::notify::drain_outbox(n), std::size_t{1});
-	LAPILLI_CHECK_EQ(state("google"), std::string("10 t smtp down t"));
-	LAPILLI_CHECK_EQ(one("SELECT count(*) FROM login_alert_targets WHERE degraded_at IS NOT NULL"), std::string("1")); // メールの一時の失敗では印を付けない
-	mailbox().fail = false;
-	mailbox().sent.clear();
+	LAPILLI_CHECK_EQ(state("discord"), std::string("10 t Discord API 500 t"));
+	LAPILLI_CHECK_EQ(one("SELECT count(*) FROM login_alert_targets WHERE degraded_at IS NOT NULL"), std::string("0")); // 一時の失敗では印を付けない
+	// 切り替えの前に Node 版が積んだメールの行は、送らずに 1 回で止める。宛先の登録には触らない。
+	w.db.query("UPDATE notification_outbox SET channel = 'google', target_ref = 'alice@example.test', attempts = 0, failed_at = NULL, next_attempt_at = now()");
+	LAPILLI_CHECK_EQ(app::notify::drain_outbox(n), std::size_t{1});
+	LAPILLI_CHECK_EQ(state("google"), std::string("1 t The Google (mail) channel is no longer available t"));
+	LAPILLI_CHECK_EQ(one("SELECT count(*) FROM login_alert_targets WHERE channel = 'google' AND removed_at IS NULL AND degraded_at IS NULL"), std::string("1"));
 	w.network.clear();
 }
 
@@ -249,21 +234,22 @@ LAPILLI_TEST("同時に動く 2 つの配送は同じ行を送らない") {
 	auto& w = world();
 	const auto n = notifier(w);
 	w.db.query("DELETE FROM login_alert_targets");
-	add_target(alice, "google", "alice@example.test");
+	add_target(alice, "discord", member_id);
+	w.network.on(dm_url, 200, Json{{"id", "555555555555555555"}});
 	std::mutex mutex;
 	std::size_t delivered = 0;
-	auto counting = n;
-	counting.mail = [&](const app::MailMessage&) {
+	w.network.on(dm_message_url, [&](const app::OutboundRequest&) {
 		const std::lock_guard lock(mutex);
 		++delivered;
-	};
+		return app::OutboundResponse{200, {}, "{}"};
+	});
 	w.db.query("DELETE FROM security_events");
 	for (int i = 0; i < 30; ++i) {
 		w.db.transaction([&](io::Database& tx) { app::record_security_event(tx, alice, "session.new", Json::object()); });
 	}
 	{
 		std::vector<std::jthread> workers;
-		for (int i = 0; i < 3; ++i) workers.emplace_back([&] { while (app::notify::drain_outbox(counting) > 0) {} });
+		for (int i = 0; i < 3; ++i) workers.emplace_back([&] { while (app::notify::drain_outbox(n) > 0) {} });
 	}
 	LAPILLI_CHECK_EQ(delivered, std::size_t{30});
 	LAPILLI_CHECK_EQ(one("SELECT count(*) FROM notification_outbox WHERE delivered_at IS NULL OR attempts <> 1"), std::string("0"));

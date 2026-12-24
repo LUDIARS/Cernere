@@ -136,9 +136,8 @@ std::optional<std::string> mfa_action(const Request& request) {
 	std::string action = request.path.substr(prefix.size());
 	if (request.method == "GET") return action == "status" ? std::optional<std::string>(action) : std::nullopt;
 	if (request.method != "POST") return std::nullopt;
-	static const std::array<std::string_view, 12> posts = {"send-code", "verify", "onsite/start", "manage/begin", "manage/verify",
-	                                                        "manage/send-code", "totp/setup", "totp/enable", "totp/disable",
-	                                                        "email/setup", "email/enable", "email/disable"};
+	static const std::array<std::string_view, 7> posts = {"verify", "onsite/start", "manage/begin", "manage/verify",
+	                                                       "totp/setup", "totp/enable", "totp/disable"};
 	if (std::find(posts.begin(), posts.end(), action) == posts.end()) return std::nullopt;
 	return action;
 }
@@ -149,7 +148,7 @@ void handle_mfa(const std::shared_ptr<WsServer::Impl>& server, Request&& request
 	auto shared = std::make_shared<Request>(std::move(request));
 	asio::post(server->pool(), [server, shared, action = std::move(action), ip = std::move(ip), responder] {
 		auto& deps = server->deps;
-		MfaDeps mfa{deps.db, deps.redis, deps.config, deps.mail};
+		MfaDeps mfa{deps.db, deps.redis, deps.config};
 		const MfaHttpReply reply = run_mfa_route(mfa, action, shared->method == "POST", shared->body,
 		                                         header_or_empty(*shared, "authorization"),
 		                                         header_or_empty(*shared, "x-cernere-action-proof"), ip);
@@ -191,7 +190,7 @@ void handle_auth(const std::shared_ptr<WsServer::Impl>& server, Request&& reques
 	auto shared = std::make_shared<Request>(std::move(request));
 	asio::post(server->pool(), [server, shared, action = std::move(action), ctx = std::move(ctx), responder] {
 		AuthDeps deps{server->deps.db, server->deps.sessions, server->deps.config, &server->deps.projects,
-		              &server->deps.registry, server->deps.mail, server->deps.external};
+		              &server->deps.registry, server->deps.external};
 		const std::string auth_header = header_or_empty(*shared, "authorization");
 		const HttpReply reply = action.empty() ? run_me_get(deps, auth_header) : run_auth_route(deps, action, shared->body, auth_header, ctx);
 		Response res = json_response(server->deps.config, reply.status, reply.body);
@@ -207,7 +206,7 @@ void handle_auth(const std::shared_ptr<WsServer::Impl>& server, Request&& reques
 void handle_oauth(const std::shared_ptr<WsServer::Impl>& server, const Request& request, const lapilli::http::Responder& responder) {
 	asio::post(server->pool(), [server, path = request.path, ctx = auth_context(server->deps.config, request), responder] {
 		AuthDeps deps{server->deps.db, server->deps.sessions, server->deps.config, &server->deps.projects,
-		              &server->deps.registry, server->deps.mail, server->deps.external};
+		              &server->deps.registry, server->deps.external};
 		auto redirect = oauth_link::handle(deps, path, ctx);
 		Response res;
 		res.status = 302;

@@ -1,6 +1,4 @@
-#include "mail_samples.hpp"
 #include <atomic>
-#include "ses_mock.hpp"
 #include "app/composite.hpp"
 #include "app/auth_code.hpp"
 #include "composite_samples.hpp"
@@ -66,10 +64,6 @@ const std::string user_g = "eeeeeeee-0000-4000-8000-000000000008"; // TOTP を�
 const std::string totp_secret = app::new_totp_secret();
 
 struct World {
-	std::mutex inbox_lock;
-	std::string delivered;
-	std::atomic_bool fail_alert{false};
-	app::MailMessage alert;
 	app::Config config;
 	io::PgPool db{test::env_or_empty("CR_TEST_DATABASE_URL")};
 	io::Redis redis{io::parse_redis_url(test::env_or_empty("CR_TEST_REDIS_URL"), std::nullopt)};
@@ -129,18 +123,8 @@ struct World {
 		limits.guest.per_source = 2;
 		limits.io_threads = 2;
 		limits.worker_threads = 4;
-		auto capture = test::mock_mail(config, [this](const app::MailMessage& msg) {
-			std::lock_guard lock(inbox_lock);
-			if (msg.subject == sample_alert_subject) {
-				if (fail_alert) return false;
-				alert = msg;
-				return true;
-			}
-			delivered = msg.subject.substr(msg.subject.size() - 6);
-			return true;
-		});
-		app::notify::register_alert_start(*dispatcher, {db, config, &registry, capture, {}});
-		server = std::make_unique<app::WsServer>(app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, capture}, limits);
+		app::notify::register_alert_start(*dispatcher, {db, config, &registry, {}});
+		server = std::make_unique<app::WsServer>(app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher}, limits);
 		port = server->listen("127.0.0.1", 0);
 		server->start();
 	}
@@ -517,8 +501,8 @@ LAPILLI_TEST("guest: auth.mfa-verify promotes the connection; mfa-send-code and 
 	                 std::string("This sign-in method has been retired. Sign in with a passkey. (password)"));
 	LAPILLI_CHECK_EQ(auth("refresh", Json::object())["message"].get<std::string>(),
 	                 std::string("Guest auth action 'refresh' not supported. Use 'register' or 'login'."));
-	LAPILLI_CHECK_EQ(auth("mfa-send-code", Json{{"mfaToken", "x"}, {"extra", 1}})["message"].get<std::string>(), std::string("Invalid MFA request"));
-	LAPILLI_CHECK_EQ(auth("mfa-send-code", Json{{"mfaToken", ticket("guest")}})["message"].get<std::string>(), std::string("MFA method is required"));
+	LAPILLI_CHECK_EQ(auth("mfa-send-code", Json{{"mfaToken", ticket("guest")}})["message"].get<std::string>(),
+	                 std::string("Guest auth action 'mfa-send-code' not supported. Use 'register' or 'login'."));
 	// REST 用の券はゲストでは使えない。
 	Json r = auth("mfa-verify", Json{{"mfaToken", ticket("rest")}, {"method", "totp"}, {"code", "000000"}});
 	LAPILLI_CHECK_EQ(r["code"].get<std::string>(), std::string("auth_error"));
@@ -648,7 +632,7 @@ LAPILLI_TEST("profile: update creates then patches, type checks, privacy, public
 	LAPILLI_CHECK_EQ(error_of(request(c, "profile", "zzz")), std::string("Unknown profile action: zzz"));
 }
 
-LAPILLI_TEST("user: get shows email and role only to self and admins; search escapes wildcards") {
+LAPILLI_TEST("user: get shows role only to self and admins; email is never shown or searched; search escapes wildcards") {
 	auto& w = world();
 	Client b, root;
 	b.connect(w.port, "/auth?token=" + w.live_token(user_b));
@@ -656,7 +640,7 @@ LAPILLI_TEST("user: get shows email and role only to self and admins; search esc
 	root.connect(w.port, "/auth?token=" + w.live_token(user_admin, "admin"));
 	root.read();
 	Json r = request(b, "user", "get", Json{{"userId", user_b}});
-	LAPILLI_CHECK_EQ(r["payload"]["email"].get<std::string>(), std::string("bob@example.test"));
+	LAPILLI_CHECK(!r["payload"].contains("email"));
 	LAPILLI_CHECK_EQ(r["payload"]["role"].get<std::string>(), std::string("general"));
 	LAPILLI_CHECK(r["payload"]["avatarUrl"].is_null());
 	r = request(b, "user", "get", Json{{"userId", user_admin}});
@@ -664,7 +648,7 @@ LAPILLI_TEST("user: get shows email and role only to self and admins; search esc
 	LAPILLI_CHECK(!r["payload"].contains("email"));
 	LAPILLI_CHECK(!r["payload"].contains("role"));
 	r = request(root, "user", "get", Json{{"userId", user_b}});
-	LAPILLI_CHECK_EQ(r["payload"]["email"].get<std::string>(), std::string("bob@example.test"));
+	LAPILLI_CHECK(!r["payload"].contains("email") && r["payload"].contains("role"));
 	// 連携している user_f の role は主 (user_a) の role。
 	r = request(root, "user", "get", Json{{"userId", user_f}});
 	LAPILLI_CHECK_EQ(r["payload"]["role"].get<std::string>(), std::string("general"));
@@ -677,9 +661,8 @@ LAPILLI_TEST("user: get shows email and role only to self and admins; search esc
 	LAPILLI_CHECK(!r["payload"][0].contains("email"));
 	LAPILLI_CHECK(request(b, "user", "search", Json{{"query", "%%"}})["payload"] == Json::array());
 	LAPILLI_CHECK(request(b, "user", "search", Json{{"query", "example.test"}})["payload"] == Json::array());
-	r = request(root, "user", "search", Json{{"query", "example.test"}});
-	LAPILLI_CHECK_EQ(r["payload"].size(), std::size_t(2));
-	LAPILLI_CHECK(r["payload"][0].contains("email"));
+	LAPILLI_CHECK(request(root, "user", "search", Json{{"query", "example.test"}})["payload"] == Json::array());
+	LAPILLI_CHECK(!request(root, "user", "search", Json{{"query", "bo"}})["payload"].at(0).contains("email"));
 	LAPILLI_CHECK_EQ(error_of(request(b, "user", "search", Json{{"query", "b"}})), std::string("Query must be at least 2 characters"));
 
 	LAPILLI_CHECK(request(b, "user", "test_account_deletion")["payload"]["enabled"] == false);
@@ -1626,14 +1609,14 @@ LAPILLI_TEST("organization and member: scoped reads, atomic creation, rank limit
 	add.erase("role");
 	LAPILLI_CHECK(request(leader, "member", "add", add).at("payload").at("ok") == true);
 	LAPILLI_CHECK(error_of(request(regular, "member", "add", promote)) == "Insufficient organization permissions");
-	auto verify_mail = [&](Client &viewer, bool manager, std::size_t expected = 3) {
+	auto verify_list = [&](Client &viewer, std::size_t expected = 3) {
 		auto rows = request(viewer, "member", "list", org).at("payload");
 		LAPILLI_CHECK(rows.size() == expected);
 		for (auto &row : rows)
-			LAPILLI_CHECK(row.contains("email") == manager && row.contains("joinedAt"));
+			LAPILLI_CHECK(!row.contains("email") && row.contains("joinedAt"));
 	};
-	verify_mail(regular, false);
-	verify_mail(leader, true);
+	verify_list(regular);
+	verify_list(leader);
 	auto online = request(regular, "organization", "presence", org).at("payload");
 	LAPILLI_CHECK(online.size() == 3);
 	for (auto &row : online)
@@ -1646,7 +1629,7 @@ LAPILLI_TEST("organization and member: scoped reads, atomic creation, rank limit
 		LAPILLI_CHECK(request(root, "member", op, p, proof.at("proof").get<std::string>()).at("payload").at("ok") == true);
 	};
 	change("update_role", user_b);
-	verify_mail(leader, false);
+	verify_list(leader);
 	change("remove", user_d);
 	hidden();
 	w.db.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,'unknown')",
@@ -1654,7 +1637,7 @@ LAPILLI_TEST("organization and member: scoped reads, atomic creation, rank limit
 	hidden();
 	w.db.query("DELETE FROM organization_members WHERE organization_id=$1 AND user_id=$2", {id, user_d});
 	change("update_role", user_admin);
-	verify_mail(root, false, 2);
+	verify_list(root, 2);
 	LAPILLI_CHECK(error_of(request(root, "member", "add", add)) == "Insufficient organization permissions");
 	auto proof = app::issue_action_proof(w.redis, {user_admin, "ws:" + sid, "organization.delete", id});
 	LAPILLI_CHECK(request(root, "organization", "delete", org, proof.at("proof").get<std::string>()).at("payload").at("ok") == true);
@@ -1677,7 +1660,7 @@ LAPILLI_TEST("organization: Node role policy for all membership ranks and the no
 		w.db.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,'member')",
 		           {id, user_d});
 		auto list = request(root, "member", "list", Json{{"organizationId", id}}).at("payload");
-		LAPILLI_CHECK(!list.empty() && list.at(0).contains("email") == row.at("email").get<bool>());
+		LAPILLI_CHECK(!list.empty());
 		for (const auto &item : row.at("additions")) {
 			Json p{{"organizationId", id}, {"userId", user_b}, {"role", item.at("role")}};
 			auto res = request(root, "member", "add", p);
@@ -1734,12 +1717,11 @@ LAPILLI_TEST("organization proofs: actor rank, role change, member and facility 
 	        .size() == 2);
 }
 
-LAPILLI_TEST("composite: MFA ticket, device email, resumption, one-shot code and epoch") {
+LAPILLI_TEST("composite: MFA ticket, trusted device only, one-shot code and epoch") {
 	auto &w = world();
 	const auto sample = lapilli::json::parse(composite_sample);
 	auto norm = app::composite::normalize(sample.at("fp"));
 	LAPILLI_CHECK(norm == sample.at("norm"));
-	LAPILLI_CHECK(sample.at("label") == app::composite::label(sample.at("fp")));
 	LAPILLI_CHECK(sample.at("hash") == app::composite::device_hash(norm));
 	auto uid = app::random_uuid();
 	auto secret = app::new_totp_secret();
@@ -1812,40 +1794,32 @@ LAPILLI_TEST("composite: MFA ticket, device email, resumption, one-shot code and
 	Client first;
 	first.connect(w.port, "/auth/composite-ws", "ticket, " + ticket);
 	LAPILLI_CHECK(first.accepted_protocol == "ticket" && first.read().at("state") == "pending_device");
-	first.send(Json{{"type", "resend"}});
-	LAPILLI_CHECK(first.read_skip_ping().at("reason") == "no active challenge");
+	for (const char *gone : {"verify_code", "resend"}) {
+		first.send(Json{{"type", gone}});
+		LAPILLI_CHECK(first.read_skip_ping().at("reason") == "unknown message type");
+	}
 	first.send(Json{{"type", "device"}});
 	LAPILLI_CHECK(first.read_skip_ping().at("reason") == "fingerprint is empty — please retry");
 	Json device = {{"type", "device"}, {"payload", sample.at("fp")}};
+	// 初めての端末は、確認番号の届け方が無いので通さない。確認が済んだ端末だけが先へ進む。
 	first.send(device);
-	auto request = first.read_skip_ping();
-	LAPILLI_CHECK(request.at("state") == "challenge_pending" &&
-	              request.at("data").at("emailMasked") == "c***e@example.test");
-	auto dt = request.at("data").at("deviceToken").get<std::string>();
-	auto device_key = "device_challenge:" + dt;
-	auto record = lapilli::json::parse(w.redis.get(device_key).value());
-	LAPILLI_CHECK(record.at("userId") == uid && record.at("hash") == sample.at("hash"));
-	first.ws.close(websocket::close_code::normal);
+	auto refused = first.read_skip_ping();
+	LAPILLI_CHECK(refused.at("reason") == "This device cannot be verified. Sign in with a passkey." && refused.at("retryable") == false);
+	LAPILLI_CHECK(read_until_closed(first) == 4403);
+	w.db.query("INSERT INTO trusted_devices(id,user_id,device_hash,label,machine_info,browser_info) "
+	           "VALUES(gen_random_uuid(),$1,$2,'Linux',$3::jsonb,$4::jsonb)",
+	           {uid, sample.at("hash").get<std::string>(), norm.at("machine").dump(), norm.at("browser").dump()});
 	Client resumed;
 	resumed.connect(w.port, path);
-	LAPILLI_CHECK(resumed.read().at("data").at("deviceToken") == dt);
-	resumed.send(Json{{"type", "verify_code"}, {"code", "invalid"}});
-	LAPILLI_CHECK(resumed.read_skip_ping().at("data").at("remainingAttempts") == 4);
-	resumed.send(Json{{"type", "resend"}});
-	LAPILLI_CHECK(resumed.read_skip_ping().at("data").at("resent") == true);
-	std::string code;
-	{
-		std::lock_guard lock(w.inbox_lock);
-		code = w.delivered;
-	}
-	resumed.send(Json{{"type", "verify_code"}, {"code", code}});
+	LAPILLI_CHECK(resumed.read().at("state") == "pending_device");
+	resumed.send(device);
 	LAPILLI_CHECK(resumed.read_skip_ping().at("state") == "authenticated");
 	auto auth = resumed.read_skip_ping();
 	LAPILLI_CHECK(auth.at("type") == "authenticated" && read_until_closed(resumed) == 1000);
 	auto consumed =
 	    app::consume_auth_code(w.redis, auth.at("authCode").get<std::string>(), {"service", key, "", verifier});
 	LAPILLI_CHECK(consumed && consumed->at("subject").at("sub") == uid);
-	LAPILLI_CHECK(!w.redis.get(redis_key) && !w.redis.get(device_key) && handshake_status(w.port, path) == 401);
+	LAPILLI_CHECK(!w.redis.get(redis_key) && handshake_status(w.port, path) == 401);
 	auto reopen = [&](Client &c) {
 		auto copy = lapilli::json::parse(saved);
 		auto fresh = app::random_uuid();
@@ -1867,19 +1841,7 @@ LAPILLI_TEST("composite: MFA ticket, device email, resumption, one-shot code and
 	auto other = device;
 	other["payload"]["machine"]["os"] = "Other";
 	changed.send(other);
-	auto challenge_state = changed.read_skip_ping();
-	LAPILLI_CHECK(challenge_state.at("state") == "challenge_pending");
-	auto pending_key = "device_challenge:" + challenge_state.at("data").at("deviceToken").get<std::string>();
-	for (int left = 4; left >= 0; --left) {
-		changed.send(Json{{"type", "verify_code"}, {"code", "invalid"}});
-		auto response = changed.read_skip_ping();
-		if (left) {
-			LAPILLI_CHECK(response.at("data").at("remainingAttempts") == left);
-		} else {
-			LAPILLI_CHECK(response.at("retryable") == false && read_until_closed(changed) == 4403);
-			LAPILLI_CHECK(!w.redis.get(pending_key));
-		}
-	}
+	LAPILLI_CHECK(changed.read_skip_ping().at("retryable") == false && read_until_closed(changed) == 4403);
 	Client revoked;
 	reopen(revoked);
 	w.db.query("UPDATE users SET auth_epoch=auth_epoch+1 WHERE id=$1", {uid});
@@ -1966,68 +1928,25 @@ LAPILLI_TEST("/auth managed_project: admin registration, atomic validation, coll
 	LAPILLI_CHECK(error_of(run()) == "Project 'Livews-proj' already exists");
 }
 
-LAPILLI_TEST("login_alert: scoped Google start through SES, failure cleanup and one-time verification") {
-	auto &w = world();
-	Client c;
-	c.connect(w.port, "/auth?token=" + w.live_token(user_b));
-	auto sid = c.read().at("session_id").get<std::string>();
-	auto proof = [&](const std::string &channel) {
-		return app::issue_action_proof(w.redis, {user_b, "ws:" + sid, "login_alert.manage", channel})
-		    .at("proof").get<std::string>();
-	};
-	Json target{{"channel", "google"}};
-	auto start = [&](const std::string &ticket) { return request(c, "login_alert", "start", target, ticket); };
-	LAPILLI_CHECK(error_of(start("")) == "Action authentication required");
-	LAPILLI_CHECK(error_of(start(proof("google"))) == "Link your Google account first");
-	LAPILLI_CHECK_EQ(error_of(request(c, "login_alert", "start", Json{{"channel", "discord"}}, proof("discord"))), std::string("Link your Discord account first"));
-	w.db.query("UPDATE users SET google_verified_email='alerts@example.test' WHERE id=$1", {user_b});
-	LAPILLI_CHECK(!error_of(start(proof("discord"))).empty());
-	w.fail_alert = true;
-	auto failed = proof("google");
-	LAPILLI_CHECK(error_of(start(failed)) == "The confirmation message could not be delivered");
-	LAPILLI_CHECK(w.db.query("SELECT id FROM login_alert_targets WHERE user_id=$1 AND removed_at IS NOT NULL "
-	                         "AND verification_digest IS NULL AND verified_at IS NULL", {user_b}).size() == 1);
-	w.fail_alert = false;
-	LAPILLI_CHECK(!error_of(start(failed)).empty());
-	auto ticket = proof("google");
-	LAPILLI_CHECK(start(ticket).at("payload").at("sent") == true);
-	LAPILLI_CHECK(!error_of(start(ticket)).empty());
-	std::string code;
-	{
-		std::lock_guard lock(w.inbox_lock);
-		LAPILLI_CHECK(w.alert.to == "alerts@example.test" && w.alert.subject == sample_alert_subject);
-		auto offset = std::string(sample_alert_body).find("012345");
-		code = w.alert.text.substr(offset, 6);
-		LAPILLI_CHECK(w.alert.text.replace(offset, 6, "012345") == sample_alert_body);
-	}
-	auto pending = w.db.query("SELECT id,verification_digest FROM login_alert_targets WHERE user_id=$1 "
-	                          "AND removed_at IS NULL AND verified_at IS NULL AND "
-	                          "verification_expires_at-created_at=interval '10 minutes'", {user_b});
-	LAPILLI_CHECK(pending.size() == 1);
-	auto digest = lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw(*pending.rows.front()[0] + ":" + code));
-	LAPILLI_CHECK(pending.rows.front()[1] == digest);
-	Json confirm{{"channel", "google"}, {"code", code}};
-	LAPILLI_CHECK(request(c, "login_alert", "verify", confirm).at("payload").at("verified") == true);
-	LAPILLI_CHECK(!error_of(request(c, "login_alert", "verify", confirm)).empty());
-	LAPILLI_CHECK(error_of(start(proof("google"))) == "This notification target is already active");
-	LAPILLI_CHECK(request(c, "login_alert", "remove", target, proof("google")).at("payload").at("removed") == true);
-}
-
 LAPILLI_TEST("login_alert: Node digest, persistent attempts, linked address, scoped removal and outbox") {
 	auto &w = world();
 	Client c;
 	c.connect(w.port, "/auth?token=" + w.live_token(user_admin, "admin"));
 	auto sid = c.read().at("session_id").get<std::string>();
-	Json channel{{"channel", "google"}};
+	Json channel{{"channel", "discord"}};
+	for (const char *op : {"start", "remove"}) {
+		auto proof = app::issue_action_proof(w.redis, {user_admin, "ws:" + sid, "login_alert.manage", "google"}).at("proof").get<std::string>();
+		LAPILLI_CHECK_EQ(error_of(request(c, "login_alert", op, Json{{"channel", "google"}}, proof)), std::string("channel must be discord"));
+	}
 	LAPILLI_CHECK(error_of(request(c, "login_alert", "start", channel)) == "Action authentication required");
-	w.db.query("UPDATE users SET google_verified_email='linked@example.test' WHERE id=$1", {user_admin});
+	w.db.query("UPDATE users SET discord_id='100000000000000042' WHERE id=$1", {user_admin});
 	// Node crypto SHA-256(targetId + ':' + '012345').digest('base64url')
 	w.db.query("INSERT INTO login_alert_targets(id,user_id,channel,address,verification_digest,verification_expires_at) "
-	           "VALUES('33333333-0000-4000-8000-000000000001',$1,'google','old@example.test',"
+	           "VALUES('33333333-0000-4000-8000-000000000001',$1,'discord','100000000000000001',"
 	           "'Bg-hAYrYNT6hD-elIvPTktIAr3yvQquQ3naqLXIvV4Y',now()+interval '10 minutes')", {user_admin});
-	auto verify = [&](const char *code) { return request(c, "login_alert", "verify", Json{{"channel","google"},{"code",code}}); };
+	auto verify = [&](const char *code) { return request(c, "login_alert", "verify", Json{{"channel","discord"},{"code",code}}); };
 	LAPILLI_CHECK(error_of(verify("012345")) == "The code has expired; send a new one");
-	w.db.query("UPDATE login_alert_targets SET address='linked@example.test' WHERE user_id=$1", {user_admin});
+	w.db.query("UPDATE login_alert_targets SET address='100000000000000042' WHERE user_id=$1", {user_admin});
 	for (int i=0; i<5; ++i) LAPILLI_CHECK(error_of(verify("987654")) == "The code does not match");
 	LAPILLI_CHECK(error_of(verify("012345")) == "The code has expired; send a new one");
 	LAPILLI_CHECK(w.db.query("UPDATE login_alert_targets SET verification_attempts=0 WHERE user_id=$1 "
@@ -2035,19 +1954,19 @@ LAPILLI_TEST("login_alert: Node digest, persistent attempts, linked address, sco
 	LAPILLI_CHECK(verify("012345").at("payload").at("verified")==true);
 	LAPILLI_CHECK(error_of(verify("012345")) == "The code has expired; send a new one");
 	auto view = request(c, "login_alert", "list").at("payload");
-	LAPILLI_CHECK(view.at("linked").at("google")==true && view.at("targets").at(0).at("verified")==true);
-	LAPILLI_CHECK(view.dump().find("example.test")==std::string::npos);
+	LAPILLI_CHECK((view.at("linked")==Json{{"discord",true}} && view.at("targets").at(0).at("verified")==true));
+	LAPILLI_CHECK(view.dump().find("100000000000000042")==std::string::npos);
 	LAPILLI_CHECK(error_of(request(c, "login_alert", "remove", channel))=="Action authentication required");
 	auto proof = [&](const std::string &resource) {
 		return app::issue_action_proof(w.redis, {user_admin,"ws:"+sid,"login_alert.manage",resource}).at("proof").get<std::string>();
 	};
-	LAPILLI_CHECK(!error_of(request(c,"login_alert","remove",channel,proof("discord"))).empty());
-	auto valid = proof("google");
+	LAPILLI_CHECK(!error_of(request(c,"login_alert","remove",channel,proof("other"))).empty());
+	auto valid = proof("discord");
 	LAPILLI_CHECK(request(c,"login_alert","remove",channel,valid).at("payload").at("removed")==true);
 	LAPILLI_CHECK(!error_of(request(c,"login_alert","remove",channel,valid)).empty());
 	LAPILLI_CHECK(request(c,"login_alert","list").at("payload").at("targets").empty());
 	LAPILLI_CHECK(w.db.query("SELECT e.kind FROM notification_outbox o JOIN security_events e ON e.id=o.event_id "
-	                         "WHERE e.user_id=$1 AND e.kind='alert_target.removed' AND o.target_ref='linked@example.test'",
+	                         "WHERE e.user_id=$1 AND e.kind='alert_target.removed' AND o.target_ref='100000000000000042'",
 	                         {user_admin}).size()==1);
 	LAPILLI_CHECK(w.db.query("SELECT 1 FROM operation_logs WHERE method LIKE '%login_alert%' AND params::text ~ '012345|987654'").empty());
 }

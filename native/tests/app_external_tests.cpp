@@ -9,7 +9,7 @@
 #include "core/rs256.hpp"
 #include "external_fixture.hpp"
 #include "lapilli/test/check.hpp"
-#include "ses_mock.hpp"
+#include "fetch_mock.hpp"
 
 using namespace cr;
 using test::Json;
@@ -67,8 +67,12 @@ void replay(const Json& steps, const std::string& url, test::FakeNetwork& networ
 
 } // namespace
 
-LAPILLI_TEST("Google の ID token は Node 版と同じものだけを通す") {
+LAPILLI_TEST("Google の ID token は、メール以外は Node 版と同じものだけを通す") {
 	const auto& data = test::external_data();
+	// Node 版は確認済みのメールが無い token を断る。C++ 版はメールを見ない (PORTING.md §4)。
+	const std::set<std::string> about_mail{"未確認のメール", "確認済みが文字列", "メールなし", "メールの形", "メールの空白", "メールの長さ"};
+	const Json accepted = expected(data.at("google").at(0));
+	std::size_t ignored = 0;
 	for (const auto& sample : data.at("google")) {
 		test::FakeNetwork network;
 		network.on(google_certs, 200, Json{{"keys", Json::array({data.at("googleJwk")})}});
@@ -76,11 +80,16 @@ LAPILLI_TEST("Google の ID token は Node 版と同じものだけを通す") {
 		const app::google::Expected want{sample.at("clientId").get<std::string>(), sample.at("nonce").get<std::string>(), strings(sample.at("hostedDomains"))};
 		const Json got = outcome([&] {
 			const auto id = app::google::verify_id_token(external, sample.at("token").get<std::string>(), want, data.at("now").get<std::int64_t>());
-			return Json{{"sub", id.sub}, {"email", id.email}, {"name", maybe(id.name)}, {"picture", maybe(id.picture)}};
+			return Json{{"sub", id.sub}, {"name", maybe(id.name)}, {"picture", maybe(id.picture)}};
 		});
 		const auto name = sample.at("name").get<std::string>() + " ";
-		LAPILLI_CHECK_EQ(name + lapilli::json::stringify(got), name + lapilli::json::stringify(expected(sample)));
+		const bool mail_case = about_mail.contains(sample.at("name").get<std::string>());
+		ignored += mail_case;
+		Json want_result = mail_case ? accepted : expected(sample);
+		if (want_result.contains("value")) want_result.at("value").erase("email");
+		LAPILLI_CHECK_EQ(name + lapilli::json::stringify(got), name + lapilli::json::stringify(want_result));
 	}
+	LAPILLI_CHECK_EQ(ignored, about_mail.size());
 }
 
 LAPILLI_TEST("Google の鍵は期限の内だけ使い、取り直しは 1 分に 1 回") {

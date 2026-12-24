@@ -324,7 +324,7 @@ Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, bool c
 	return Json{{"user", account}, {"accessToken", pair.access_token}, {"refreshToken", pair.refresh_token}};
 }
 Json register_begin(AuthDeps &d, const Actor &a, const std::string &proof) {
-	auto user = d.db.query("SELECT coalesce(email,login),display_name FROM users WHERE id=$1", {a.id});
+	auto user = d.db.query("SELECT login,display_name FROM users WHERE id=$1", {a.id});
 	if (user.empty())
 		throw AppError(401, "Unauthorized: user not found");
 	auto existing = descriptors(d, a.id);
@@ -394,25 +394,11 @@ Json login_begin(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const Js
 		for (auto k : {"client_id", "target", "code_challenge", "code_audience"})
 			if (p.contains(k))
 				throw AppError(400, "Use composite-login-begin for a Composite ceremony");
-	auto email = lapilli::text::js_trim(str(p, "email"));
 	auto ip = core::rate_limit_subject(ctx.ip);
 	if (intent.is_null() || browser)
 		d.sessions.check_rate_limit("passkey-login:ip:" + ip, 300, 900);
-	Json allow = nullptr;
-	if (!email.empty()) {
-		auto lower = lapilli::text::ascii_lower(email);
-		if (intent.is_null() || browser)
-			d.sessions.check_rate_limit("passkey-login:account:" + lower + ":ip:" + ip, 30, 900);
-		auto user = d.db.query("SELECT id FROM users WHERE email=$1 LIMIT 1", {email});
-		if (!user.empty())
-			allow = descriptors(d, *user.rows[0][0], false);
-		if (allow.empty())
-			allow = Json::array(
-			    {Json{{"id", base64url_encode(hmac_sha256(d.config.jwt_secret, "passkey-login-decoy:" + lower))},
-			          {"type", "public-key"}}});
-	}
 	auto owner = "anon:" + random_uuid();
-	auto opts = options(d.config, allow);
+	auto opts = options(d.config, nullptr);
 	Json record{{"version", 1},
 	            {"challenge", opts.at("challenge")},
 	            {"intent", intent.is_null() ? login_intent(d.config) : intent}};

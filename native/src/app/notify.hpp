@@ -35,25 +35,19 @@ struct Event {
 	std::int64_t created_at = 0; // ミリ秒
 };
 
-struct Message {
-	std::string subject;
-	std::string body;
-};
-
-/** discord なら端末の概略など送信者が偽れる部分だけを無害化する。 */
-Message render_alert(const Event& event, const std::string& frontend_url, bool discord);
-Message render_verification(const std::string& code);
+/** Discord へ送る本文。端末の概略など送信者が偽れる部分だけを無害化する。 */
+std::string render_alert(const Event& event, const std::string& frontend_url);
+std::string render_verification(const std::string& code);
 std::string escape_discord(std::string_view text);
 /** 失敗 attempts 回目の後の待ち時間。random は 0〜1。 */
 std::int64_t backoff_ms(int attempts, double random);
 
-/** 送り先と手段。通信は Outbound、メールは MailSender。参照先はサーバが動いている間ずっと生きていること。 */
+/** 送り先と手段。通信は Outbound。参照先はサーバが動いている間ずっと生きていること。 */
 struct Notifier {
 	io::Database& db;
 	const Config& config;
 	/** 接続中のセッションへの即時表示。無ければ何もしない。 */
 	SessionRegistry* registry = nullptr;
-	MailSender mail{};
 	Outbound fetch{};
 };
 

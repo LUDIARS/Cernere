@@ -129,7 +129,7 @@ Json edge_login(const Json& claims, const Json& patch = Json::object(), const st
 	auto& w = world();
 	Json payload{{"assertion", w.sign(claims)}, {"client_id", "hub-client"}, {"target", hub_origin}, {"code_challenge", s256(verifier)}};
 	payload.update(patch);
-	app::ProjectCommandContext ctx{project, w.db, w.config, w.projects, w.redis, {}, &w.external};
+	app::ProjectCommandContext ctx{project, w.db, w.config, w.projects, w.redis, &w.external};
 	return w.project_dispatcher.dispatch(ctx, "auth", "edge_assertion", payload);
 }
 std::string edge_refusal(const Json& claims, const Json& patch = Json::object()) {
@@ -154,6 +154,8 @@ World& test::world() {
 LAPILLI_TEST("連携の開始は Node 版と同じ URL を返し、state を browser に結び付ける") {
 	auto& w = world();
 	const auto& sample = test::external_data().at("link");
+	// メールの scope だけは求めない (PORTING.md §4)。
+	const std::map<std::string, std::string> scopes{{"github", "read:user"}, {"google", "openid profile"}, {"discord", "identify"}};
 	for (const std::string provider : {"github", "google", "discord"}) {
 		const auto r = begin_link(alice, provider);
 		LAPILLI_CHECK_EQ(r.status, 200);
@@ -170,6 +172,10 @@ LAPILLI_TEST("連携の開始は Node 版と同じ URL を返し、state を bro
 			LAPILLI_CHECK_EQ(record.size(), std::size_t{4});
 		}
 		for (auto& [name, value] : got) {
+			if (name == "scope") {
+				LAPILLI_CHECK_EQ(value, scopes.at(provider));
+				value = *lapilli::url::query_get(lapilli::url::parse_query(want->search), "scope");
+			}
 			if (name == "state") value = sample.at("state").get<std::string>();
 			if (name == "nonce") value = sample.at("nonce").get<std::string>();
 			if (name == "code_challenge") value = s256(sample.at("codeVerifier").get<std::string>());
@@ -328,7 +334,7 @@ LAPILLI_TEST("Discord の連携は表示名を保存する") {
 	LAPILLI_CHECK_EQ(w.column(bob, "discord_username"), std::string("bob_l"));
 }
 
-LAPILLI_TEST("Google の連携は ID token を確かめ、検証済みのメールを保存する") {
+LAPILLI_TEST("Google の連携は ID token を確かめ、メールは求めず、受け取っても保存しない") {
 	auto& w = world();
 	w.network.clear();
 	w.network.on(google_certs, [body = lapilli::json::stringify(w.jwks())](const app::OutboundRequest&) {
@@ -341,9 +347,10 @@ LAPILLI_TEST("Google の連携は ID token を確かめ、検証済みのメー�
 		w.network.on(google_token, 200, Json{{"id_token", w.sign(claims)}});
 	};
 	const auto link = start_link(alice, "google");
+	LAPILLI_CHECK_EQ(link.param("scope"), std::string("openid profile"));
 	answer(link);
 	LAPILLI_CHECK_EQ(callback("google", link.state, link.cookie).location, frontend + "?linked=google");
-	LAPILLI_CHECK_EQ(w.column(alice, "google_id") + "/" + w.column(alice, "google_verified_email"), std::string("g-100/alice@example.com"));
+	LAPILLI_CHECK_EQ(w.column(alice, "google_id") + "/" + w.column(alice, "google_verified_email"), std::string("g-100/"));
 	// PKCE の verifier が、開始の challenge と対になっている。
 	const auto form = lapilli::url::parse_query(w.network.sent().front().body);
 	LAPILLI_CHECK_EQ(s256(lapilli::url::query_get(form, "code_verifier").value_or("")), link.param("code_challenge"));
@@ -352,6 +359,15 @@ LAPILLI_TEST("Google の連携は ID token を確かめ、検証済みのメー�
 	LAPILLI_CHECK(again.location.starts_with(frontend + "/login/google/callback?error="));
 	LAPILLI_CHECK_EQ(again.cookie, std::string("cernere_csrf_state=; Path=/; Max-Age=0"));
 	LAPILLI_CHECK_EQ(message_of(again), std::string("Google sign-in expired or already used; start again"));
+
+	// 前に保存されたメールは、同じアカウントを連携し直しても残し、別のアカウントに替えたときだけ外す。
+	w.db.query("UPDATE users SET google_verified_email = 'old@example.com' WHERE id = $1", {alice});
+	for (const auto& [subject, kept] : {std::pair{"g-100", "old@example.com"}, std::pair{"g-101", ""}, std::pair{"g-100", ""}}) {
+		const auto relink = start_link(alice, "google");
+		answer(relink, Json{{"sub", subject}, {"email", nullptr}, {"email_verified", nullptr}});
+		LAPILLI_CHECK_EQ(callback("google", relink.state, relink.cookie).location, frontend + "?linked=google");
+		LAPILLI_CHECK_EQ(w.column(alice, "google_id") + "/" + w.column(alice, "google_verified_email"), std::string(subject) + "/" + kept);
+	}
 
 	const auto replayed = start_link(bob, "google");
 	answer(replayed, Json{{"nonce", link.param("nonce")}, {"sub", "g-200"}});
@@ -652,7 +668,7 @@ std::string connect(const Json& patch = Json::object()) {
 
 Json project_command(const std::string& action, const Json& payload, const std::string& project = hub) {
 	auto& w = world();
-	app::ProjectCommandContext ctx{project, w.db, w.config, w.projects, w.redis, {}, &w.external};
+	app::ProjectCommandContext ctx{project, w.db, w.config, w.projects, w.redis, &w.external};
 	return w.project_dispatcher.dispatch(ctx, "enterprise", action, payload);
 }
 std::string project_refusal(const std::string& action, const Json& payload, const std::string& project = hub) {

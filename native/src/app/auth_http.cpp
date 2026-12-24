@@ -902,9 +902,9 @@ HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std
 	if (action.starts_with("device/")) return browser_device::route(deps, action.substr(7), auth_header, ctx);
 	if (action.starts_with("composite/")) {
 		if (action == "composite/login" || action == "composite/register") return retired_login_result("password");
-		if (action == "composite/mfa-verify" || action == "composite/mfa-send-code") {
-			MfaDeps mfa{deps.db, deps.sessions.redis(), deps.config, deps.mail};
-			return ok(composite::public_action(mfa, action == "composite/mfa-send-code", parse_body(body), std::nullopt, ctx));
+		if (action == "composite/mfa-verify") {
+			MfaDeps mfa{deps.db, deps.sessions.redis(), deps.config};
+			return ok(composite::public_action(mfa, parse_body(body), std::nullopt, ctx));
 		}
 		throw AppError(404, "Unknown composite action: " + action.substr(10));
 	}
