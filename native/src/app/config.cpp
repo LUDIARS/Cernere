@@ -167,7 +167,13 @@ Config load_config(const core::EnvSource& env) {
 		const auto prk = hmac_sha256("cernere/session/v1", *master);
 		c.device_keys = Config::DeviceKeys{id, hmac_sha256(prk, "device/verify\x01"), hmac_sha256(prk, "device/rotate\x01"), *master};
 	}
-	if (auto v = env("CERNERE_VERSION")) c.version = *v;
+	// Excubitor が起動時に渡す版を先に使う (AIFormat RULE_SRE §2.3)。空の値は無いものとする。
+	for (const char* name : {"EXCUBITOR_SERVICE_VERSION", "CERNERE_VERSION"}) {
+		if (auto v = env(name); v && !v->empty()) {
+			c.version = *v;
+			break;
+		}
+	}
 	try {
 		c.paseto = core::paseto::load_keys(env);
 	} catch (const std::runtime_error& err) {

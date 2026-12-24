@@ -17,6 +17,11 @@ export function isBackendPath(pathname) {
   return OAUTH_PATHS.has(pathname) || BACKEND_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + "/"));
 }
 
+/** backend にあっても公開面には出さない経路。版と名前を答える死活応答は、同じ機械の Excubitor だけが使う。 */
+export function isPrivatePath(pathname) {
+  return pathname === "/api/health";
+}
+
 export function isUpgradePath(pathname) {
   return UPGRADE_PATHS.has(pathname);
 }
