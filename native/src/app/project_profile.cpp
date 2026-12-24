@@ -76,28 +76,28 @@ bool opted_out(io::Database &db, const std::string &project, const std::string &
 Json read_profile(io::Database &db, const std::string &project, const std::string &user, const std::string &subject,
                   const Json &fields) {
 	auto rows = db.query("SELECT "
-	                     "u.login,u.display_name,u.email,u.avatar_url,u.role,p.user_id,p.bio,p.role_title,p.expertise,"
+	                     "u.login,u.display_name,u.avatar_url,u.role,p.user_id,p.bio,p.role_title,p.expertise,"
 	                     "p.hobbies,p.privacy FROM users u LEFT JOIN user_profiles p ON p.user_id=u.id WHERE u.id=$1",
 	                     {user});
 	if (rows.empty())
 		throw AppError(404, "User not found");
 	auto &row = rows.rows[0];
-	auto privacy = cmd::parse_jsonb(row[10]);
+	auto privacy = cmd::parse_jsonb(row[9]);
 	auto denied = denied_permission_keys(db, subject, project);
 	bool blocked = opted_out(db, project, user, subject);
 	Json values{{"login", cmd::nullable(row[0])},
 	            {"displayName", cmd::nullable(row[1])},
-	            {"email", cmd::nullable(row[2])},
-	            {"avatarUrl", cmd::nullable(row[3])},
-	            {"role", cmd::nullable(row[4])},
-	            {"bio", row[6].value_or("")},
-	            {"roleTitle", row[7].value_or("")},
-	            {"expertise", row[8] ? cmd::parse_jsonb(row[8]) : Json::array()},
-	            {"hobbies", row[9] ? cmd::parse_jsonb(row[9]) : Json::array()}};
+	            {"email", nullptr}, // 権限の名前は残し、値は常に空 (PORTING.md §4)
+	            {"avatarUrl", cmd::nullable(row[2])},
+	            {"role", cmd::nullable(row[3])},
+	            {"bio", row[5].value_or("")},
+	            {"roleTitle", row[6].value_or("")},
+	            {"expertise", row[7] ? cmd::parse_jsonb(row[7]) : Json::array()},
+	            {"hobbies", row[8] ? cmd::parse_jsonb(row[8]) : Json::array()}};
 	Json out{{"id", subject}};
 	for (auto &f : fields) {
 		auto k = f.get<std::string>();
-		if (personality.contains(k) && (blocked || (row[5] && (!privacy.contains(k) || privacy.at(k) != true))))
+		if (personality.contains(k) && (blocked || (row[4] && (!privacy.contains(k) || privacy.at(k) != true))))
 			continue;
 		if (!denied.contains("profile." + k))
 			out[k] = values.at(k);

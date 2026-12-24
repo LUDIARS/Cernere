@@ -46,11 +46,6 @@ constexpr auto rules = std::to_array<Rule>({
     {"mcp_device.revoke", "device_id"},
     {"consent.decide", "subjectKind", "subjectKey"},
     {"consent.revoke", "subjectKind", "subjectKey"},
-    {"edge_idp.register", "projectKey"},
-    {"edge_idp.update", "projectKey"},
-    {"edge_idp.enable", "projectKey"},
-    {"edge_idp.disable", "projectKey"},
-    {"edge_idp.purge_user", "userId"},
 });
 
 // login_alert の start / remove は宛先の追加・削除なので同じ proof。

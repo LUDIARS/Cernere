@@ -209,7 +209,7 @@ Authentication verify_cloudflare(External& external, const Connection& connectio
 	};
 	const auto kid = core::rs256::key_id(assertion);
 	require(kid && lapilli::text::js_length(*kid) <= 256);
-	// 期限の切れた鍵では通さない (edge のログインと違い、鍵を取れない間は断る)。
+	// 期限の切れた鍵では通さない (鍵を取れない間は断る)。
 	const auto key = external.edge_keys.get(external.fetch, connection.team_domain, *kid, now_ms, false);
 	require(key.has_value());
 	Json claims;

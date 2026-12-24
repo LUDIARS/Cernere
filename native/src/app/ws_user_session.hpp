@@ -1,10 +1,8 @@
 #pragma once
 // /auth WebSocket の 1 接続 (ws/handler.ts と ws/guest.ts)。app/ の外からは使わない。
 // Thread-safety: thread-compatible (deliver / close はどのスレッドからでも呼べる。
-// id_ は worker の待ち行列の中だけ、タイマーはタイマーの strand の中だけで触る。promoted_ は atomic)。
+// id_ は worker の待ち行列の中だけ、タイマーはタイマーの strand の中だけで触る)。
 
-#include <atomic>
-#include <exception>
 #include <memory>
 #include <optional>
 #include <string>
@@ -23,7 +21,7 @@ public:
 		std::string user_id;
 		std::string session_id;
 		bool is_guest = false;
-		std::optional<std::string> guest_source; // ゲスト枠を取った接続元 (閉じる・昇格で返す)
+		std::optional<std::string> guest_source; // ゲスト枠を取った接続元 (閉じるときに返す)
 		std::optional<std::string> ip;
 	};
 
@@ -46,14 +44,8 @@ private:
 	/** sessionIsActive: Redis のセッションが同じ利用者のものか。違えば削除して 1008。DB 障害は投げる。 */
 	bool session_is_active();
 
-	/**
-	 * ws/guest.ts handleGuestAuthCommand + handler.ts の昇格。mfa-verify が通れば新しいセッションを作り、
-	 * 同じ接続のまま認証済みにする (authenticated)。失敗は auth_error。
-	 */
+	/** ws/guest.ts handleGuestAuthCommand。どの操作も断る (ログインはパスキーの HTTP だけ)。 */
 	void handle_guest_auth(const core::ws::ClientMessage& msg);
-	Json guest_auth_command(const std::string& action, const Json& payload);
-	/** Node 版は err.message をそのまま返す。ここでは業務エラーの文言だけ返し、DB などの内部の文言は伏せる (PORTING.md §4)。 */
-	std::string guest_error_message(const std::exception& e) const;
 
 	void handle_module_request(const core::ws::ClientMessage& msg);
 	void handle_relay(const core::ws::ClientMessage& msg);
@@ -68,10 +60,8 @@ private:
 
 	boost::asio::steady_timer ping_timer_;
 	boost::asio::steady_timer guest_timer_;
-	// worker の待ち行列の中だけで触る (待ち行列の mutex が順序を作る)。
+	// 開いた後は変えない。guest_source だけは worker の待ち行列の中で返す。
 	Identity id_;
-	// guest_timer_ (タイマーの strand) からも読むので atomic。
-	std::atomic<bool> promoted_{false};
 };
 
 } // namespace cr::app::front

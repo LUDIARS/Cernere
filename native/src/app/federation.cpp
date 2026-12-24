@@ -58,13 +58,12 @@ ServiceSubject require_service_access(io::Database& db, const std::string& user_
 
 std::optional<ServiceIdentity> load_service_identity(io::Database& db, const std::string& user_id) {
 	const ServiceSubject resolved = resolve_service_subject(db, user_id);
-	const auto rows = db.query("SELECT display_name, email, role FROM users WHERE id = $1 LIMIT 1", {resolved.primary_user_id});
+	const auto rows = db.query("SELECT display_name, role FROM users WHERE id = $1 LIMIT 1", {resolved.primary_user_id});
 	if (rows.empty()) return std::nullopt;
 	ServiceIdentity id;
 	id.subject = resolved.subject;
 	id.primary_user_id = resolved.primary_user_id;
 	id.display_name = rows.at(0, "display_name").value_or("");
-	id.email = rows.at(0, "email");
 	id.role = rows.at(0, "role").value_or("general");
 	return id;
 }

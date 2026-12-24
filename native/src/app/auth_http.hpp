@@ -99,4 +99,7 @@ TokenPair generate_token_pair(io::Database& db, const Config& config, const std:
                               const std::optional<Json>& authentication, std::optional<std::int64_t> auth_epoch,
                               const std::optional<std::string>& device_id);
 
+/** 廃止したログイン方法への 410 (retiredLoginResult)。 */
+HttpReply retired_login_result(const std::string& method);
+
 } // namespace cr::app

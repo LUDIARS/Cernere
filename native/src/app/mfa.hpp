@@ -64,12 +64,10 @@ MfaUser load_mfa_user(io::Database& db, const std::string& user_id);
 // ── 経路 ─────────────────────────────────────────────────────
 using MfaComplete = std::function<Json(const MfaUser& user, io::Database& tx, const Json& authentication)>;
 
-/** verifyMfaChallenge。purpose は rest | guest | composite | manage | project-token。 */
+/** verifyMfaChallenge。purpose は composite | manage | project-token。 */
 Json verify_mfa_challenge(MfaDeps& d, const std::string& token, const std::string& method, const std::string& code,
                           const std::string& purpose, const std::optional<std::string>& binding,
                           const std::optional<std::string>& project_key, const MfaComplete& complete);
-/** issueMfaLogin: トークン対と refresh session。 */
-Json issue_mfa_login(MfaDeps& d, const MfaUser& user, io::Database& tx, const Json& authentication);
 
 /** parseMfaInput: 知らない鍵・型違い・長すぎる値は 400 "Invalid MFA request"。 */
 Json parse_mfa_input(const Json& body);

@@ -14,7 +14,7 @@ namespace cr::app::front {
 /** 1 つの要求を経路へ渡す (http_routes.cpp)。upgrade の要求は handle_upgrade へ。 */
 void handle_request(const std::shared_ptr<WsServer::Impl>& server, Request&& request, lapilli::http::Responder responder);
 
-/** WebSocket の upgrade (http_upgrade.cpp)。/auth・/ws/project・/auth/composite-ws だけ。資格情報を worker で確かめてから開く。 */
+/** WebSocket の upgrade (http_upgrade.cpp)。/auth・/ws/project だけ。資格情報を worker で確かめてから開く。 */
 void handle_upgrade(const std::shared_ptr<WsServer::Impl>& server, Request&& request, lapilli::http::Responder responder);
 
 } // namespace cr::app::front

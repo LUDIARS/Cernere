@@ -1,10 +1,9 @@
 // 外部の本人確認を端から端まで (実際の Postgres / Redis、127.0.0.1 の C++ サーバ、外の相手だけは決めた応答):
-// アカウント連携の開始と callback、edge_idp の管理、Cloudflare Access の assertion によるログインと利用者の解決。
-// server/tests/{auth/oauth-link,auth/oauth-state,auth/edge-*,project/edge-bindings-input} の振る舞いを移した。
+// アカウント連携の開始と callback、企業接続の管理とセッション。
+// server/tests/auth/{oauth-link,oauth-state} の振る舞いを移した。Cloudflare Access の assertion だけのログインは無い (PORTING.md §4)。
 
 #include <future>
 
-#include "app/edge_login.hpp"
 #include "app/enterprise_session.hpp"
 #include "app/google_oidc.hpp"
 #include "lapilli/text.hpp"
@@ -20,10 +19,8 @@ namespace {
 
 const std::string carol = "dddddddd-0000-4000-8000-000000000004"; // 有効なパスキーがある
 const std::string hub = "corp-hub";
-const std::string hub_origin = "https://hub.example.test";
 const std::string team = "example.cloudflareaccess.com";
 const std::string cf_certs = "https://" + team + "/cdn-cgi/access/certs";
-const std::string cf_identity = "https://" + team + "/cdn-cgi/access/get-identity";
 const std::string google_certs = "https://www.googleapis.com/oauth2/v3/certs";
 const std::string google_token = "https://oauth2.googleapis.com/token";
 const std::string github_token = "https://github.com/login/oauth/access_token";
@@ -98,51 +95,6 @@ void github_profile(const Json& patch = Json::object()) {
 	world().network.on(github_token, 200, Json{{"access_token", "gho_x"}});
 	world().network.on(github_user, 200, user);
 }
-
-// ── edge ──
-
-Json binding_input(const Json& patch = Json::object()) {
-	Json p{{"projectKey", hub}, {"teamDomain", team}, {"audTags", Json::array({"aud-1"})}, {"allowedEmailDomains", Json::array({"example.co.jp"})},
-	       {"provisioning", "auto"}, {"subjectClaim", "sub"}};
-	p.update(patch);
-	return p;
-}
-
-/** hub の binding を置き直す。 */
-void set_binding(const Json& patch = Json::object()) {
-	auto& w = world();
-	w.db.query("DELETE FROM edge_idp_bindings");
-	w.command(admin, "edge_idp", "register", binding_input(patch), hub);
-	w.network.clear();
-	w.network.on(cf_certs, 200, w.jwks());
-}
-
-Json assertion_claims(const std::string& email, const std::string& subject, const Json& patch = Json::object()) {
-	Json claims{{"iss", "https://" + team}, {"aud", Json::array({"aud-1"})}, {"sub", "cf-" + email}, {"email", email},
-	            {"identity_nonce", app::random_uuid()}, {"custom", Json::object()}};
-	if (!subject.empty()) claims["custom"]["sub"] = subject;
-	claims.update(patch);
-	return claims;
-}
-
-Json edge_login(const Json& claims, const Json& patch = Json::object(), const std::string& project = hub) {
-	auto& w = world();
-	Json payload{{"assertion", w.sign(claims)}, {"client_id", "hub-client"}, {"target", hub_origin}, {"code_challenge", s256(verifier)}};
-	payload.update(patch);
-	app::ProjectCommandContext ctx{project, w.db, w.config, w.projects, w.redis, &w.external};
-	return w.project_dispatcher.dispatch(ctx, "auth", "edge_assertion", payload);
-}
-std::string edge_refusal(const Json& claims, const Json& patch = Json::object()) {
-	return refusal([&] { edge_login(claims, patch); });
-}
-
-std::string user_by_email(const std::string& email) {
-	const auto rows = world().db.query("SELECT id FROM users WHERE lower(email) = $1", {email});
-	return rows.empty() ? "" : *rows.rows[0][0];
-}
-
-/** 許可待ちを通し、同意を不要にする。 */
-void admit(const std::string& email) { world().db.query("UPDATE users SET access_status = 'active' WHERE lower(email) = $1", {email}); }
 
 } // namespace
 
@@ -395,238 +347,35 @@ LAPILLI_TEST("GitHub / Google のログインの入口は廃止の案内だけ�
 	LAPILLI_CHECK_EQ(request(http::verb::post, "/auth/github/callback").status, 404);
 }
 
-LAPILLI_TEST("edge_idp の登録の検査と保存は Node 版と同じ") {
+LAPILLI_TEST("Cloudflare Access の assertion だけではログインできず、設定の口も無い") {
 	auto& w = world();
-	for (const auto& sample : test::external_data().at("inputs")) {
-		w.db.query("DELETE FROM edge_idp_bindings");
-		const auto& payload = sample.at("payload");
-		const bool keyed = payload.contains("projectKey") && payload.at("projectKey").is_string();
-		if (!keyed) continue; // 確認 (proof) の対象が決まらないので、入力の検査より先に断る
-		Json made;
-		const auto refused = refusal([&] { made = w.command(admin, "edge_idp", "register", payload,
-		                                                      lapilli::text::js_trim(payload.at("projectKey").get<std::string>())); });
-		if (sample.contains("error")) {
-			LAPILLI_CHECK_EQ(refused, "400 " + sample.at("error").get<std::string>());
-			continue;
-		}
-		LAPILLI_CHECK_EQ(refused, std::string("ok"));
-		for (const auto& [key, value] : sample.at("value").items()) LAPILLI_CHECK(made.at(key) == value);
-		LAPILLI_CHECK(made.at("isActive") == true && made.at("provider") == "cf_access");
-	}
-}
-
-LAPILLI_TEST("edge_idp は管理者だけが、操作ごとの確認を付けて変えられる") {
-	auto& w = world();
-	set_binding();
-	LAPILLI_CHECK_EQ(refusal([&] { w.command(alice, "edge_idp", "list", Json::object()); }), std::string("403 System admin required"));
-	LAPILLI_CHECK_EQ(refusal([&] { w.command(admin, "edge_idp", "disable", Json{{"projectKey", hub}}); }).substr(0, 4), std::string("403 "));
-	LAPILLI_CHECK_EQ(refusal([&] { w.command(admin, "edge_idp", "nope", Json::object()); }), std::string("400 Unknown edge_idp action: nope"));
-	LAPILLI_CHECK_EQ(refusal([&] { w.command(admin, "edge_idp", "register", binding_input(), hub); }),
-	                 "409 binding already exists for project " + hub);
-	const auto updated = w.command(admin, "edge_idp", "update", Json{{"projectKey", hub}, {"provisioning", "link_only"}, {"subjectClaim", nullptr}}, hub);
-	LAPILLI_CHECK(updated.at("provisioning") == "link_only" && updated.at("subjectClaim").is_null() && updated.at("audTags") == Json::array({"aud-1"}));
-	LAPILLI_CHECK_EQ(refusal([&] { w.command(admin, "edge_idp", "update", Json{{"projectKey", hub}, {"teamDomain", "evil.example"}}, hub); }),
-	                 std::string("400 teamDomain must be <team>.cloudflareaccess.com"));
-	LAPILLI_CHECK_EQ(refusal([&] { w.command(admin, "edge_idp", "enable", Json{{"projectKey", "missing"}}, "missing"); }),
-	                 std::string("404 binding not found for project missing"));
-	LAPILLI_CHECK(w.command(admin, "edge_idp", "disable", Json{{"projectKey", hub}}, hub).at("isActive") == false);
-	LAPILLI_CHECK_EQ(edge_refusal(assertion_claims("a@example.co.jp", "s")), std::string("401 edge_assertion_rejected: no_binding"));
-	LAPILLI_CHECK(w.command(admin, "edge_idp", "enable", Json{{"projectKey", hub}}, hub).at("isActive") == true);
-	LAPILLI_CHECK_EQ(w.command(admin, "edge_idp", "list", Json::object()).size(), std::size_t{1});
-}
-
-LAPILLI_TEST("assertion で初めて来た人は許可待ちになり、許可と同意のあとに authCode を受け取る") {
-	auto& w = world();
-	set_binding();
-	w.network.on(cf_identity, 200, Json{{"email", "Taro@example.co.jp"}, {"name", "山田 太郎"}, {"user_uuid", "u-1"}, {"idp", Json{{"type", "google"}}},
-	                                    {"groups", Json::array({Json{{"id", "g1"}, {"name", "Dev"}}})}});
-	const auto claims = assertion_claims("Taro@example.co.jp", "sub-taro");
-	const Json with_cookie{{"cfAuthorization", "cookie-1"}, {"returnTo", hub_origin + "/after?x=1#frag"}};
-	// 登録の許可が下りるまでは authCode を出さない。理由の中身はサービスへ返さない。
-	LAPILLI_CHECK_EQ(edge_refusal(claims, with_cookie), std::string("401 edge_assertion_rejected: internal"));
-	const auto user = user_by_email("taro@example.co.jp");
-	LAPILLI_CHECK_EQ(w.column(user, "login") + "/" + w.column(user, "display_name") + "/" + w.column(user, "display_name_source") + "/" + w.column(user, "access_status"),
-	                 std::string("taro/山田 太郎/idp/pending"));
-	admit("taro@example.co.jp");
-
-	const auto blocked = edge_login(claims, with_cookie);
-	LAPILLI_CHECK(blocked.at("consentRequired") == true);
-	const auto consent = blocked.at("consentUrl").get<std::string>();
-	LAPILLI_CHECK(consent.starts_with(frontend + "/consent?ticket="));
-	const auto ticket = consent.substr(consent.find('=') + 1);
-	const auto decided = request(http::verb::post, "/api/consent/decide", {{"Authorization", "Bearer " + w.token_for(user)}, {"Content-Type", "application/json"}},
-	                             lapilli::json::stringify(Json{{"ticket", ticket}, {"decision", "grant"}, {"recommended", Json::array({"profile.read:bio"})}}));
-	// 同意の画面へは authCode を渡さず、戻す先だけを渡す。
-	LAPILLI_CHECK_EQ(decided.status, 200);
-	LAPILLI_CHECK_EQ(lapilli::json::stringify(decided.body), R"({"kind":"redirect","url":")" + hub_origin + R"(/after?x=1"})");
-
-	const auto done = edge_login(claims, with_cookie);
-	LAPILLI_CHECK(done.at("groups") == Json::array({Json{{"id", "g1"}, {"name", "Dev"}}}));
-	const auto code = app::consume_auth_code(w.redis, done.at("authCode").get<std::string>(), {"service", hub, "", verifier});
-	LAPILLI_CHECK(code && code->at("subject").at("sub") == user && !code->at("subject").contains("authentication"));
-	LAPILLI_CHECK_EQ(w.db.query("SELECT 1 FROM project_data_corp_hub WHERE user_id = $1", {user}).size(), std::size_t{1});
-	LAPILLI_CHECK(!w.column(user, "last_login_at").empty());
-	// 同じ identity_nonce の間は、問い合わせ直さない。鍵も取り直さない。
-	LAPILLI_CHECK_EQ(w.network.count(cf_identity), std::size_t{1});
-	LAPILLI_CHECK_EQ(w.db.query("SELECT 1 FROM users WHERE lower(email) = 'taro@example.co.jp'").size(), std::size_t{1});
-}
-
-LAPILLI_TEST("戻す先は登録した origin の内側だけ") {
-	auto& w = world();
-	set_binding();
-	w.db.query("INSERT INTO users (id, login, display_name, email, role, access_status) VALUES (gen_random_uuid(), 'ret', 'ret', 'ret@example.co.jp', 'general', 'active')");
-	const auto destination = [&](const Json& patch) {
-		const auto url = edge_login(assertion_claims("ret@example.co.jp", ""), patch).at("consentUrl").get<std::string>();
-		const auto record = lapilli::json::parse(*w.redis.get("consent-ticket:" + s256(url.substr(url.find('=') + 1))));
-		LAPILLI_CHECK(record.at("deliverAuthCode") == false && record.at("channel") == "service");
-		return lapilli::json::stringify(record.at("continuation"));
-	};
-	LAPILLI_CHECK_EQ(destination(Json::object()), R"({"kind":"redirect","url":")" + hub_origin + R"(/"})");
-	LAPILLI_CHECK_EQ(destination(Json{{"returnTo", "https://evil.example/x"}}), std::string("null"));
-	LAPILLI_CHECK_EQ(destination(Json{{"returnTo", "https://u@hub.example.test/x"}}), std::string("null"));
-	LAPILLI_CHECK_EQ(destination(Json{{"returnTo", "javascript:alert(1)"}}), std::string("null"));
-}
-
-LAPILLI_TEST("認可の宛先と PKCE は assertion を見る前に確かめる") {
-	set_binding();
-	const auto claims = assertion_claims("x@example.co.jp", "");
-	LAPILLI_CHECK_EQ(edge_refusal(claims, Json{{"assertion", ""}}), std::string("400 Missing or invalid field: assertion"));
-	LAPILLI_CHECK_EQ(edge_refusal(claims, Json{{"code_challenge", "x"}}), std::string("400 S256 code_challenge is required"));
-	LAPILLI_CHECK_EQ(edge_refusal(claims, Json{{"target", ""}}), std::string("400 client_id and target are required"));
-	LAPILLI_CHECK_EQ(edge_refusal(claims, Json{{"target", "https://evil.example"}}), std::string("401 Invalid Composite destination"));
-	LAPILLI_CHECK_EQ(edge_refusal(claims, Json{{"client_id", "other-client"}}), std::string("401 Invalid Composite destination"));
-	LAPILLI_CHECK_EQ(edge_refusal(claims, Json{{"code_audience", "kiosk"}}), std::string("400 Invalid authorization code audience"));
-	LAPILLI_CHECK(world().network.sent().empty());
-	LAPILLI_CHECK_EQ(user_by_email("x@example.co.jp"), std::string());
-}
-
-LAPILLI_TEST("利用者の解決: 作り方の設定・メールの大文字・subject とメールの追従") {
-	auto& w = world();
-	w.db.query("INSERT INTO users (id, login, display_name, email, role, access_status) VALUES ('11111111-0000-4000-8000-000000000001', 'Hana', '花', 'Hana@Example.co.jp', 'general', 'active')");
-	const std::string hana = "11111111-0000-4000-8000-000000000001";
-	set_binding(Json{{"provisioning", "invite_only"}});
-	LAPILLI_CHECK_EQ(edge_refusal(assertion_claims("hana@example.co.jp", "sub-hana")), std::string("401 edge_assertion_rejected: not_provisioned"));
-	set_binding(Json{{"provisioning", "link_only"}});
-	LAPILLI_CHECK_EQ(edge_refusal(assertion_claims("new@example.co.jp", "sub-new")), std::string("401 edge_assertion_rejected: not_provisioned"));
-	LAPILLI_CHECK_EQ(user_by_email("new@example.co.jp"), std::string());
-	// 本人が決めた名前は、IdP の名前で上書きしない。
-	Json claims = assertion_claims("hana@example.co.jp", "sub-hana");
-	claims["custom"]["name"] = "IdP の名前";
-	LAPILLI_CHECK(edge_login(claims).at("consentRequired") == true);
-	LAPILLI_CHECK_EQ(w.column(hana, "display_name"), std::string("花"));
-
-	// subject が同じなら、メールの変更に追従する。
-	LAPILLI_CHECK(edge_login(assertion_claims("hanako@example.co.jp", "sub-hana")).at("consentRequired") == true);
-	LAPILLI_CHECK_EQ(w.column(hana, "email"), std::string("hanako@example.co.jp"));
-	// subject が変わっていても、メールが同じなら同じ人。
-	LAPILLI_CHECK(edge_login(assertion_claims("hanako@example.co.jp", "sub-hana-2")).at("consentRequired") == true);
-	auto rows = w.db.query("SELECT idp_subject, email FROM edge_identities WHERE user_id = $1", {hana});
-	LAPILLI_CHECK(rows.size() == 1 && rows.at(0, "idp_subject") == "sub-hana-2" && rows.at(0, "email") == "hanako@example.co.jp");
-	// 新しいメールが別の人のものなら、何も変えずに断る。
-	w.db.query("INSERT INTO users (id, login, display_name, email, role, access_status) VALUES (gen_random_uuid(), 'taken', 't', 'Taken@example.co.jp', 'general', 'active')");
-	LAPILLI_CHECK_EQ(edge_refusal(assertion_claims("taken@example.co.jp", "sub-hana-2")), std::string("401 edge_assertion_rejected: email_conflict"));
-	LAPILLI_CHECK_EQ(w.column(hana, "email"), std::string("hanako@example.co.jp"));
-
-	// 名前が埋まっていれば番号を付け、使えない文字は落とす。
-	set_binding();
-	edge_refusal(assertion_claims("ta+ken@example.co.jp", ""));
-	LAPILLI_CHECK_EQ(w.column(user_by_email("ta+ken@example.co.jp"), "login") + "/" + w.column(user_by_email("ta+ken@example.co.jp"), "display_name"),
-	                 std::string("taken1/ta+ken"));
-}
-
-LAPILLI_TEST("同じ人の初回が同時に届いても、アカウントは 1 つ") {
-	auto& w = world();
-	set_binding();
-	std::vector<std::future<std::string>> runs;
-	for (int i = 0; i < 6; ++i) runs.push_back(std::async(std::launch::async, [] { return edge_refusal(assertion_claims("both@example.co.jp", "sub-both")); }));
-	for (auto& run : runs) LAPILLI_CHECK_EQ(run.get(), std::string("401 edge_assertion_rejected: internal")); // 許可待ち
-	LAPILLI_CHECK_EQ(w.db.query("SELECT 1 FROM users WHERE email = 'both@example.co.jp'").size(), std::size_t{1});
-	LAPILLI_CHECK_EQ(w.db.query("SELECT 1 FROM edge_identities WHERE email = 'both@example.co.jp'").size(), std::size_t{1});
-}
-
-LAPILLI_TEST("判定できない・まだ作っていない確認・企業接続の project は通さない") {
-	auto& w = world();
-	set_binding();
-	w.network.on(cf_identity, 200, Json{{"email", "someone@example.co.jp"}});
-	LAPILLI_CHECK_EQ(edge_refusal(assertion_claims("mix@example.co.jp", ""), Json{{"cfAuthorization", "c"}}), std::string("401 edge_assertion_rejected: identity_mismatch"));
-	LAPILLI_CHECK_EQ(user_by_email("mix@example.co.jp"), std::string());
-	set_binding(Json{{"requireDeviceCheck", true}});
-	LAPILLI_CHECK_EQ(edge_refusal(assertion_claims("mix@example.co.jp", "")), std::string("401 edge_assertion_rejected: device_check_required"));
-	set_binding();
-	w.db.query("UPDATE edge_idp_bindings SET admin_groups = '[\"ops\"]'");
-	LAPILLI_CHECK_EQ(edge_refusal(assertion_claims("mix@example.co.jp", "")), std::string("401 edge_assertion_rejected: role_mapping_unsupported"));
-	set_binding();
-	LAPILLI_CHECK_EQ(edge_refusal(assertion_claims("mix@evil.example", "")), std::string("401 edge_assertion_rejected: domain"));
-	// 1 人 5 分に 30 回まで。
-	std::string last;
-	for (int i = 0; i < 31; ++i) last = edge_refusal(assertion_claims("many@example.co.jp", ""));
-	LAPILLI_CHECK_EQ(last, std::string("401 edge_assertion_rejected: rate_limited"));
-
-	const std::string org = "0f0f0f0f-0000-4000-8000-000000000009";
-	w.db.query("INSERT INTO organizations (id, name, slug, created_by) VALUES ($1, 'Org', 'org', $2)", {org, admin});
-	w.db.query("INSERT INTO oidc_clients (client_id, client_secret_hash, name, redirect_uris) VALUES ('oidc-hub', 'x', 'Hub', '[]'::jsonb)");
-	w.db.query("INSERT INTO enterprise_connections (project_key, organization_id, oidc_client_id, team_domain, audience, require_mfa, max_authentication_age, "
-	           "max_session_seconds, is_active, revision) VALUES ($1, $2, 'oidc-hub', $3, repeat('a', 64), true, 3600, 3600, false, gen_random_uuid())", {hub, org, team});
-	LAPILLI_CHECK_EQ(edge_refusal(assertion_claims("mix@example.co.jp", "")), std::string("403 Use enterprise.login for this application"));
-	w.db.query("DELETE FROM enterprise_connections");
-}
-
-LAPILLI_TEST("get-identity の応答の読み方・保存の形・cookie の検査は Node 版と同じ") {
-	auto& w = world();
-	const auto run = [&](const std::optional<std::string>& nonce, const std::string& cookie) {
-		return app::edge::fetch_identity(w.external, w.redis, team, nonce, cookie);
-	};
-	for (const auto& sample : test::external_data().at("identities")) {
-		w.network.clear();
-		w.network.on(cf_identity, 200, sample.at("raw"));
-		w.redis.del({"edge:identity:" + team + ":nonce-1"});
-		LAPILLI_CHECK_EQ(lapilli::json::stringify(run("nonce-1", "cookie")), lapilli::json::stringify(sample.at("value")));
-		for (const auto& [key, value] : sample.at("stored").items()) LAPILLI_CHECK_EQ(w.redis.get(key).value_or(""), value.get<std::string>());
-		LAPILLI_CHECK_EQ(lapilli::json::stringify(run("nonce-1", "cookie")), lapilli::json::stringify(sample.at("value")));
-		LAPILLI_CHECK_EQ(w.network.sent().size(), std::size_t{1});
-	}
-	for (const auto& sample : test::external_data().at("cookies")) {
-		w.network.clear();
-		w.network.on(cf_identity, 200, Json::object());
-		run(std::nullopt, sample.at("value").get<std::string>());
-		const auto sent = w.network.sent();
-		LAPILLI_CHECK_EQ(sent.empty(), sample.at("sent").is_null());
-		if (!sent.empty()) {
-			LAPILLI_CHECK_EQ(sent[0].url, sample.at("sent").at(0).get<std::string>());
-			LAPILLI_CHECK_EQ(sent[0].headers.back().second, sample.at("sent").at(1).get<std::string>());
-		}
-	}
+	// 前に登録された設定と対応付けが DB に残っていても使わない。値は書き換えない。
+	w.db.query("INSERT INTO edge_idp_bindings (project_key, provider, team_domain, aud_tags, allowed_email_domains, provisioning) "
+	           "VALUES ($1, 'cf_access', $2, '[\"aud-1\"]', '[\"example.co.jp\"]', 'auto')", {hub, team});
+	w.db.query("INSERT INTO edge_identities (id, provider, team_domain, email, user_id) VALUES (gen_random_uuid(), 'cf_access', $1, 'alice@example.co.jp', $2)",
+	           {team, alice});
 	w.network.clear();
-	w.network.on(cf_identity, 403, Json::object());
-	LAPILLI_CHECK(run("nonce-2", "cookie").is_null() && !w.redis.get("edge:identity:" + team + ":nonce-2"));
-}
-
-LAPILLI_TEST("来なくなった人の一覧と、メールを復唱させる削除") {
-	auto& w = world();
-	const std::string old = "22222222-0000-4000-8000-000000000002";
-	w.db.query("INSERT INTO users (id, login, display_name, email, role, access_status) VALUES ($1, 'old', 'Old', 'Old@example.co.jp', 'general', 'active')", {old});
-	w.db.query("INSERT INTO edge_identities (id, provider, team_domain, email, user_id, last_seen_at) VALUES (gen_random_uuid(), 'cf_access', $1, 'old@example.co.jp', $2, now() - interval '100 days')",
-	           {team, old});
-	const auto stale = [&](const Json& p) { return w.command(admin, "edge_idp", "stale_identities", p); };
-	auto listed = stale(Json::object());
-	LAPILLI_CHECK(listed.at("days") == 90 && listed.at("items").size() == 1);
-	LAPILLI_CHECK(listed.at("items").at(0).at("userId") == old && listed.at("items").at(0).at("daysSinceSeen") == 100 && listed.at("items").at(0).at("displayName") == "Old");
-	LAPILLI_CHECK(stale(Json{{"days", 101}}).at("items").empty());
-	for (const auto& days : {Json(0), Json(1.5), Json(3651), Json(nullptr), Json("90")}) {
-		LAPILLI_CHECK_EQ(refusal([&] { stale(Json{{"days", days}}); }), std::string("400 days must be an integer between 1 and 3650"));
-	}
-	const auto purge = [&](const std::string& user, const std::string& email) {
-		return refusal([&] { w.command(admin, "edge_idp", "purge_user", Json{{"userId", user}, {"confirmEmail", email}}, user); });
+	w.network.on(cf_certs, 200, w.jwks());
+	const auto users = w.db.query("SELECT 1 FROM users").size();
+	const Json claims{{"iss", "https://" + team}, {"aud", Json::array({"aud-1"})}, {"sub", "cf-alice"}, {"email", "alice@example.co.jp"}};
+	const Json payload{{"assertion", w.sign(claims)}, {"client_id", "hub-client"}, {"target", "https://hub.example.test"},
+	                   {"code_challenge", std::string(43, 'c')}};
+	const auto project = [&](const std::string& action) {
+		app::ProjectCommandContext ctx{hub, w.db, w.config, w.projects, w.redis, &w.external};
+		return refusal([&] { w.project_dispatcher.dispatch(ctx, "auth", action, payload); });
 	};
-	LAPILLI_CHECK_EQ(refusal([&] { w.command(admin, "edge_idp", "purge_user", Json{{"userId", old}, {"confirmEmail", "old@example.co.jp"}}); }).substr(0, 4), std::string("403 "));
-	LAPILLI_CHECK_EQ(purge(old, "other@example.co.jp"), std::string("400 confirmEmail does not match the target user"));
-	LAPILLI_CHECK_EQ(purge("33333333-0000-4000-8000-000000000003", "x@example.co.jp"), std::string("404 User not found"));
-	w.db.query("INSERT INTO organizations (id, name, slug, created_by) VALUES ('44444444-0000-4000-8000-000000000004', 'Old', 'old-org', $1)", {old});
-	LAPILLI_CHECK_EQ(purge(old, "old@example.co.jp"), std::string("409 owns_organizations: transfer ownership first (44444444-0000-4000-8000-000000000004)"));
-	w.db.query("DELETE FROM organizations WHERE slug = 'old-org'");
-	LAPILLI_CHECK_EQ(purge(old, " OLD@example.co.jp "), std::string("ok"));
-	LAPILLI_CHECK_EQ(w.column(old, "id"), std::string("(gone)"));
-	LAPILLI_CHECK(w.db.query("SELECT 1 FROM edge_identities WHERE email = 'old@example.co.jp'").empty());
+	const std::string retired = "410 This sign-in method has been retired. Sign in with a passkey. ";
+	LAPILLI_CHECK_EQ(project("edge_assertion"), retired + "(cloudflare_access)");
+	LAPILLI_CHECK_EQ(project("mfa-verify"), retired + "(mfa)");
+	LAPILLI_CHECK_EQ(project("login"), retired + "(password)");
+	LAPILLI_CHECK(w.network.sent().empty());
+	LAPILLI_CHECK_EQ(w.db.query("SELECT 1 FROM users").size(), users);
+	for (const char* action : {"list", "register", "update", "enable", "disable", "stale_identities", "purge_user"}) {
+		const auto refused = refusal([&] { w.command(admin, "edge_idp", action, Json{{"projectKey", hub}}); });
+		LAPILLI_CHECK_EQ(refused.substr(0, 4), std::string("400 "));
+	}
+	LAPILLI_CHECK_EQ(w.db.query("SELECT 1 FROM edge_idp_bindings WHERE is_active").size(), std::size_t{1});
+	LAPILLI_CHECK_EQ(w.db.query("SELECT 1 FROM edge_identities").size(), std::size_t{1});
 }
 
 // ── 企業認証 ──

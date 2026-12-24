@@ -426,7 +426,7 @@ LAPILLI_TEST("me (POST and GET): account flags, effective role and passkeys") {
 		LAPILLI_CHECK_EQ(r.status, 200);
 		LAPILLI_CHECK_EQ(r.body.dump(),
 		                 std::string(R"({"id":")") + user_a +
-		                     R"(","name":"alice","email":"alice@example.com","role":"general","hasGoogleAuth":false,"hasGitHubAuth":true,)"
+		                     R"(","name":"alice","email":null,"role":"general","hasGoogleAuth":false,"hasGitHubAuth":true,)"
 		                     R"("hasDiscordAuth":false,"discordUsername":null,"hasPassword":false,"hasPasskey":true,"googleScopes":["openid"]})");
 		// 失効したトークン (auth_epoch が違う)。
 		r = use_get ? get("/api/auth/me", "Bearer " + world().token_for(user_a, 9)) : post("/api/auth/me", "", "Bearer " + world().token_for(user_a, 9));
@@ -451,7 +451,7 @@ LAPILLI_TEST("verify: project token, user token (federation subject), invalid") 
 	// 連携した端末のトークン → 連携番号 (user_a) と主の名前。
 	r = post("/api/auth/verify", "{\"token\":\"" + world().token_for(user_f) + "\"}");
 	LAPILLI_CHECK_EQ(r.body.dump(),
-	                 std::string(R"({"valid":true,"tokenType":"user","user":{"id":")") + user_a + R"(","name":"alice","email":"alice@example.com","role":"general"}})");
+	                 std::string(R"({"valid":true,"tokenType":"user","user":{"id":")") + user_a + R"(","name":"alice","email":null,"role":"general"}})");
 	r = post("/api/auth/verify", "{\"token\":\"" + world().token_for(user_b) + "\"}");
 	LAPILLI_CHECK_EQ(r.body["user"]["id"].get<std::string>(), user_b);
 	LAPILLI_CHECK(r.body["user"]["email"].is_null());
@@ -694,6 +694,8 @@ LAPILLI_TEST("exchange/self: Cernere's own origin exchanges a cernere code once 
 	auto& w = world();
 	const std::string origin = "http://localhost:5173";
 	Json binding = Json{{"audience", "cernere"}, {"origin", origin}, {"codeChallenge", pkce_challenge(pkce_verifier)}};
+	// 保存されたメールアドレスがあっても、応答の欄は空。
+	w.db.query("UPDATE users SET email = 'bob@example.com' WHERE id = $1", {user_b});
 	const std::string code = app::issue_auth_code(w.redis, binding, w.subject_of(user_b));
 	const std::string body = Json{{"code", code}, {"code_verifier", pkce_verifier}}.dump();
 	// 他の origin・origin なしは 401 (code はまだ使われない)。
@@ -705,6 +707,7 @@ LAPILLI_TEST("exchange/self: Cernere's own origin exchanges a cernere code once 
 	LAPILLI_CHECK_EQ(r.status, 200);
 	LAPILLI_CHECK(r.body["user"]["id"] == user_b);
 	LAPILLI_CHECK(r.body["user"]["role"] == "general");
+	LAPILLI_CHECK(r.body["user"].contains("email") && r.body["user"]["email"].is_null());
 	LAPILLI_CHECK(r.body["refreshToken"].is_string());
 	LAPILLI_CHECK_EQ(std::string(r.raw[http::field::cache_control]), std::string("no-store"));
 	const auto claims = core::jwt::verify_hs256(r.body["accessToken"].get<std::string>(), w.config.jwt_secret, core::now_ms() / 1000);
@@ -865,57 +868,60 @@ LAPILLI_TEST("mfa: status without mail fields, password re-authentication, TOTP 
 	LAPILLI_CHECK_EQ(r.status, 200);
 	LAPILLI_CHECK(!r.body["managementToken"].get<std::string>().empty());
 
-	// REST の verify: TOTP でトークン対。使った step は 2 度目に通らない。
-	const app::MfaUser mu = app::load_mfa_user(w.db, user_m);
-	Json record = Json{{"userId", user_m}, {"snapshot", app::mfa_snapshot(mu)}, {"purpose", "rest"}, {"binding", nullptr},
-	                   {"projectKey", nullptr}, {"mfaRevision", mu.mfa_revision}, {"onsite", nullptr}};
-	const std::string rest = app::issue_mfa_ticket(w.redis, record);
-	r = mfa("verify", Json{{"mfaToken", rest}, {"method", "totp"}, {"code", app::totp_code_at(secret, step)}});
+	// 使った step は 2 度目に通らない。
+	r = mfa("manage/begin", Json{{"password", "mona-password"}}, token2);
+	const std::string again = r.body["mfaToken"].get<std::string>();
+	r = mfa("manage/verify", Json{{"mfaToken", again}, {"method", "totp"}, {"code", app::totp_code_at(secret, step)}}, token2);
 	LAPILLI_CHECK_EQ(r.status, 401);
 	LAPILLI_CHECK_EQ(error_of(r), std::string("Invalid or already used Authenticator code. Wait for the next code."));
-	r = mfa("verify", Json{{"mfaToken", rest}, {"method", "totp"}, {"code", app::totp_code_at(secret, step + 1)}});
-	LAPILLI_CHECK_EQ(r.status, 200);
-	LAPILLI_CHECK(r.body["userId"] == user_m);
-	LAPILLI_CHECK(r.body["user"]["email"] == "mona@example.com");
-	LAPILLI_CHECK(r.body["authEpoch"] == 0);
-	const auto claims = core::jwt::verify_hs256(r.body["accessToken"].get<std::string>(), w.config.jwt_secret, core::now_ms() / 1000);
-	LAPILLI_CHECK(claims["authentication"]["amr"] == Json::array({"pwd", "otp", "mfa"}));
-	LAPILLI_CHECK(claims["authentication"]["revision"] == 1);
-	LAPILLI_CHECK_EQ(post("/api/auth/refresh", Json{{"refreshToken", r.body["refreshToken"]}}.dump()).status, 200);
-	LAPILLI_CHECK_EQ(mfa("verify", Json{{"mfaToken", rest}, {"method", "totp"}, {"code", app::totp_code_at(secret, step + 1)}}).status, 401);
+
+	// MFA のコードはログインに使えない。券と番号が正しくてもトークンは出ない。
+	const app::MfaUser mu = app::load_mfa_user(w.db, user_m);
+	const std::string rest = app::issue_mfa_ticket(w.redis, Json{{"userId", user_m}, {"snapshot", app::mfa_snapshot(mu)}, {"purpose", "rest"},
+	                                                             {"binding", nullptr}, {"projectKey", nullptr},
+	                                                             {"mfaRevision", mu.mfa_revision}, {"onsite", nullptr}});
+	for (const char* path : {"/api/auth/mfa/verify", "/api/auth/composite/mfa-verify"}) {
+		r = post(path, Json{{"mfaToken", rest}, {"method", "totp"}, {"code", app::totp_code_at(secret, step + 1)}}.dump());
+		LAPILLI_CHECK_EQ(r.status, 410);
+		LAPILLI_CHECK(r.body == Json({{"error", "login_method_retired"}, {"method", "mfa"},
+		                              {"message", "This sign-in method has been retired. Sign in with a passkey."}}));
+	}
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM refresh_sessions WHERE user_id = $1", {user_m}).empty());
 }
 
 LAPILLI_TEST("mfa: attempt limits, malformed requests, settings change invalidates tickets, non-onsite ticket is 400 and invalid proof is 403") {
 	auto& w = world();
 	const app::MfaUser mu = app::load_mfa_user(w.db, user_m);
-	Json record = Json{{"userId", user_m}, {"snapshot", app::mfa_snapshot(mu)}, {"purpose", "rest"}, {"binding", nullptr},
+	const std::string token = current_token(user_m);
+	const auto verify = [&token](const Json& body) { return mfa("manage/verify", body, token); };
+	Json record = Json{{"userId", user_m}, {"snapshot", app::mfa_snapshot(mu)}, {"purpose", "manage"}, {"binding", app::http_action_binding(token.substr(7))},
 	                   {"projectKey", nullptr}, {"mfaRevision", mu.mfa_revision}, {"onsite", nullptr}};
 	// 1 枚の券で間違えられるのは 5 回まで。
 	const std::string t = app::issue_mfa_ticket(w.redis, record);
 	int unauthorized = 0;
 	for (int i = 0; i < 5; ++i) {
-		if (mfa("verify", Json{{"mfaToken", t}, {"method", "totp"}, {"code", "999999"}}).status == 401) ++unauthorized;
+		if (verify(Json{{"mfaToken", t}, {"method", "totp"}, {"code", "999999"}}).status == 401) ++unauthorized;
 	}
 	LAPILLI_CHECK_EQ(unauthorized, 5);
-	auto r = mfa("verify", Json{{"mfaToken", t}, {"method", "totp"}, {"code", "999999"}});
+	auto r = verify(Json{{"mfaToken", t}, {"method", "totp"}, {"code", "999999"}});
 	LAPILLI_CHECK_EQ(r.status, 429);
 	LAPILLI_CHECK_EQ(error_of(r), std::string("MFA attempt limit reached. Please wait before retrying."));
 
 	// 形の誤り。
-	LAPILLI_CHECK_EQ(error_of(post("/api/auth/mfa/verify", "{nope")), std::string("Invalid JSON"));
-	LAPILLI_CHECK_EQ(error_of(mfa("verify", Json{{"mfaToken", t}, {"extra", true}})), std::string("Invalid MFA request"));
-	LAPILLI_CHECK_EQ(error_of(mfa("verify", Json{{"mfaToken", t}})), std::string("MFA method is required"));
-	LAPILLI_CHECK_EQ(error_of(mfa("verify", Json{{"mfaToken", "mfa_short"}, {"method", "totp"}})), std::string("MFA challenge is invalid or expired"));
+	LAPILLI_CHECK_EQ(error_of(post("/api/auth/mfa/manage/verify", "{nope")), std::string("Invalid JSON"));
+	LAPILLI_CHECK_EQ(error_of(verify(Json{{"mfaToken", t}, {"extra", true}})), std::string("Invalid MFA request"));
+	LAPILLI_CHECK_EQ(error_of(verify(Json{{"mfaToken", t}})), std::string("MFA method is required"));
+	LAPILLI_CHECK_EQ(error_of(verify(Json{{"mfaToken", "mfa_short"}, {"method", "totp"}})), std::string("MFA challenge is invalid or expired"));
 	LAPILLI_CHECK_EQ(post("/api/auth/mfa/nope", "{}").status, 404);
 	// 中身の壊れた券は 401。
 	const std::string broken = "mfa_" + std::string(43, 'B');
 	w.redis.set_ex("mfa-ticket:" + lapilli::crypto::sha256_hex(broken), R"({"userId":"x"})", 60);
-	LAPILLI_CHECK_EQ(error_of(mfa("verify", Json{{"mfaToken", broken}, {"method", "totp"}, {"code", "123456"}})), std::string("MFA challenge is invalid"));
+	LAPILLI_CHECK_EQ(error_of(verify(Json{{"mfaToken", broken}, {"method", "totp"}, {"code", "123456"}})), std::string("MFA challenge is invalid"));
 
 	// 券を出した後に設定が変わったら 409。
 	const std::string t2 = app::issue_mfa_ticket(w.redis, record);
 	w.db.query("UPDATE users SET email = 'mona2@example.com' WHERE id = $1", {user_m});
-	r = mfa("verify", Json{{"mfaToken", t2}, {"method", "totp"}, {"code", "123456"}});
+	r = verify(Json{{"mfaToken", t2}, {"method", "totp"}, {"code", "123456"}});
 	LAPILLI_CHECK_EQ(r.status, 409);
 	LAPILLI_CHECK_EQ(error_of(r), std::string("Authentication settings changed. Start again."));
 	w.db.query("UPDATE users SET email = 'mona@example.com' WHERE id = $1", {user_m});
@@ -1016,6 +1022,8 @@ LAPILLI_TEST("WebAuthn HTTP: register, action, MFA, self login and destination b
 	auto logged = post("/api/auth/passkey/login-finish", body);
 	LAPILLI_CHECK(logged.status == 200 && !w.redis.get(key));
 	LAPILLI_CHECK(logged.body.at("user").at("id").get<std::string>() == user_b && logged.body.contains("refreshToken"));
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users WHERE id=$1 AND email IS NOT NULL", {user_b}).size() == 1 &&
+	              logged.body.at("user").at("email").is_null());
 	LAPILLI_CHECK(get("/api/auth/me", "Bearer " + logged.body.at("accessToken").get<std::string>()).status == 200);
 	auto keys = post("/api/auth/passkey/list", "{}", token).body.at("items");
 	LAPILLI_CHECK(keys.size() == 2);
@@ -1257,7 +1265,7 @@ LAPILLI_TEST("pairing: claim, candidate, approval with proof and one-time promot
 	LAPILLI_CHECK(rotate(current, rotation).body.at("code") == "DEVICE_CREDENTIAL_REVOKED");
 }
 
-LAPILLI_TEST("device: Origin, rotation header and missing credential; composite MFA requires a trusted origin") {
+LAPILLI_TEST("device: Origin, rotation header and missing credential; composite MFA is retired") {
 	const std::string path = "/api/auth/device/session", origin = "http://localhost:5173";
 	LAPILLI_CHECK(post(path, "{}").status == 403);
 	LAPILLI_CHECK(request(http::verb::post, path, "{}", "", "https://example.org").status == 403);
@@ -1268,7 +1276,7 @@ LAPILLI_TEST("device: Origin, rotation header and missing credential; composite 
 	              missing.raw[http::field::set_cookie].empty());
 	LAPILLI_CHECK(post("/api/auth/device/revoke", "{}").status == 403);
 	LAPILLI_CHECK(post("/api/auth/composite/login", "{}").status == 410);
-	LAPILLI_CHECK(post("/api/auth/composite/mfa-verify", "{}").status == 401);
+	LAPILLI_CHECK(post("/api/auth/composite/mfa-verify", "{}").status == 410);
 	LAPILLI_CHECK(post("/api/auth/composite/mfa-send-code", "{}").status == 404);
 }
 
@@ -1554,67 +1562,6 @@ LAPILLI_TEST("federation: two account proofs, one-time claim, revision, handoff 
 	LAPILLI_CHECK(call(b, "remove", remove, "remove", fid + ":" + a).body.at("federationId").is_null());
 	LAPILLI_CHECK(call(a, "describe", Json::object()).body.at("members").empty());
 	LAPILLI_CHECK(w.db.query("SELECT 1 FROM account_federation_events WHERE federation_id=$1", {fid}).size() == 4);
-}
-
-LAPILLI_TEST("public composite MFA: origin, purpose, expiry, TOTP, session scope and one-time consumption") {
-	auto &w = world();
-	auto uid = app::random_uuid(), other = app::random_uuid();
-	const auto secret = app::new_totp_secret(), other_secret = app::new_totp_secret();
-	w.db.query(R"(INSERT INTO users(id,login,display_name,role,access_status,mfa_enabled,mfa_methods,totp_enabled,totp_secret)
-	VALUES($1,'mfa-composite','MFA','general','active',true,'["totp"]',true,$3),
-	($2,'mfa-composite-two','Other','general','active',true,'["totp"]',true,$4))",
-	           {uid, other, core::secret_box::encrypt(*w.config.secret_key, secret), core::secret_box::encrypt(*w.config.secret_key, other_secret)});
-	auto ticket = [&](const std::string &id, std::string purpose = "composite") {
-		auto u = app::load_mfa_user(w.db, id);
-		return app::issue_mfa_ticket(w.redis, Json{{"userId", id},
-		                                           {"snapshot", app::mfa_snapshot(u)},
-		                                           {"purpose", purpose},
-		                                           {"binding", nullptr},
-		                                           {"projectKey", nullptr},
-		                                           {"mfaRevision", u.mfa_revision}});
-	};
-	const std::string origin = "http://localhost:5173";
-	auto call = [&](const Json &p, std::string source = "http://localhost:5173") {
-		return request(http::verb::post, "/api/auth/composite/mfa-verify", p.dump(), "", source);
-	};
-	auto token = ticket(uid);
-	auto key = "mfa-ticket:" + lapilli::crypto::sha256_hex(token);
-	Json input = {{"method", "totp"}, {"mfaToken", token}, {"code", app::totp_code_at(secret, current_step())}};
-	LAPILLI_CHECK(call(input, "https://other.example.test").status == 401);
-	LAPILLI_CHECK(post("/api/auth/composite/mfa-send-code", input.dump()).status == 404);
-	input["code_challenge"] = pkce_challenge(pkce_verifier);
-	auto wrong = input;
-	wrong["target"] = "https://other.example.test";
-	LAPILLI_CHECK(call(wrong).status == 401);
-	wrong = input;
-	wrong["code"] = "invalid";
-	LAPILLI_CHECK(call(wrong).status == 401);
-	wrong["method"] = "email";
-	LAPILLI_CHECK(call(wrong).status == 400);
-	wrong = input;
-	wrong["userId"] = other;
-	LAPILLI_CHECK(call(wrong).status == 400);
-	wrong = input;
-	wrong["mfaToken"] = ticket(other);
-	LAPILLI_CHECK(call(wrong).status == 401);
-	wrong["mfaToken"] = ticket(uid, "rest");
-	LAPILLI_CHECK(call(wrong).status == 401);
-	auto expired = ticket(uid);
-	auto stale = "mfa-ticket:" + lapilli::crypto::sha256_hex(expired);
-	auto record = lapilli::json::parse(w.redis.get(stale).value());
-	record["expiresAt"] = core::now_ms() - 1000;
-	w.redis.set_ex(stale, record.dump(), 60);
-	wrong["mfaToken"] = expired;
-	LAPILLI_CHECK(call(wrong).status == 401);
-	LAPILLI_CHECK(w.redis.get(key).has_value());
-	auto result = call(input);
-	LAPILLI_CHECK(result.status == 200 && !w.redis.get(key));
-	auto session = "auth_session:" + result.body.at("ticket").get<std::string>();
-	auto saved = lapilli::json::parse(w.redis.get(session).value());
-	LAPILLI_CHECK(saved.at("user").at("userId") == uid && saved.at("authCodeBinding").at("origin") == origin &&
-	              saved.at("authCodeBinding").at("codeChallenge") == input.at("code_challenge") &&
-	              !saved.contains("projectKey"));
-	LAPILLI_CHECK(call(input).status == 401);
 }
 
 LAPILLI_TEST("identity: consent, facility, reviewer, current tool scopes, revocations and minimal roster") {
@@ -1941,14 +1888,14 @@ LAPILLI_TEST("venue: scoped Ed25519 LAN statement, purpose, binding, one-use cha
 	auto mu = app::load_mfa_user(w.db, user);
 	auto record = Json{{"userId", user},
 	                   {"snapshot", app::mfa_snapshot(mu)},
-	                   {"purpose", "rest"},
-	                   {"binding", nullptr},
+	                   {"purpose", "manage"},
+	                   {"binding", app::http_action_binding(admin.substr(7))},
 	                   {"projectKey", nullptr},
 	                   {"mfaRevision", mu.mfa_revision},
 	                   {"onsite", Json{{"allowedPlaceIds", Json::array({place})}, {"minAssurance", "medium"}}}};
 	auto ticket = app::issue_mfa_ticket(w.redis, record);
 	auto begin = [&]() { return mfa("onsite/start", Json{{"mfaToken", ticket}}).body; };
-	auto verify = [&]() { return mfa("verify", Json{{"mfaToken", ticket}, {"method", "onsite"}}); };
+	auto verify = [&]() { return mfa("manage/verify", Json{{"mfaToken", ticket}, {"method", "onsite"}}, admin); };
 	auto prove = [&]() { return post("/api/mfa/onsite/attestations", sign(), project); };
 	p["nonce"] = begin().at("nonce");
 	p["purpose"] = "mfa";

@@ -1,4 +1,3 @@
-#include "app/edge_bindings.hpp"
 #include "app/enterprise_admin.hpp"
 #include "app/mcp.hpp"
 #include "lapilli/crypto.hpp"
@@ -722,7 +721,6 @@ void register_commands(Dispatcher& d) {
 	recovery::register_commands(d);
 	register_project_commands(d);
 	mcp::register_mcp_commands(d);
-	edge::register_commands(d);
 	enterprise::register_admin_commands(d);
 }
 

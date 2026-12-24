@@ -129,7 +129,6 @@ add_library(cr_app STATIC
   src/app/commands_project.cpp
   src/app/project_schema.cpp
   src/app/auth_code.cpp
-  src/app/composite.cpp
   src/app/auth_http.cpp
   src/app/mfa.cpp
   src/app/passkey.cpp
@@ -161,8 +160,6 @@ add_library(cr_app STATIC
   src/app/workload.cpp
   src/app/workload_listener.cpp
   src/app/vob_settings.cpp
-  src/app/edge_bindings.cpp
-  src/app/edge_login.cpp
   src/app/oidc_scopes.cpp
   src/app/oidc_keys.cpp
   src/app/oidc_clients.cpp
@@ -180,7 +177,6 @@ add_library(cr_app STATIC
   src/app/http_routes.cpp
   src/app/http_upgrade.cpp
   src/app/ws_channel.cpp
-  src/app/ws_composite_session.cpp
   src/app/ws_inbox.cpp
   src/app/ws_project_session.cpp
   src/app/ws_server.cpp

@@ -93,11 +93,6 @@ const std::set<std::string> actions{
     "oidc_client.rotate_secret",
     "oidc_client.update_redirect_uris",
     "oidc_client.disable",
-    "edge_idp.register",
-    "edge_idp.update",
-    "edge_idp.enable",
-    "edge_idp.disable",
-    "edge_idp.purge_user",
     "consent.decide",
     "consent.revoke",
     "oidc_client.update_consent",
@@ -467,7 +462,7 @@ Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const J
 	Json out;
 	d.db.transaction([&](io::Database &tx) {
 		auto user = tx.query(
-		    "SELECT login,display_name,email,avatar_url,role,mfa_revision,auth_epoch FROM users WHERE id=$1 FOR UPDATE",
+		    "SELECT login,display_name,avatar_url,role,mfa_revision,auth_epoch FROM users WHERE id=$1 FOR UPDATE",
 		    {v.user});
 		if (user.empty())
 			throw AppError(401, "Passkey authorization changed; authenticate again");
@@ -477,24 +472,24 @@ Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const J
 		const auto &u = user.rows[0];
 		Json auth{{"authTime", v.time / 1000},
 		          {"authTimeMs", v.time},
-		          {"revision", std::stoll(*u[5])},
+		          {"revision", std::stoll(*u[4])},
 		          {"amr", Json::array({"pop", "mfa"})}};
 		if (!intent.is_null()) {
 			out = Json{{"userId", v.user}, {"rootPasskeyId",v.id},
 			           {"displayName", cmd::nullable(u[1])},
-			           {"email", cmd::nullable(u[2])},
-			           {"role", *u[4]},
+			           {"email", nullptr},
+			           {"role", *u[3]},
 			           {"authentication", auth},
-			           {"authEpoch", std::stoll(*u[6])}};
+			           {"authEpoch", std::stoll(*u[5])}};
 			return;
 		}
 		TokenPair pair;
 		const bool persistent =
 		    cookies && d.config.device_sessions_enabled && p.contains("deviceSession") && p.at("deviceSession") == true;
 		if (persistent) {
-			pair = browser_device::issue(tx, d.config, ctx, v.user, v.id, auth, std::stoll(*u[6]), *cookies);
+			pair = browser_device::issue(tx, d.config, ctx, v.user, v.id, auth, std::stoll(*u[5]), *cookies);
 		} else {
-			pair = generate_token_pair(tx, d.config, v.user, *u[4], auth, std::stoll(*u[6]), std::nullopt);
+			pair = generate_token_pair(tx, d.config, v.user, *u[3], auth, std::stoll(*u[5]), std::nullopt);
 			tx.query("INSERT INTO refresh_sessions(auth_epoch,id,user_id,refresh_token,expires_at,authentication) "
 			         "VALUES($1,$2,$3,$4,$5,$6::jsonb)",
 			         {std::to_string(pair.auth_epoch), random_uuid(), v.user, hash_refresh_token(pair.refresh_token),
@@ -503,9 +498,9 @@ Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const J
 		Json result{{"id", v.user},
 		            {"login", cmd::nullable(u[0])},
 		            {"displayName", cmd::nullable(u[1])},
-		            {"email", cmd::nullable(u[2])},
+		            {"email", nullptr},
 		            {"role", pair.role},
-		            {"avatarUrl", cmd::nullable(u[3])}};
+		            {"avatarUrl", cmd::nullable(u[2])}};
 		out = Json{{"user", result}, {"accessToken", pair.access_token}, {"refreshToken", pair.refresh_token}};
 		if (persistent)
 			out["deviceSession"] = true;
@@ -735,7 +730,7 @@ HttpReply browser_login(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, b
 				throw AppError(401, "User not found");
 			account["role"] = state.role;
 			account["displayName"] = identity->display_name;
-			account["email"] = cmd::nullable(identity->email);
+			account["email"] = nullptr;
 			auto cont =
 			    str(p, "targetMode") == "redirect"
 			        ? Json{{"kind", "redirect"}, {"url", p.at("target")}}
@@ -814,9 +809,11 @@ void register_project_passkeys(ProjectDispatcher &dispatcher) {
 			                              "signup_moved_to_popup");
 		               });
 	}
-	for (auto action : {"login", "register"})
-		dispatcher.add("auth", action, [](ProjectCommandContext &, const Json &) -> Json {
-			throw AppError(410, "This sign-in method has been retired. Sign in with a passkey. (password)",
+	// ログインはパスキーだけ。Cloudflare Access の assertion と、パスワードの続きの MFA でもログインできない。
+	for (const auto &[action, method] : {std::pair{"login", "password"}, {"register", "password"}, {"mfa-verify", "mfa"},
+	                                     {"edge_assertion", "cloudflare_access"}})
+		dispatcher.add("auth", action, [method](ProjectCommandContext &, const Json &) -> Json {
+			throw AppError(410, std::string("This sign-in method has been retired. Sign in with a passkey. (") + method + ")",
 			               "login_method_retired");
 		});
 }
