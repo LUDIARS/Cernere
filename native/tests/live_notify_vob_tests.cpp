@@ -8,7 +8,7 @@
 #include "app/security_event.hpp"
 #include "app/vob.hpp"
 #include "live_world.hpp"
-#include "notify_vob_samples.hpp"
+#include "sample_data.hpp"
 #include "venue_signup_samples.hpp"
 
 using namespace cr;
@@ -27,7 +27,7 @@ const std::string dm_url = discord_api + "/users/@me/channels";
 const std::string dm_message_url = discord_api + "/channels/555555555555555555/messages";
 
 const Json& data() {
-	static const Json parsed = lapilli::json::parse(notify_vob_samples);
+	static const Json parsed = cr::test::sample_data("notify_vob_samples.json");
 	return parsed;
 }
 

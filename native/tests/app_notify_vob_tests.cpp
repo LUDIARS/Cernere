@@ -8,7 +8,7 @@
 #include "core/time.hpp"
 #include "external_fixture.hpp"
 #include "lapilli/test/check.hpp"
-#include "notify_vob_samples.hpp"
+#include "sample_data.hpp"
 
 using namespace cr;
 using test::Json;
@@ -16,7 +16,7 @@ using test::Json;
 namespace {
 
 const Json& data() {
-	static const Json parsed = lapilli::json::parse(notify_vob_samples);
+	static const Json parsed = cr::test::sample_data("notify_vob_samples.json");
 	return parsed;
 }
 

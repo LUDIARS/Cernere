@@ -8,15 +8,15 @@
 #include <stdexcept>
 
 #include "app/outbound.hpp"
-#include "external_samples.hpp"
 #include "lapilli/json.hpp"
+#include "sample_data.hpp"
 
 namespace cr::test {
 
 using Json = lapilli::json::Json;
 
 inline const Json& external_data() {
-	static const Json data = lapilli::json::parse(external_samples);
+	static const Json data = sample_data("external_samples.json");
 	return data;
 }
 

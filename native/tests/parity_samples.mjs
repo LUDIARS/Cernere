@@ -1,9 +1,9 @@
-// NODE_PATH=<zod 4.5.4 を入れた node_modules> node native/tests/parity_samples.mjs > native/tests/parity_samples.hpp
+// NODE_PATH=<zod 4.5.4 を入れた node_modules> node native/tests/parity_samples.mjs > native/tests/data/parity_samples.json
 // server の純粋な判定 (定義の検査・操作の分類・送り先・端末の表示名・共有列の宣言) をそのまま動かして答えを書き出す。
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire, registerHooks, stripTypeScriptTypes } from "node:module";
 import { pathToFileURL } from "node:url";
-import { print } from "./node_reference.mjs";
+import { printData } from "./node_reference.mjs";
 
 const root = new URL("../../server/", import.meta.url);
 const zod = pathToFileURL(createRequire(import.meta.url).resolve("zod")).href;
@@ -105,7 +105,7 @@ const sharing = [
   return { key, declaration, source: from && { user_data: { columns: from.columns }, data_sharing: from.dataSharing }, errors: result.ok ? [] : result.errors };
 });
 
-print("parity_samples", "parity_samples.mjs", "native-live-verification", {
+printData({
   definitions, policies,
   allowed, targets: targets.map((target) => ({ target, ok: isOriginAllowed(target, allowed) })),
   origins: origins.map((value) => ({ value, ok: isCompositeOrigin(value, "svc"), test: isCompositeOrigin(value, "cernere-test", true), other: isCompositeOrigin(value, "svc", true) })),
