@@ -130,6 +130,10 @@
       "layer": "application"
     },
     {
+      "glob": "native/fuzz/core/*",
+      "layer": "shared"
+    },
+    {
       "glob": "native/src/app/*",
       "layer": "application"
     },

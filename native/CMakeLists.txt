@@ -6,16 +6,8 @@
 # これ以外 (hiredis・uWebSockets・ORM 等) は足さない。Redis の RESP は io/redis で自前に持つ。
 cmake_minimum_required(VERSION 3.24)
 project(CernereNative VERSION 0.1.0 LANGUAGES CXX)
-# 標準は RULE_CODE_CPP §C4.1 に従い最上位の LUDIARS_CXX_STANDARD で決める (許可値は 23 だけ)。
-# Cernere は C++23 を選ぶ。C++23 の言語・ライブラリ機能を使うかは §C1.7 の採否表に従う (現状は未確認 = 使わない)。
-set(LUDIARS_CXX_STANDARD 23 CACHE STRING "C++ standard for LUDIARS targets (23)")
-set_property(CACHE LUDIARS_CXX_STANDARD PROPERTY STRINGS 23)
-if(NOT LUDIARS_CXX_STANDARD STREQUAL "23")
-  message(FATAL_ERROR "LUDIARS_CXX_STANDARD must be 23 (got '${LUDIARS_CXX_STANDARD}')")
-endif()
-set(CMAKE_CXX_STANDARD ${LUDIARS_CXX_STANDARD})
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
+# 標準 (C++23)・警告・サニタイザは LUDIARS 共通の設定に従う (RULE_CODE_CPP §C4。同期コピーなので中身は書き換えない)。
+include(cmake/LudiarsCxxBaseline.cmake)
 include(FetchContent)
 include(CTest)
 if(PROJECT_IS_TOP_LEVEL)
@@ -62,29 +54,38 @@ else()
   FetchContent_MakeAvailable(lapilli)
 endif()
 
-if(MSVC)
-  set(CR_WARNINGS /W4 /permissive- /utf-8)
-else()
-  set(CR_WARNINGS -Wall -Wextra -Wpedantic)
+option(CR_FUZZ "Build the libFuzzer executables (clang)" OFF)
+if(CR_FUZZ AND NOT (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND LUDIARS_CXX_SANITIZE STREQUAL "asan-ubsan"))
+  message(FATAL_ERROR "CR_FUZZ=ON needs clang and -DLUDIARS_CXX_SANITIZE=asan-ubsan")
 endif()
 
-set(CR_SANITIZE "" CACHE STRING "Sanitizers for test builds (address,undefined | thread | empty)")
-
-# cr_target(<target>): 警告・Lorica のハードニング・サニタイザを 1 か所で入れる。
+# cr_target(<target>): 共通の設定 (標準・警告・サニタイザ) と Lorica のハードニングを 1 か所で入れる。
+# 標準ライブラリの検査は Lorica が付けるので、LUDIARS_CXX_HARDENING は使わない (§C2.9)。
 function(cr_target target)
-  target_compile_options(${target} PRIVATE ${CR_WARNINGS})
-  target_link_libraries(${target} PRIVATE Lorica::boundary)
+  target_link_libraries(${target} PUBLIC ludiars_cxx_usage PRIVATE ludiars_cxx_warnings Lorica::boundary)
   lorica_harden_target(${target})
-  if(CR_SANITIZE)
-    target_compile_options(${target} PRIVATE -fsanitize=${CR_SANITIZE} -fno-omit-frame-pointer)
-    target_link_options(${target} PRIVATE -fsanitize=${CR_SANITIZE})
+  ludiars_cxx_mark_warnings_compliant(${target})
+  # GCC の -Wnull-dereference は、最適化で展開した Boost・nlohmann_json・libstdc++ の中を誤って指す。警告のまま残し、エラーにはしない。
+  target_compile_options(${target} PRIVATE $<$<CXX_COMPILER_ID:GNU>:-Wno-error=null-dereference>)
+  if(CR_FUZZ)
+    target_compile_options(${target} PRIVATE -fsanitize=fuzzer-no-link) # 通った所を libFuzzer に伝える
   endif()
 endfunction()
+# cr_boundary_target(<target>): 外から来たバイト列を読む層。縮小と符号の変換を、警告と (clang のサニタイザでは) 実行時にも見つける (§C2.6)。
+function(cr_boundary_target target)
+  ludiars_cxx_enable_strict_warnings(${target})
+  if(LUDIARS_CXX_SANITIZE STREQUAL "asan-ubsan" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    ludiars_cxx_enable_sanitizers(${target} IMPLICIT_CONVERSION)
+  endif()
+endfunction()
+ludiars_cxx_check_targets(PREFIX cr_ MODE FATAL_ERROR)
 
 # Keep the static Portus library small in Release (including the generated Augur runtime).
 target_compile_options(portus PRIVATE $<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:GNU>>:-Os>)
-if(CR_SANITIZE)
-  target_compile_options(portus PRIVATE -fsanitize=${CR_SANITIZE} -fno-omit-frame-pointer)
+if(LUDIARS_CXX_SANITIZE STREQUAL "asan-ubsan")
+  ludiars_cxx_enable_sanitizers(portus)
+elseif(LUDIARS_CXX_SANITIZE STREQUAL "tsan")
+  ludiars_cxx_enable_sanitizers(portus THREAD)
 endif()
 
 # 純粋な部品 (ネットワーク・DB に触らない)。
@@ -108,6 +109,7 @@ add_library(cr_core STATIC
 target_include_directories(cr_core PUBLIC src PRIVATE ${CR_CRYPT_INCLUDE})
 target_link_libraries(cr_core PUBLIC Lapilli::core Lapilli::crypto nlohmann_json::nlohmann_json OpenSSL::Crypto ${CR_LIBCRYPT})
 cr_target(cr_core)
+cr_boundary_target(cr_core)
 
 # 外部 I/O (Redis・Postgres・migration)。
 add_library(cr_io STATIC
@@ -116,6 +118,7 @@ add_library(cr_io STATIC
   src/io/migrate.cpp)
 target_link_libraries(cr_io PUBLIC cr_core PostgreSQL::PostgreSQL lapilli_boost OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
 cr_target(cr_io)
+cr_boundary_target(cr_io)
 
 # サーバ本体 (セッション・WS・dispatch)。
 add_library(cr_app STATIC
@@ -230,8 +233,27 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
     target_link_libraries(${name}_tests PRIVATE cr_fetch_mock)
   endforeach()
   target_link_libraries(live_operator_tests PRIVATE cr_outbound)
+  # 利用者から届くものを読む所の fuzz (RULE_CODE_CPP §C3.8)。置いてある入力は、どの環境でも全件流す。
+  # clang なら、CR_FUZZ=ON で libFuzzer の実行ファイルも作る: fuzz_<name> native/fuzz/<module>/corpus/<name>
+  foreach(entry core/ws_protocol)
+    cmake_path(GET entry PARENT_PATH module)
+    cmake_path(GET entry FILENAME name)
+    add_executable(fuzz_corpus_${name} tests/fuzz_corpus_tests.cpp fuzz/${module}/fuzz_${name}.cpp)
+    target_link_libraries(fuzz_corpus_${name} PRIVATE cr_${module} Lapilli::test_main)
+    target_compile_definitions(fuzz_corpus_${name} PRIVATE CR_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz/${module}/corpus/${name}")
+    cr_target(fuzz_corpus_${name})
+    add_test(NAME fuzz_corpus_${name} COMMAND fuzz_corpus_${name})
+    set_tests_properties(fuzz_corpus_${name} PROPERTIES LABELS sanitize)
+    if(CR_FUZZ)
+      add_executable(fuzz_${name} fuzz/${module}/fuzz_${name}.cpp)
+      target_link_libraries(fuzz_${name} PRIVATE cr_${module})
+      cr_target(fuzz_${name})
+      target_compile_options(fuzz_${name} PRIVATE -fsanitize=fuzzer)
+      target_link_options(fuzz_${name} PRIVATE -fsanitize=fuzzer)
+    endif()
+  endforeach()
   # LeakSanitizer: OpenSSL のスレッドごとの状態だけを抑止する (tests/lsan.supp)。
-  if(CR_SANITIZE MATCHES "address")
+  if(LUDIARS_CXX_SANITIZE STREQUAL "asan-ubsan")
     get_property(cr_all_tests DIRECTORY PROPERTY TESTS)
     set_property(TEST ${cr_all_tests} APPEND PROPERTY
       ENVIRONMENT "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/lsan.supp:print_suppressions=0")

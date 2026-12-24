@@ -5,7 +5,7 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "(^|/)native/tests/(?:fetch_mock|live_env|live_parity_tests|live_world|node_reference|parity_samples|sample_data)\\.[^/]+$"
+      "pathPattern": "(^|/)native/tests/(?:fetch_mock|fuzz_corpus_tests|live_env|live_parity_tests|live_world|node_reference|parity_samples|sample_data)\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"native-live-verification\" domain: C++ 版の、実際の Postgres / Redis を使うテストの土台と、Node 版の答えとの照合。テスト用の接続先の決定、飛ばす条件、決めた応答だけを返す通信、機能をまたぐ照合の見本を持つ。1 つの機能だけのテストは各ドメインが持つ。",

@@ -17,6 +17,7 @@
 #include "core/integer.hpp"
 #include "io/pg.hpp"
 #include "io/redis.hpp"
+#include "lapilli/fs.hpp"
 #include "lapilli/text.hpp"
 #include "lapilli/url.hpp"
 
@@ -62,10 +63,10 @@ private:
 
 std::string agent_token(const core::EnvSource& env) {
 	if (const auto injected = trimmed(env, "EXCUBITOR_AGENT_TOKEN"); !injected.empty()) return injected;
-	std::filesystem::path path = trimmed(env, "EXCUBITOR_AGENT_TOKEN_PATH");
+	auto path = lapilli::fs::from_utf8(trimmed(env, "EXCUBITOR_AGENT_TOKEN_PATH"));
 	if (path.empty()) {
 		const auto roaming = env("APPDATA").value_or("");
-		path = (roaming.empty() ? std::filesystem::path(env("HOME").value_or("")) / ".config" : std::filesystem::path(roaming)) / "Excubitor" / "secret-agent.token";
+		path = (roaming.empty() ? lapilli::fs::from_utf8(env("HOME").value_or("")) / ".config" : lapilli::fs::from_utf8(roaming)) / "Excubitor" / "secret-agent.token";
 	}
 	std::ifstream file(path, std::ios::binary);
 	const auto token = js_trim(std::string(std::istreambuf_iterator<char>(file), {}));
@@ -94,7 +95,7 @@ std::string project_credentials(const std::vector<std::string>& arguments, const
 	Json payload;
 	std::string key;
 	if (registering) {
-		std::ifstream file(input, std::ios::binary);
+		std::ifstream file(lapilli::fs::from_utf8(input), std::ios::binary);
 		if (!file) throw ToolError("The definition file cannot be read");
 		const auto parsed = lapilli::json::try_parse(std::string(std::istreambuf_iterator<char>(file), {}));
 		if (!parsed || !parsed->is_object() || !parsed->contains("project") || !parsed->at("project").is_object() || !parsed->at("project").contains("key") ||

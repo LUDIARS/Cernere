@@ -31,8 +31,8 @@ struct Reader {
 	}
 	std::uint64_t number(unsigned n) {
 		std::uint64_t value = 0;
-		for (unsigned char c : take(n))
-			value = (value << 8) | c;
+		for (const char c : take(n))
+			value = (value << 8) | static_cast<unsigned char>(c);
 		return value;
 	}
 	unsigned type() const {
@@ -194,7 +194,7 @@ Credential auth_data(View data, const Context &c, bool create) {
 	Credential out{"", "", "", static_cast<std::uint32_t>(in.number(4)), ((flags & 8) != 0), ((flags & 16) != 0)};
 	if (create) {
 		auto hex = to_hex(in.take(16));
-		for (auto pos : {20, 16, 12, 8})
+		for (const std::size_t pos : {20U, 16U, 12U, 8U})
 			hex.insert(pos, "-");
 		out.aaguid = hex;
 		auto size = in.number(2);

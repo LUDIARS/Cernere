@@ -11,6 +11,7 @@
 #include "app/site_data.hpp"
 #include "io/pg.hpp"
 #include "lapilli/crypto.hpp"
+#include "lapilli/fs.hpp"
 #include "lapilli/test/check.hpp"
 #include "live_env.hpp"
 
@@ -42,18 +43,18 @@ void drop_all() {
 struct Folder {
 	fs::path path;
 	Folder() {
-		auto name = (fs::temp_directory_path() / "cernere-live-site-XXXXXX").string();
+		auto name = lapilli::fs::to_utf8(fs::temp_directory_path() / "cernere-live-site-XXXXXX");
 		if (::mkdtemp(name.data()) == nullptr) throw std::runtime_error("mkdtemp failed");
-		path = name;
+		path = lapilli::fs::from_utf8(name);
 	}
 	~Folder() {
 		std::error_code ignored;
 		fs::remove_all(path, ignored);
 	}
-	[[nodiscard]] std::string file(const std::string& name) const { return (path / name).string(); }
+	[[nodiscard]] std::string file(const std::string& name) const { return lapilli::fs::to_utf8(path / name); }
 };
 std::string sha256_of(const std::string& path) {
-	std::ifstream in(path, std::ios::binary);
+	std::ifstream in(lapilli::fs::from_utf8(path), std::ios::binary);
 	return lapilli::crypto::sha256_hex(std::string(std::istreambuf_iterator<char>(in), {}));
 }
 
@@ -99,7 +100,7 @@ LAPILLI_TEST("書き出した DB を別の名前へ復元し、2 回目は前の
 
 	// 壊れた dump は pg_restore が断り、今の DB に戻る。
 	auto header = app::site_data::build_header({0, "16", source, {{"public.people", 2}}, lapilli::crypto::sha256_hex("broken"), 6});
-	std::ofstream(dir.file("broken"), std::ios::binary) << "CERNERE-DATA-BUNDLE\n" << lapilli::json::stringify(header) << "\nbroken";
+	std::ofstream(dir.path / "broken", std::ios::binary) << "CERNERE-DATA-BUNDLE\n" << lapilli::json::stringify(header) << "\nbroken";
 	const auto before = databases();
 	LAPILLI_CHECK_EQ(run({"import-data", "--input", dir.file("broken"), "--sha256", sha256_of(dir.file("broken"))}, target), std::string("failed: site-data: tool_failed (pg_restore exit 1)"));
 	LAPILLI_CHECK(databases() == before && restored() == "一郎,b00ff");
@@ -114,12 +115,12 @@ LAPILLI_TEST("引数の誤りと、道具の失敗") {
 	}
 	LAPILLI_CHECK_EQ(run({"export-data"}, source), "failed: " + op::usage());
 	io::PgPool(url_for("postgres")).query("CREATE DATABASE " + source);
-	LAPILLI_CHECK_EQ(run({"export-data", "--output", dir.file("x")}, source, dir.path.string()), std::string("failed: site-data: tool_failed (pg_dump could not be started)"));
-	std::ofstream(dir.file("pg_dump")) << "#!/bin/sh\necho partial\necho \"cannot dump\" >&2\nexit 3\n";
+	LAPILLI_CHECK_EQ(run({"export-data", "--output", dir.file("x")}, source, lapilli::fs::to_utf8(dir.path)), std::string("failed: site-data: tool_failed (pg_dump could not be started)"));
+	std::ofstream(dir.path / "pg_dump") << "#!/bin/sh\necho partial\necho \"cannot dump\" >&2\nexit 3\n";
 	::chmod(dir.file("pg_dump").c_str(), 0700);
-	LAPILLI_CHECK_EQ(run({"export-data", "--output", dir.file("x")}, source, dir.path.string()), std::string("failed: site-data: tool_failed (pg_dump exit 3)"));
-	std::ofstream(dir.file("pg_dump")) << "#!/bin/sh\nkill -9 $$\n";
-	LAPILLI_CHECK_EQ(run({"export-data", "--output", dir.file("x")}, source, dir.path.string()), std::string("failed: site-data: tool_failed (pg_dump exit signal)"));
+	LAPILLI_CHECK_EQ(run({"export-data", "--output", dir.file("x")}, source, lapilli::fs::to_utf8(dir.path)), std::string("failed: site-data: tool_failed (pg_dump exit 3)"));
+	std::ofstream(dir.path / "pg_dump") << "#!/bin/sh\nkill -9 $$\n";
+	LAPILLI_CHECK_EQ(run({"export-data", "--output", dir.file("x")}, source, lapilli::fs::to_utf8(dir.path)), std::string("failed: site-data: tool_failed (pg_dump exit signal)"));
 	LAPILLI_CHECK(!fs::exists(dir.file("x")) && !fs::exists(dir.file("x.pgdump.partial")));
 	drop_all();
 }

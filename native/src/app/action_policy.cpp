@@ -12,13 +12,13 @@ namespace cr::app {
 
 namespace {
 
-struct Rule {
+struct RuleView {
 	std::string_view action;
 	const char* first;            // payload の鍵
 	const char* second = nullptr; // あれば "<first>:<second>"
 };
 
-constexpr auto rules = std::to_array<Rule>({
+constexpr auto rules = std::to_array<RuleView>({
     {"login_alert.manage", "channel"},
     {"user_access.decide", "userId"},
     {"device_session.revoke", "deviceId"},
@@ -70,7 +70,7 @@ std::optional<WsProofTarget> ws_proof_target(const std::string& user_id, const s
 	} else if (target.action == "discord_bot.update") {
 		target.resource = "settings"; // 設定は 1 行だけなので固定
 	} else {
-		const Rule* found = nullptr;
+		const RuleView* found = nullptr;
 		for (const auto& rule : rules) {
 			if (rule.action == target.action) found = &rule;
 		}

@@ -5,6 +5,9 @@
   "templateRules": [],
   "membership": [
     {
+      "pathPattern": "(^|/)native/fuzz/core/(?:fuzz_ws_protocol\\.[^/]+|corpus/ws_protocol/[^/]+)$"
+    },
+    {
       "pathPattern": "(^|/)native/src/app/(?:command_util|dispatch|http_reply|http_routes|http_upgrade|ws_channel|ws_inbox|ws_server|ws_server_impl|ws_user_session)\\.[^/]+$"
     },
     {

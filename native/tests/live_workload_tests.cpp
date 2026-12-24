@@ -12,6 +12,7 @@
 #include "app/auth_http.hpp"
 #include "app/workload.hpp"
 #include "core/openssl_bytes.hpp"
+#include "lapilli/fs.hpp"
 #include "live_world.hpp"
 #include "sample_data.hpp"
 
@@ -27,11 +28,11 @@ struct Certificate {
 	std::filesystem::path dir;
 	std::string cert, key;
 	explicit Certificate(const std::string& private_pem) {
-		auto name = (std::filesystem::temp_directory_path() / "cernere-tls-XXXXXX").string();
+		auto name = lapilli::fs::to_utf8(std::filesystem::temp_directory_path() / "cernere-tls-XXXXXX");
 		if (::mkdtemp(name.data()) == nullptr) throw std::runtime_error("mkdtemp failed");
-		dir = name;
-		cert = (dir / "cert.pem").string();
-		key = (dir / "key.pem").string();
+		dir = lapilli::fs::from_utf8(name);
+		cert = lapilli::fs::to_utf8(dir / "cert.pem");
+		key = lapilli::fs::to_utf8(dir / "key.pem");
 		const std::unique_ptr<BIO, decltype(&BIO_free_all)> in(BIO_new_mem_buf(private_pem.data(), core::openssl_length(private_pem)), &BIO_free_all);
 		const std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> pkey(PEM_read_bio_PrivateKey(in.get(), nullptr, nullptr, nullptr), &EVP_PKEY_free);
 		const std::unique_ptr<X509, decltype(&X509_free)> x509(X509_new(), &X509_free);

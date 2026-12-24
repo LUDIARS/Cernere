@@ -14,7 +14,7 @@ namespace cr::test {
 /** 無い・読めない・JSON でないファイルは例外 (テストは失敗する)。 */
 inline lapilli::json::Json sample_data(const std::string& name) {
 	constexpr std::size_t kMaxBytes = 4 * 1024 * 1024;
-	return lapilli::json::parse(lapilli::fs::read_file_or_throw(std::filesystem::path(CR_TEST_DATA_DIR) / name, kMaxBytes));
+	return lapilli::json::parse(lapilli::fs::read_file_or_throw(lapilli::fs::from_utf8(CR_TEST_DATA_DIR) / lapilli::fs::from_utf8(name), kMaxBytes));
 }
 
 } // namespace cr::test

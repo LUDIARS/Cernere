@@ -8,6 +8,7 @@
 #include <map>
 
 #include "app/operator_tools.hpp"
+#include "lapilli/fs.hpp"
 #include "lapilli/test/check.hpp"
 
 using namespace cr;
@@ -114,27 +115,28 @@ LAPILLI_TEST("secret agent の失敗は種類だけを出す") {
 }
 
 LAPILLI_TEST("secret agent の token は、環境変数・指定したファイル・決まった場所の順") {
-	auto name = (std::filesystem::temp_directory_path() / "cernere-agent-XXXXXX").string();
+	auto name = lapilli::fs::to_utf8(std::filesystem::temp_directory_path() / "cernere-代理-XXXXXX");
 	LAPILLI_CHECK(::mkdtemp(name.data()) != nullptr);
-	const std::filesystem::path home = name, standard = home / ".config" / "Excubitor" / "secret-agent.token";
+	const auto home = lapilli::fs::from_utf8(name);
+	const auto standard = home / ".config" / "Excubitor" / "secret-agent.token";
 	std::filesystem::create_directories(standard.parent_path());
 	std::ofstream(standard) << " home-token\n";
 	std::ofstream(home / "explicit") << "file-token\n";
 	std::ofstream(home / "empty") << " \n";
 	const auto token = [&](Values values) {
 		values["EXCUBITOR_PORT"] = "1";
-		values["HOME"] = home.string();
+		values["HOME"] = lapilli::fs::to_utf8(home);
 		Vault vault;
 		vault.replies = {answer(Json{{"source", "vault"}, {"secrets", Json{{"DATABASE_URL", "d"}}}})};
 		const auto result = failure([&] { op::with_injected(env_of(values), {"DATABASE_URL"}, vault.outbound()); });
 		return result == "ok" ? vault.sent[0].headers.at(1).second : result;
 	};
 	LAPILLI_CHECK_EQ(token({}), std::string("Bearer home-token"));
-	LAPILLI_CHECK_EQ(token({{"APPDATA", (home / ".config").string()}, {"HOME", "/none"}}), std::string("Bearer home-token"));
-	LAPILLI_CHECK_EQ(token({{"EXCUBITOR_AGENT_TOKEN_PATH", (home / "explicit").string()}}), std::string("Bearer file-token"));
-	LAPILLI_CHECK_EQ(token({{"EXCUBITOR_AGENT_TOKEN", "injected"}, {"EXCUBITOR_AGENT_TOKEN_PATH", (home / "explicit").string()}}), std::string("Bearer injected"));
+	LAPILLI_CHECK_EQ(token({{"APPDATA", lapilli::fs::to_utf8(home / ".config")}, {"HOME", "/none"}}), std::string("Bearer home-token"));
+	LAPILLI_CHECK_EQ(token({{"EXCUBITOR_AGENT_TOKEN_PATH", lapilli::fs::to_utf8(home / "explicit")}}), std::string("Bearer file-token"));
+	LAPILLI_CHECK_EQ(token({{"EXCUBITOR_AGENT_TOKEN", "injected"}, {"EXCUBITOR_AGENT_TOKEN_PATH", lapilli::fs::to_utf8(home / "explicit")}}), std::string("Bearer injected"));
 	// 指定したファイルが読めない・空なら、ほかの場所で代えない。
-	for (const std::string file : {"empty", "missing"}) LAPILLI_CHECK_EQ(token({{"EXCUBITOR_AGENT_TOKEN_PATH", (home / file).string()}}), std::string("script-env: no_token"));
+	for (const std::string file : {"empty", "missing"}) LAPILLI_CHECK_EQ(token({{"EXCUBITOR_AGENT_TOKEN_PATH", lapilli::fs::to_utf8(home / file)}}), std::string("script-env: no_token"));
 	std::filesystem::remove_all(home);
 }
 
