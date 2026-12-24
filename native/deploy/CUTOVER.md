@@ -22,19 +22,30 @@
 
 ### 前の日まで
 
-1. **コンテナを作る。** 本番の機械は小さい (メモリ 1.8 GB) ので、そこでは作らない。
+1. **コンテナを GitHub の CI から取る。** `native` の workflow が main で動くたびに、通し稽古に通ったものだけを
+   `cernere-native-linux-x64` として残す (90 日、約 40 MB)。本番の機械は小さい (メモリ 1.8 GB) ので、そこでは作らない。
+   取り出しには GitHub へのサインインが要る。**本番の機械ではサインインせず、手元の PC で取って送る。**
    ```sh
-   git switch --detach <切り替えるコミット>
-   docker build -f native/Dockerfile -t cernere-native --build-arg CERNERE_REVISION=$(git rev-parse HEAD) .
+   # 手元の PC で (gh にサインイン済み)。切り替えるコミットは main の先頭
+   gh run list --repo LUDIARS/Cernere --workflow native.yml --branch main --status success --limit 5
+   gh run download <実行の番号> --repo LUDIARS/Cernere --name cernere-native-linux-x64 --dir cernere-image
+   gh run view <実行の番号> --repo LUDIARS/Cernere --json headSha,headBranch,conclusion
    ```
-   本番の CPU の種類 (x86_64 / arm64) と同じ機械で作る。
-2. **本番の機械へ届ける** (届け方は §5-2)。ファイルで送るなら次のとおり。
+   `cernere-image/MANIFEST` の `revision` が `headSha` と、`sha256` がその実行の「Save, verify and load the container」の記録と同じことを見る。
+   `native/` も `migrations/` も変わらないコミットでは workflow が動かない。その時は、最後に動いたコミットのものを使ってよい。
+   **期限が切れていたら** main でもう一度作る。中の OS の部品が新しくなり別の image になるので、`check` からやり直す。
    ```sh
-   docker save cernere-native | gzip > cernere-native.tar.gz && sha256sum cernere-native.tar.gz
-   # 本番の機械で、同じ sha256 になることを確かめてから
-   docker load < cernere-native.tar.gz && docker image inspect -f '{{.Id}}' cernere-native
+   gh workflow run native.yml --repo LUDIARS/Cernere --ref main
    ```
-   以後は名前ではなく、最後に出た ID を `CERNERE_IMAGE` に使う。
+2. **本番の機械へ送り、確かめて読み込む。** 送る先は `${ARS_ROOT}/Cernere` の外の、利用者だけが読めるフォルダにする (例は Tailscale)。
+   ```sh
+   tailscale file cp cernere-image/* <本番の機械>:          # 手元の PC で
+   mkdir -m 700 -p ~/cernere-image && sudo tailscale file get ~/cernere-image   # 本番の機械で
+   sh native/deploy/load-image.sh ~/cernere-image <その実行の headSha>
+   ```
+   壊れている・コミットが違う・CPU の種類が違うときは、読み込まずに止まる。最後に出た `CERNERE_IMAGE=sha256:…` を控え、
+   以後は名前ではなくこの ID を使う (名前は次の読み込みで付け替わる)。前に使った image は、戻すときのために消さない。
+   本番が arm64 なら、いまの x64 の image は使えない。CI の `container` を `ubuntu-24.04-arm` でも動かすように足す。
 3. **本番の設定で点検する。** 動いている Node 版はそのままで、何も書かず、待ち受けもしない。
    Excubitor が `cernere` に渡すのと同じ環境変数で流す。
    ```sh
@@ -98,13 +109,15 @@ Node 版との違い:
 
 ## 5. K.M. が決めること
 
-| | 決めること | 案 |
+| いつ | 決めること | 案 |
 |---|---|---|
-| 1 | 切り替える日 | §6 が済んでから、利用の少ない時間に |
-| 2 | コンテナの届け方 | ファイルで送る。公開の置き場 (ghcr.io など) は手間が減るが、外から取れる場所に登録することになる |
-| 3 | OIDC / PASETO の署名鍵を配る人・替える人と、替える間隔 | 今の置き場 (Excubitor の Vault と、暗号化した DB の行) のまま、担当だけ決める |
-| 4 | SES の資格情報の渡し方 | EC2 のロール。無ければ `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` を Vault から |
-| 5 | Node 版を消す時期 | 様子見の後に別の変更で。それまでは両方を保守する |
+| **いま** | 本番のメールの送り方。C++ 版は SES だけで、SMTP は使えない | いま SES なら変更なし。SMTP なら、切り替えの前に SES の送信元と資格情報 (EC2 のロールか Vault) を用意する |
+| Ostiarius の直しが会場に入った後 | 切り替える日 | 利用の少ない時間に |
+| 同上 | 外の実物との往復 (§6) をどこで試すか | 本番の機械の別のポート。DB と Redis は別に作る。GitHub などに試し用の戻り先の URL の登録が要る |
+| 切り替えの後でもよい | OIDC / PASETO の署名鍵を配る人・替える人と、替える間隔 | 切り替えでは今の値をそのまま使う。担当だけ決める |
+| 切り替えて 1 週間ほど後 | Node 版を消す時期 | 別の変更で。それまでは両方を保守する |
+
+決まったこと: コンテナは GitHub の CI から取る (2026-12-24、§2)。
 
 決まったこと: パスキーの一括出力 (`GET /api/auth/passkey/export`) で会場 (Ostiarius) に渡すのは、その会場の所属者の分だけ
 (2026-12-24)。Node 版は変えない。
@@ -113,7 +126,8 @@ Node 版との違い:
 
 - 実物の GitHub・Google・Discord でのログインと連携、Discord の Bot と Interactions Endpoint、GLab の GitHub App と webhook、
   Cloudflare Access、SES の到達、Excubitor の Vault。隔離した環境では作り物の相手で確かめてある。
-- 本番の機械で、Excubitor を動かす利用者が docker を使えること (使えなければ権限を足す必要がある)。
+- 本番の機械で、Excubitor を動かす利用者が docker を使えること (使えなければ権限を足す必要がある)、CPU の種類 (`uname -m`)、
+  空き容量 (読み込みに 400 MB ほど)。`load-image.sh` と `check` で分かる。
 - Excubitor がこの起動のしかたで、停止・再起動・自動の再試行を正しく行うこと。
 - 本番の証明書を使った workload の待受と、つながる側との往復。
 - 本番と同じ数の利用者での負荷。
