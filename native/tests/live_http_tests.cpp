@@ -1626,12 +1626,61 @@ LAPILLI_TEST("identity: consent, facility, reviewer, current tool scopes, revoca
 	    R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) VALUES('roster','roster','Roster','roster-client','unused','{"service_scopes":["identity-roster:read"]}'))");
 	auto project = "Bearer " + w.project_token("roster-client", "roster", 0);
 	LAPILLI_CHECK(get(base + "s" + q, project).status == 403);
+	LAPILLI_CHECK(get(root + "face-revocations" + q, project).status == 403);
+	LAPILLI_CHECK(post(base + "/revoke", withdrawal.dump(), project).status == 403);
 	auto roster = get(root + "roster" + q, project);
 	LAPILLI_CHECK(roster.status == 200 && roster.body.at("users").size() == 2);
 	LAPILLI_CHECK(roster.body.dump().find("A.M. / ") != std::string::npos &&
 	              roster.body.dump().find("Aki Mori") == std::string::npos);
 	w.db.query("UPDATE managed_projects SET credential_generation=1 WHERE key='roster'");
 	LAPILLI_CHECK(get(root + "roster" + q, project).status == 401);
+}
+
+LAPILLI_TEST("顔の同意と失効: service_scopes に宣言したサービスは、自分の資格で読み取りと撤回ができる") {
+	auto &w = world();
+	const auto student = app::random_uuid(), reviewer = app::random_uuid(), facility = app::random_uuid();
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status) VALUES($1,'sync-student','S','general','active'),"
+	           "($2,'sync-reviewer','R','general','active')",
+	           {student, reviewer});
+	w.db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'Sync','consent-sync',$2)", {facility, reviewer});
+	w.db.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,'member'),($1,$3,'maintainer')",
+	           {facility, student, reviewer});
+	const auto declare = [&](const std::string &key, const std::string &scopes) {
+		w.db.query("INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) "
+		           "VALUES($1::text,$1::text,$1::text,$2,'unused',jsonb_build_object('service_scopes',$3::jsonb))",
+		           {key, key + "-client", scopes});
+		return "Bearer " + w.project_token(key + "-client", key, 0);
+	};
+	const auto gate = declare("consentgate", R"(["face-consent:read","face-consent:revoke","face-revocation:read"])");
+	const auto reader = declare("consentreader", R"(["face-consent:read"])");
+	const std::string consents = "/api/identity/face-consents?facilityId=" + facility;
+	const std::string revocations = "/api/identity/face-revocations?facilityId=" + facility;
+	const std::string revoke = "/api/identity/face-consent/revoke";
+	const Json policy = get("/api/identity/face-consent/policy").body;
+	const Json input = {{"facilityId", facility}, {"policyVersion", policy.at("version")}};
+	LAPILLI_CHECK_EQ(post("/api/identity/face-consent", input.dump(), "Bearer " + w.token_for(student)).status, 201);
+
+	LAPILLI_CHECK(get(consents, gate).body.at("consents").at(0).at("revokedAt").is_null());
+	LAPILLI_CHECK_EQ(get(consents, reader).status, 200);
+	LAPILLI_CHECK_EQ(get(revocations, reader).status, 403);
+	Json withdrawal = {{"facilityId", facility}, {"userId", student}, {"revokedBy", student}};
+	LAPILLI_CHECK_EQ(post(revoke, withdrawal.dump(), gate).status, 403); // 立ち会いは、その施設の職員だけ
+	withdrawal["revokedBy"] = reviewer;
+	LAPILLI_CHECK_EQ(post(revoke, withdrawal.dump(), reader).status, 403);
+	LAPILLI_CHECK(post(revoke, withdrawal.dump(), gate).body.at("revoked") == 1);
+	LAPILLI_CHECK(get(consents, gate).body.at("consents").at(0).at("revokedAt").is_string());
+	LAPILLI_CHECK_EQ(get(revocations, gate).body.at("revocations").size(), std::size_t{1});
+
+	// 撤回は、対象の人の台帳に、サービスと立ち会った職員を分けて残す。
+	LAPILLI_CHECK_EQ(w.db.query("SELECT 1 FROM operation_logs WHERE user_id=$1 AND method='identity.face_consent.revoke' AND "
+	                            "params->'actor'->>'kind'='service' AND params->>'actorServiceId'='consentgate-client' AND "
+	                            "params->>'delegatedUserId'=$2",
+	                            {student, reviewer})
+	                     .size(),
+	                 std::size_t{1});
+	// 宣言を外すと、次の要求から通らない。
+	w.db.query("UPDATE managed_projects SET schema_definition='{}' WHERE key='consentgate'");
+	LAPILLI_CHECK_EQ(get(consents, gate).status, 403);
 }
 
 LAPILLI_TEST("passkey/export: 指定した施設の所属者の、失効していない公開鍵だけを渡す") {

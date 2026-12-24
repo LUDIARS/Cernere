@@ -33,8 +33,11 @@ Ostiarius にあり、生体情報は施設外へ出ない (Ostiarius `spec/plan
 
 ## API
 
-すべて `/api/identity/` 配下。service 経路は tool client の scope (または admin user) を要求し、
-scope を発行できない project token には暗黙の権限を与えない (`service-scope-auth.ts`)。
+すべて `/api/identity/` 配下。service 経路は scope (または admin user) を要求する。scope を持てるのは次の二つ。
+
+- tool client: 登録した `scopes`。
+- project: 管理者が `service_scopes` に宣言したもの ([service-token.md](service-token.md#service_scopes-宣言-p3))。
+  宣言の無い project token は 403。C++ 版 (`native/src/app/identity.cpp`) だけの形で、Node 版は tool client だけを通す。
 
 ### 本人 (生徒の access token)
 

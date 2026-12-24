@@ -20,8 +20,9 @@ namespace {
 const Json policy = lapilli::json::parse(policy_json);
 const std::set<std::string> reasons{"withdrawn",       "left_facility",   "graduated",
                                     "account_deleted", "consent_expired", "staff_invalidated"};
+/** 呼んだ相手。id は利用者 (道具なら持ち主)。サービスが自分の資格で呼んだときは id が空で、project に鍵が入る。 */
 struct Principal {
-	std::string id, tool{};
+	std::string id, service{}, project{};
 };
 std::string str(const Json &p, const char *key) {
 	auto i = p.find(key);
@@ -61,8 +62,11 @@ Principal scope(AuthDeps &d, const std::string &header, const std::string &requi
 		return {owner, id};
 	} catch (const core::jwt::JwtError &) {
 	}
-	if (verify_project_token_claims(d.config, token, core::now_ms() / 1000))
-		throw denied;
+	// サービスは、管理者が service_scopes に宣言した操作だけを呼べる。
+	if (verify_project_token_claims(d.config, token, core::now_ms() / 1000)) {
+		auto project = require_export_auth(d.db, d.config, header, required);
+		return {"", project.subject, project.project_key};
+	}
 	auto user = current(d, header);
 	if (!is_effective_admin(d.db, user.id))
 		throw denied;
@@ -73,12 +77,18 @@ void audit(io::Database &db, const std::string &action, const Principal &who, co
 	Json params = {{"targetUserId", target},
 	               {"facilityId", nullable(facility)},
 	               {"reason", nullable(reason)},
-	               {"actor", {{"kind", "user"}, {"id", who.id}}},
-	               {"actorServiceId", nullable(who.tool)},
+	               {"actor", who.id.empty() ? Json{{"kind", "service"}, {"id", who.service}} : Json{{"kind", "user"}, {"id", who.id}}},
+	               {"actorServiceId", nullable(who.service)},
 	               {"delegatedUserId", nullable(delegated)}};
 	db.query("INSERT INTO operation_logs(id,user_id,session_id,method,params,status) "
 	         "VALUES($1,$2,'identity:face',$3,$4::jsonb,'ok')",
-	         {random_uuid(), who.id, "identity." + action, params.dump()});
+	         {random_uuid(), who.id.empty() ? target : who.id, "identity." + action, params.dump()});
+}
+/** 一覧の読み取りの記録。operation_logs は利用者ごとの台帳なので、サービスの読み取りは認証の記録に残す。 */
+void audit_read(io::Database &db, const std::string &action, const Principal &who, const std::string &facility) {
+	if (who.id.empty())
+		return log_auth_event("identity." + action, Json{{"projectKey", who.project}, {"clientId", who.service}, {"facilityId", facility}});
+	audit(db, action, who, who.id, facility);
 }
 void expire(io::Database &db, const std::string &user = {}, const std::string &facility = {}) {
 	db.query(
@@ -289,7 +299,7 @@ HttpReply route(AuthDeps &d, const std::string &op, const std::string &body, con
 		Json result = Json::array();
 		for (auto &r : rows.rows)
 			result.push_back(Json{{"userId", *r[0]}, {"facilityId", *r[1]}, {"reason", *r[2]}, {"at", *r[3]}});
-		audit(d.db, "face_revocation.read", who, who.id, facility);
+		audit_read(d.db, "face_revocation.read", who, facility);
 		return ok(Json{{"revocations", result}});
 	}
 	auto invalid = AppError(400, "Invalid face consent request");
@@ -302,7 +312,7 @@ HttpReply route(AuthDeps &d, const std::string &op, const std::string &body, con
 		if (facility.empty())
 			throw AppError(400, "facilityId is required");
 		auto result = consents(d.db, {}, facility);
-		audit(d.db, "face_consent.read", who, who.id, facility);
+		audit_read(d.db, "face_consent.read", who, facility);
 		return ok(result);
 	}
 	if (op == "face-consent/status")
