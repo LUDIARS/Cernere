@@ -1,4 +1,5 @@
 // Domain: configuration-secrets
+// @spec Cernere 設定キー リファレンス / アプリケーション (config.ts)
 #include "core/env.hpp"
 
 #include <cstdlib>

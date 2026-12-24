@@ -1,4 +1,6 @@
 // Domain: project-data
+// @implements SPEC-PROJECT-STORAGE-RESOLUTION
+// @spec トークン用途・既定値・共通プロフィールの境界 / スキーマ既定値は SQL 式ではなく値
 #pragma once
 #include <functional>
 

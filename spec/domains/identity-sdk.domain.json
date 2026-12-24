@@ -1,27 +1,15 @@
 {
   "name": "identity-sdk",
-  "description": "汎用 Identity Service SDK 群。外部サービス向けの認証ルート・トークン生成・キャッシュ・WebSocket 認証アダプタ・プラグイン/プロフィールリポジトリを提供する再利用可能パッケージ。",
+  "description": "サービスに組み込む Identity Service の SDK。id-service (認証ルート・トークン生成・プラグイン・移行の道具) と、その利用者キャッシュ (id-cache) を持つ。Cernere 本体へつなぐ adapter と Composite の SDK は service-integration-sdk が持つ。",
   "presetRules": [],
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "(^|/)packages/id-service/src/core/[^/]+$"
+      "pathPattern": "(^|/)packages/id-cache/"
     },
     {
-      "pathPattern": "(^|/)packages/service-adapter/src/peer/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)packages/service-adapter/src/testing/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)packages/id-cache/src/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)packages/id-service/src/plugin/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)packages/id-service/(?:.*/)?[^/]+$"
+      "pathPattern": "(^|/)packages/id-service/"
     }
   ],
-  "cardTemplate": "Summarise the \"identity-sdk\" domain: 汎用 Identity Service SDK 群。外部サービス向けの認証ルート・トークン生成・キャッシュ・WebSocket 認証アダプタ・プラグイン/プロフィールリポジトリを提供する再利用可能パッケージ。"
+  "cardTemplate": "Summarise the \"identity-sdk\" domain: サービスに組み込む Identity Service の SDK。id-service (認証ルート・トークン生成・プラグイン・移行の道具) と、その利用者キャッシュ (id-cache) を持つ。Cernere 本体へつなぐ adapter と Composite の SDK は service-integration-sdk が持つ。"
 }

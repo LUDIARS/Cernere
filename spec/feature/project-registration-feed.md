@@ -1,4 +1,4 @@
-# SPEC-PROJECT-REGISTRATIONS-001: Project registration feed
+# SPEC-PROJECT-REGISTRATIONS-001: Project registration feed {#SPEC-PROJECT-REGISTRATIONS-001}
 
 `managed_project.list_registrations` is available only on authenticated project WS.
 The authenticated project fixes the storage table. Payload permits only an optional

@@ -80,7 +80,7 @@ get は `{userId, fields?}` を受け取る。fields 省略時は grant.read の
 bio / roleTitle / expertise / hobbies は既存 privacy が明示的に public の場合のみ公開し、
 core または呼び出しサービスの personality opt-out があれば公開しない。
 
-#### SPEC-PROFILE-INPUT-BOUNDARY
+#### SPEC-PROFILE-INPUT-BOUNDARY {#SPEC-PROFILE-INPUT-BOUNDARY}
 
 update は厳密に payload を検査し、role / email / privacy 等の未知項目を拒否する。
 文字数・配列件数を制限し、avatarUrl は http/https または null とする。

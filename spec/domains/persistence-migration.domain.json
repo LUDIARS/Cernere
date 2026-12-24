@@ -5,40 +5,28 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "/server/src/db/"
+      "pathPattern": "(^|/)contracts/migration-dry-run\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)native/src/io/pg\\.[^/]+$"
+      "pathPattern": "(^|/)native/src/app/migrate_main\\.[^/]+$"
     },
     {
-      "pathPattern": "/migrations/"
+      "pathPattern": "(^|/)native/src/core/sql_split\\.[^/]+$"
     },
     {
-      "pathPattern": "/packages/id-service/src/migration/"
-    },
-    {
-      "namePattern": "[Mm][Ii][Gg][Rr][Aa][Tt]"
-    },
-    {
-      "namePattern": "[Ss][Cc][Hh][Ee][Mm][Aa]"
-    },
-    {
-      "namePattern": "[Dd][Rr][Ii][Zz][Zz][Ll][Ee]|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Ii][Oo][Nn]"
-    },
-    {
-      "namePattern": "[Ii][Dd][Ee][Mm][Pp][Oo][Tt][Ee][Nn][Tt]"
-    },
-    {
-      "pathPattern": "(^|/)native/src/app/(?:migrate_main)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)native/src/io/migrate\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)native/src/core/(?:sql_split)\\.[^/]+$"
+      "pathPattern": "(^|/)native/src/io/(?:migrate|pg)\\.[^/]+$"
     },
     {
       "pathPattern": "(^|/)native/tests/(?:core_sql_split_tests|live_pg_tests)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/db/"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/db/"
+    },
+    {
+      "pathPattern": "/migrations/"
     }
   ],
   "cardTemplate": "Summarise the \"persistence-migration\" domain: Drizzle ORM schema, DB connection, and numbered idempotent SQL migrations with the no-DROP / logical-delete rules.",

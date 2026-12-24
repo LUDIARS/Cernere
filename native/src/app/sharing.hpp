@@ -1,4 +1,5 @@
 // Domain: project-data
+// @spec プロジェクト管理設計 / YAML フォーマット / Managed Schemaのカラム共有
 #pragma once
 #include "app/user_session.hpp"
 namespace cr::app {

@@ -1,54 +1,36 @@
 {
   "name": "session-lifecycle",
-  "description": "Always-connected session state machine: Redis user-state (ustate) tracking, TTL (7d), None→LoggedIn→SessionExpired transitions, session store, and reconnection by session ID.",
+  "description": "常時接続セッションの状態と置き場。Redis の利用者の状態 (ustate) と TTL (7 日)、None→LoggedIn→SessionExpired の遷移、プロセス内のセッション表、session ID での再接続を持つ。接続の受け口とメッセージの分配は websocket-transport が持つ。",
   "presetRules": [],
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "/server/src/ws/session-registry"
-    },
-    {
-      "pathPattern": "/server/src/ws/auth"
-    },
-    {
-      "pathPattern": "/server/src/redis"
+      "pathPattern": "(^|/)native/src/app/(?:session_registry|session_store)\\.[^/]+$"
     },
     {
       "pathPattern": "(^|/)native/src/io/redis\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)native/(?:src/app/(?:ws_(?:channel|inbox|server|server_impl|user_session)|http_(?:reply|routes|upgrade))|tests/app_ws_inbox_tests)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "/server/src/auth/auth-session"
-    },
-    {
-      "pathPattern": "/packages/id-cache/src/"
-    },
-    {
-      "namePattern": "[Ss][Ee][Ss][Ss][Ii][Oo][Nn]"
-    },
-    {
-      "namePattern": "[Uu][Ss][Tt][Aa][Tt][Ee]|[Uu][Ss][Ee][Rr]_[Ss][Tt][Aa][Tt][Ee]"
-    },
-    {
-      "namePattern": "[Tt][Tt][Ll]|[Ee][Xx][Pp][Ii][Rr][Ee]"
-    },
-    {
-      "namePattern": "[Rr][Ee][Cc][Oo][Nn][Nn][Ee][Cc][Tt]"
-    },
-    {
-      "pathPattern": "(^|/)native/src/app/(?:session_registry|session_store)\\.[^/]+$"
-    },
-    {
       "pathPattern": "(^|/)native/tests/(?:app_session_registry_tests|live_redis_tests)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/(?:redis|redis-db)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/auth/auth-session\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/ws/session-registry\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/(?:redis-db|redis-session-expiry)\\.[^/]+$"
     }
   ],
-  "cardTemplate": "Summarise the \"session-lifecycle\" domain: Always-connected session state machine: Redis user-state (ustate) tracking, TTL (7d), None→LoggedIn→SessionExpired transitions, session store, and reconnection by session ID.",
+  "cardTemplate": "Summarise the \"session-lifecycle\" domain: 常時接続セッションの状態と置き場。Redis の利用者の状態 (ustate) と TTL (7 日)、None→LoggedIn→SessionExpired の遷移、プロセス内のセッション表、session ID での再接続を持つ。接続の受け口とメッセージの分配は websocket-transport が持つ。",
   "specRefs": [
     "Step 7: セッション状態管理",
     "再接続（セッション ID）",
     "1.3 セキュリティ設計原則"
   ],
-  "rationale": "The Always-Connected Session and its Redis lifecycle are a distinct concern from credential verification, spanning ws session registry and id-cache."
+  "rationale": "Session state and its Redis store are a distinct concern from both credential verification and the socket itself: redis, session_store and session_registry are shared by HTTP and WebSocket entrypoints."
 }

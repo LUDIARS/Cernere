@@ -1,4 +1,5 @@
 // Domain: persistence-migration
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 2. 内部の仕組みの棚卸し / 2.4 migration
 #pragma once
 // migration の SQL の分割と冪等スキップ判定 (server/src/db/migration-files.ts の移植。規則は同じ)。
 

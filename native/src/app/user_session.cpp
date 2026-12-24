@@ -1,4 +1,6 @@
 // Domain: authentication
+// @implements SPEC-DEVICE-REVOCATION
+// @spec トークン用途・既定値・共通プロフィールの境界 / トークン用途の分離
 #include "app/user_session.hpp"
 
 #include "core/integer.hpp"

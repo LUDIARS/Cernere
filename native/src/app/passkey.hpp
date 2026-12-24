@@ -1,4 +1,6 @@
 // Domain: authentication
+// @implements SPEC-PASSKEY-CONTINUE
+// @implements SPEC-PASSKEY-ONBOARDING
 #pragma once
 #include "app/auth_http.hpp"
 namespace cr::app {

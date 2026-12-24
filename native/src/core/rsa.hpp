@@ -1,4 +1,5 @@
 // Domain: oidc-provider
+// @spec OIDC Provider (Cernere を IdP とする OpenID Connect) / 1. 採用フロー / 署名 / 1.1 署名鍵の解決とローテーション
 #pragma once
 // RSA の鍵と RS256 (auth/oidc-keys.ts の node:crypto と jsonwebtoken の使い方だけを移す)。
 // 計算は OpenSSL 3 (EVP) に任せる。鍵は不変なので、複製は同じ鍵を共有する。

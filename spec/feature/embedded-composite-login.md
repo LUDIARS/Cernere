@@ -1,6 +1,6 @@
 # SPEC-EMBEDDED-COMPOSITE-001: Hosted Composite inside the service
 
-## SPEC-EMBEDDED-COMPOSITE-001
+## SPEC-EMBEDDED-COMPOSITE-001 {#SPEC-EMBEDDED-COMPOSITE-001}
 
 GLab must not navigate its top-level window or open a popup to log in. The Composite SDK exports CompositeLoginFrame, embedding Cernere's current /composite/login card. The rounded card, cookie-derived choices, explicit login click, checked enrollment option, help and recovery placement remain the same implementation as /login. Registration, enrollment, consent and recovery navigate inside the frame.
 

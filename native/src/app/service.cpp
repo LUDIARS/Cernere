@@ -1,4 +1,6 @@
 // Domain: authentication
+// @implements SPEC-COMPOSITE-OPERATION-GUARD
+// @implements SPEC-COMPOSITE-DELEGATION
 #include "app/mfa.hpp"
 #include "app/onsite.hpp"
 #include "core/client_ip.hpp"

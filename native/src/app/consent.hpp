@@ -1,4 +1,5 @@
 // Domain: authorization
+// @spec サービス初回ログイン時の権限確認 (同意) 設計 / 4. 判定の関門
 #pragma once
 #include "app/user_session.hpp"
 #include <optional>

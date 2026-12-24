@@ -1,4 +1,5 @@
 // Domain: message-relay
+// @spec peer relay (サービス間直接 WS 通信) / Cernere 側のコマンド
 #include "app/project_dispatch.hpp"
 #include "app/user_session.hpp"
 #include "core/time.hpp"

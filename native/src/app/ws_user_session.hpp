@@ -1,4 +1,5 @@
-// Domain: session-lifecycle
+// Domain: websocket-transport
+// @spec WebSocket プロトコル / 経路 1: `/auth` (ユーザ WS)
 #pragma once
 // /auth WebSocket の 1 接続 (ws/handler.ts と ws/guest.ts)。app/ の外からは使わない。
 // Thread-safety: thread-compatible (deliver / close はどのスレッドからでも呼べる。

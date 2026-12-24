@@ -5,31 +5,25 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "/server/src/logging/"
+      "pathPattern": "(^|/)native/src/app/logging\\.[^/]+$"
     },
     {
-      "pathPattern": "/server/src/.*operation.?log"
+      "pathPattern": "(^|/)native/src/core/log\\.[^/]+$"
     },
     {
-      "namePattern": "[Ll][Oo][Gg](?:$|[_-]|[A-Z]|[Ss](?:$|[_-]|[A-Z])|[Gg][Ee][Rr])"
+      "pathPattern": "(^|/)native/tests/app_logging_tests\\.[^/]+$"
     },
     {
-      "namePattern": "[Oo][Pp][Ee][Rr][Aa][Tt][Ii][Oo][Nn]_[Ll][Oo][Gg]|[Aa][Uu][Dd][Ii][Tt]"
+      "pathPattern": "(^|/)server/src/lib/redact\\.[^/]+$"
     },
     {
-      "namePattern": "[Rr][Ee][Cc][Oo][Rr][Dd]"
+      "pathPattern": "(^|/)server/src/logging/"
     },
     {
-      "pathPattern": "(^|/)server/tests/logging/(?:.*/)?[^/]+$"
+      "pathPattern": "(^|/)server/tests/lib/redact\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)native/src/app/(?:logging)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)native/src/core/(?:log)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)native/tests/(?:app_logging_tests)\\.[^/]+$"
+      "pathPattern": "(^|/)server/tests/logging/"
     }
   ],
   "cardTemplate": "Summarise the \"audit-logging\" domain: Automatic operation logging of every WS command (success and failure) to operation_logs, plus auth/dev loggers.",

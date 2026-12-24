@@ -1,4 +1,5 @@
 // Domain: persistence-migration
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 2. 内部の仕組みの棚卸し / 2.4 migration
 #include "io/migrate.hpp"
 
 #include <algorithm>

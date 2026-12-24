@@ -1,4 +1,5 @@
 // Domain: authentication
+// @spec PASETO 署名鍵 (project-token) の生成・設定
 #pragma once
 // PASETO の鍵 (auth/paseto.ts の loadKeys / getPublicKeys / signPasetoClaims / signProjectToken / verifyPasetoClaims)。
 //

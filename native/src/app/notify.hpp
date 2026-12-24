@@ -1,4 +1,5 @@
 // Domain: login-notification
+// @implements SPEC-LOGIN-ALERT
 #pragma once
 // ログイン通知の文面と配送 (server/src/notify/)。
 //

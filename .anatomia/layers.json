@@ -1,6 +1,14 @@
 {
-  "$comment": "Anatomia のプログラムドメイン (二層判定) 用の層宣言。 glob は repo 相対のファイルパスへ完全一致で当たる (`*` = 1 階層、 `**` = 任意階層)。 Anatomia の module 単位はディレクトリなので、 モジュール 1 つにつき `<dir>/*` を 1 本だけ置き、 glob 同士を重ねない (ローダーが glob 文字列でソートしてから先勝ちで評価するため、 包括 glob を混ぜると個別宣言が効かなくなる)。 server/src/http・ws は外部境界、 auth・identity・oidc・project は認証ドメインの本体、 db・logging・lib は基盤、 frontend と demo と埋め込み SDK の UI は presentation、 テストは横断で shared。 確認は `anatomia domains program --repo .` で unclassified 0 を保つこと。",
+  "$comment": "Anatomia のプログラムドメイン (二層判定) 用の層宣言。 glob は repo 相対のファイルパスへ完全一致で当たる (`*` = 1 階層、 `**` = 任意階層)。 Anatomia の module 単位はディレクトリなので、 モジュール 1 つにつき `<dir>/*` を 1 本だけ置き、 glob 同士を重ねない (ローダーが glob 文字列でソートしてから先勝ちで評価するため、 包括 glob を混ぜると個別宣言が効かなくなる)。 server/src/http・ws は外部境界、 auth・identity・oidc・project は認証ドメインの本体、 db・logging・lib は基盤、 frontend と demo と埋め込み SDK の UI は presentation、 テストは横断で shared。 C++ 版 (native) は、 どこからでも使い他に依存しない core が shared、 Postgres と Redis の io が infrastructure、 サーバ本体の app が application。 確認は `anatomia domains program --repo .` で unclassified 0 を保つこと。",
   "layers": [
+    {
+      "glob": "contracts/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "demo/scripts/*",
+      "layer": "application"
+    },
     {
       "glob": "demo/src/*",
       "layer": "presentation"
@@ -18,11 +26,35 @@
       "layer": "presentation"
     },
     {
+      "glob": "frontend/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "frontend/serve/*",
+      "layer": "presentation"
+    },
+    {
       "glob": "frontend/src/*",
       "layer": "presentation"
     },
     {
       "glob": "frontend/src/components/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "frontend/src/components/consent/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "frontend/src/components/federation/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "frontend/src/components/security/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "frontend/src/components/signup-fields/*",
       "layer": "presentation"
     },
     {
@@ -46,12 +78,72 @@
       "layer": "presentation"
     },
     {
+      "glob": "frontend/src/pages/admin/enterprise/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "frontend/src/pages/admin/workload/*",
+      "layer": "presentation"
+    },
+    {
       "glob": "frontend/src/pages/composite/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "frontend/src/pages/consent/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "frontend/src/pages/continue/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "frontend/src/pages/devices/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "frontend/src/pages/federate/*",
       "layer": "presentation"
     },
     {
       "glob": "frontend/src/pages/oidc/*",
       "layer": "presentation"
+    },
+    {
+      "glob": "frontend/src/pages/onboarding/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "frontend/src/pages/organizations/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "frontend/src/pages/services/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "frontend/src/pages/settings/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "native/deploy/*",
+      "layer": "application"
+    },
+    {
+      "glob": "native/src/app/*",
+      "layer": "application"
+    },
+    {
+      "glob": "native/src/core/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "native/src/io/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "native/tests/*",
+      "layer": "shared"
     },
     {
       "glob": "packages/composite/src/*",
@@ -86,6 +178,10 @@
       "layer": "infrastructure"
     },
     {
+      "glob": "packages/native-composite/src/*",
+      "layer": "application"
+    },
+    {
       "glob": "packages/service-adapter/src/*",
       "layer": "infrastructure"
     },
@@ -106,7 +202,27 @@
       "layer": "application"
     },
     {
+      "glob": "scripts/site/*",
+      "layer": "application"
+    },
+    {
+      "glob": "scripts/site/lib/*",
+      "layer": "application"
+    },
+    {
       "glob": "server/scripts/*",
+      "layer": "application"
+    },
+    {
+      "glob": "server/scripts/env/*",
+      "layer": "application"
+    },
+    {
+      "glob": "server/scripts/site-data/*",
+      "layer": "application"
+    },
+    {
+      "glob": "server/scripts/site-data/contracts/*",
       "layer": "application"
     },
     {
@@ -118,8 +234,36 @@
       "layer": "domain-logic"
     },
     {
+      "glob": "server/src/auth/contracts/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "server/src/consent/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "server/src/consent/contracts/*",
+      "layer": "domain-logic"
+    },
+    {
       "glob": "server/src/db/*",
       "layer": "infrastructure"
+    },
+    {
+      "glob": "server/src/enterprise/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "server/src/federation/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "server/src/federation/contracts/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "server/src/glab/*",
+      "layer": "domain-logic"
     },
     {
       "glob": "server/src/http/*",
@@ -142,11 +286,47 @@
       "layer": "infrastructure"
     },
     {
+      "glob": "server/src/mcp-oauth/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "server/src/mcp-oauth/contracts/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "server/src/notify/*",
+      "layer": "domain-logic"
+    },
+    {
       "glob": "server/src/oidc/*",
       "layer": "domain-logic"
     },
     {
+      "glob": "server/src/org/*",
+      "layer": "domain-logic"
+    },
+    {
       "glob": "server/src/project/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "server/src/signup-fields/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "server/src/signup-fields/contracts/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "server/src/vob/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "server/src/workload/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "server/src/workload/contracts/*",
       "layer": "domain-logic"
     },
     {
@@ -162,7 +342,27 @@
       "layer": "shared"
     },
     {
+      "glob": "server/tests/consent/*",
+      "layer": "shared"
+    },
+    {
       "glob": "server/tests/db/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "server/tests/enterprise/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "server/tests/federation/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "server/tests/frontend/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "server/tests/glab/*",
       "layer": "shared"
     },
     {
@@ -186,11 +386,39 @@
       "layer": "shared"
     },
     {
+      "glob": "server/tests/notify/*",
+      "layer": "shared"
+    },
+    {
       "glob": "server/tests/oidc/*",
       "layer": "shared"
     },
     {
+      "glob": "server/tests/org/*",
+      "layer": "shared"
+    },
+    {
       "glob": "server/tests/project/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "server/tests/scripts/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "server/tests/signup-fields/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "server/tests/site-data/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "server/tests/vob/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "server/tests/workload/*",
       "layer": "shared"
     },
     {

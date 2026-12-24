@@ -1,4 +1,6 @@
 // Domain: enterprise-authentication
+// @implements SPEC-ENTERPRISE-ASSERTION
+// @implements SPEC-ENTERPRISE-SESSION
 #include "app/enterprise_session.hpp"
 
 #include <algorithm>

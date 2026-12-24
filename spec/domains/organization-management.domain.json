@@ -1,32 +1,20 @@
 {
   "name": "organization-management",
-  "description": "Organizations and their membership: create/update/delete organizations, list/add/update-role/remove members with role-gated actions.",
+  "description": "Organizations and their membership: the role rules that decide who may create/update/delete organizations and list/add/update-role/remove members. The WS module that applies them is dispatched by websocket-transport.",
   "presetRules": [],
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "/server/src/project/service"
+      "pathPattern": "(^|/)native/tests/org_samples\\.[^/]+$"
     },
     {
-      "pathPattern": "/frontend/src/pages/"
+      "pathPattern": "(^|/)server/src/org/"
     },
     {
-      "pathPattern": "/server/tests/project/"
-    },
-    {
-      "namePattern": "[Oo][Rr][Gg][Aa][Nn][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|\\[Bb][Oo][Rr][Gg]\\[Bb]"
-    },
-    {
-      "namePattern": "[Mm][Ee][Mm][Bb][Ee][Rr]"
-    },
-    {
-      "namePattern": "[Ii][Nn][Vv][Ii][Tt][Ee]|[Jj][Oo][Ii][Nn]|[Ll][Ee][Aa][Vv][Ee]"
-    },
-    {
-      "pathPattern": "(^|/)native/tests/(?:org_samples)\\.[^/]+$"
+      "pathPattern": "(^|/)server/tests/org/"
     }
   ],
-  "cardTemplate": "Summarise the \"organization-management\" domain: Organizations and their membership: create/update/delete organizations, list/add/update-role/remove members with role-gated actions.",
+  "cardTemplate": "Summarise the \"organization-management\" domain: Organizations and their membership: the role rules that decide who may create/update/delete organizations and list/add/update-role/remove members. The WS module that applies them is dispatched by websocket-transport.",
   "specRefs": [
     "Organization (organization)",
     "Member (member)",

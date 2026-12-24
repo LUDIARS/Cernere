@@ -1,4 +1,5 @@
 // Domain: authentication
+// @spec Cernere 設定キー リファレンス / アプリケーション (config.ts)
 #include "core/client_ip.hpp"
 
 #include <stdexcept>

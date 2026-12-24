@@ -1,4 +1,5 @@
-// Domain: session-lifecycle
+// Domain: websocket-transport
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 3. 外から届く受け口の一覧 (移植の単位) / 3.1 HTTP
 #pragma once
 // HTTP の応答の組み立て (HTTP の経路と、upgrade を断るときに使う)。app/ の外からは使わない。
 

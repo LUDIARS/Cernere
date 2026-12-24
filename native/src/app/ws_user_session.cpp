@@ -1,4 +1,5 @@
-// Domain: session-lifecycle
+// Domain: websocket-transport
+// @spec WebSocket プロトコル / 経路 1: `/auth` (ユーザ WS)
 #include "app/ws_user_session.hpp"
 
 #include <cstdint>

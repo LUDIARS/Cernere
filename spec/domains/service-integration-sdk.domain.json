@@ -1,47 +1,26 @@
 {
   "name": "service-integration-sdk",
-  "description": "SDKs and adapters letting external services authenticate against Cernere: service-adapter WebSocket auth, id-service SDK, id-cache, and compatibility shims.",
+  "description": "外のサービスが Cernere 本体へつなぐための SDK。service-adapter (WebSocket 認証・peer・企業認証の middleware) と、Composite ログインの SDK (Web と native) を持つ。",
   "presetRules": [],
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "/packages/service-adapter/"
+      "pathPattern": "(^|/)packages/composite/"
     },
     {
-      "pathPattern": "/packages/id-service/"
+      "pathPattern": "(^|/)packages/native-composite/"
     },
     {
-      "pathPattern": "/packages/id-cache/"
+      "pathPattern": "(^|/)packages/service-adapter/"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/auth/(?:composite-delegation-sdk|composite-sdk-client|composite-sdk-identity|composite-sdk-session|composite-upload-sdk|native-composite)\\.[^/]+$"
     },
     {
       "pathPattern": "/lib/vestigium/"
-    },
-    {
-      "namePattern": "[Aa][Dd][Aa][Pp][Tt][Ee][Rr]|[Ss][Dd][Kk]"
-    },
-    {
-      "namePattern": "[Ss][Ee][Rr][Vv][Ii][Cc][Ee].?[Aa][Dd][Aa][Pp][Tt][Ee][Rr]"
-    },
-    {
-      "namePattern": "[Pp][Ee][Ee][Rr]"
-    },
-    {
-      "namePattern": "[Ii][Dd].?[Ss][Ee][Rr][Vv][Ii][Cc][Ee]|[Ii][Dd].?[Cc][Aa][Cc][Hh][Ee]"
-    },
-    {
-      "pathPattern": "(^|/)packages/service-adapter/(?:.*/)?[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)packages/composite/src/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)packages/composite/tests/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)packages/native-composite/src/[^/]+$"
     }
   ],
-  "cardTemplate": "Summarise the \"service-integration-sdk\" domain: SDKs and adapters letting external services authenticate against Cernere: service-adapter WebSocket auth, id-service SDK, id-cache, and compatibility shims.",
+  "cardTemplate": "Summarise the \"service-integration-sdk\" domain: 外のサービスが Cernere 本体へつなぐための SDK。service-adapter (WebSocket 認証・peer・企業認証の middleware) と、Composite ログインの SDK (Web と native) を持つ。",
   "specRefs": [
     "SPEC-COMPOSITE-UPLOAD-RESERVATION",
     "SPEC-COMPOSITE-DELEGATION",
@@ -54,5 +33,5 @@
     "3. @cernere/auth",
     "別プロジェクトへの実装ガイド"
   ],
-  "rationale": "The packages/ SDKs exist so other LUDIARS services consume Cernere auth; a distinct integration surface separate from the core server."
+  "rationale": "The packages/ SDKs that talk to a running Cernere exist so other LUDIARS services consume its auth; a distinct integration surface separate from the core server and from the self-contained id-service (identity-sdk)."
 }

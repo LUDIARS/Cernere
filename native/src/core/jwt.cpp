@@ -1,4 +1,5 @@
 // Domain: authentication
+// @spec トークン用途・既定値・共通プロフィールの境界 / トークン用途の分離
 #include "core/jwt.hpp"
 
 #include <cmath>

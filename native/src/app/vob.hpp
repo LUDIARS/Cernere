@@ -1,4 +1,5 @@
 // Domain: vob-registration
+// @implements SPEC-VOB-DISCORD-REGISTRATION
 #pragma once
 // V.O.B の Discord からの登録 (server/src/vob/、spec/feature/vob-discord-registration.md)。
 //

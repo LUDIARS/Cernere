@@ -1,4 +1,5 @@
 // Domain: authentication
+// @spec 認証フロー一覧 / 7. Discord account link / unlink
 #include "app/oauth_link.hpp"
 
 #include <array>

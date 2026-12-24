@@ -1,4 +1,5 @@
 // Domain: authorization
+// @spec サービス初回ログイン時の権限確認 (同意) 設計 / 4. 判定の関門
 #include "app/consent.hpp"
 #include "app/command_util.hpp"
 #include "lapilli/text.hpp"

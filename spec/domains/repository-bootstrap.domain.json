@@ -1,17 +1,29 @@
 {
   "name": "repository-bootstrap",
-  "description": "Developer setup of the repository itself: git submodule retrieval, lib/vestigium build ordering, and npm dependency installation for server / frontend / packages. Runtime behaviour is out of scope.",
+  "description": "Developer setup of the repository itself: git submodule retrieval, lib/vestigium build ordering, npm dependency installation and frontend build for server / frontend / packages, lock-file checks, and test-runner setup. Runtime behaviour is out of scope.",
   "presetRules": [],
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "/scripts/"
+      "pathPattern": "(^|/)scripts/bootstrap\\.[^/]+$"
     },
     {
-      "namePattern": "[Bb][Oo][Oo][Tt][Ss][Tt][Rr][Aa][Pp]|[Ss][Uu][Bb][Mm][Oo][Dd][Uu][Ll][Ee]"
+      "pathPattern": "(^|/)scripts/site/(?:build-frontend|setup)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)scripts/site/lib/run-process\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/scripts/(?:verify-vite-lock|vite-lock)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/setup\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/vitest\\.[^/]+$"
     }
   ],
-  "cardTemplate": "Summarise the \"repository-bootstrap\" domain: Developer setup of the repository itself — submodule retrieval, lib/vestigium build ordering, and npm dependency installation.",
+  "cardTemplate": "Summarise the \"repository-bootstrap\" domain: Developer setup of the repository itself: git submodule retrieval, lib/vestigium build ordering, npm dependency installation and frontend build for server / frontend / packages, lock-file checks, and test-runner setup. Runtime behaviour is out of scope.",
   "specRefs": [
     "README.md 依存インストール",
     ".github/workflows/compile-check.yml Build Vestigium submodule"

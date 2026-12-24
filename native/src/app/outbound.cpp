@@ -1,4 +1,5 @@
 // Domain: platform-ops
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 1. 依存の棚卸し (移行前 → 判断) / C++ 化の方針 (2026-12-13 に決定)
 #include "app/outbound.hpp"
 
 #include <stdexcept>

@@ -1,4 +1,5 @@
 // Domain: authentication
+// @spec 認証フロー一覧 / 7. Discord account link / unlink
 #pragma once
 // GitHub / Google / Discord のアカウント連携 (auth/oauth-link.ts・oauth-state.ts・http/oauth-handler.ts)。
 //

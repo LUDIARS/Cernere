@@ -1,4 +1,5 @@
 // Domain: authentication
+// @implements SPEC-COMPOSITE-PROJECT-PKCE
 #pragma once
 // authCode と Composite の宛先 (auth/auth-code-store.ts・lib/crypto/pkce.ts・project/composite-origin-policy.ts・
 // auth/composite-redirect.ts の読む側・auth/composite-grant.ts・http/cernere-origin.ts・http/export-auth.ts・

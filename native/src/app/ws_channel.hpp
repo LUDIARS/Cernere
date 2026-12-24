@@ -1,4 +1,5 @@
-// Domain: session-lifecycle
+// Domain: websocket-transport
+// @spec WebSocket プロトコル / ping/pong タイムアウト
 #pragma once
 // WebSocket の 1 接続の共通部分 (/auth と /ws/project)。app/ の外からは使わない。
 //

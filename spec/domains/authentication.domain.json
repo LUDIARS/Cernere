@@ -5,76 +5,7 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "/server/src/auth/"
-    },
-    {
-      "pathPattern": "/server/src/oidc/"
-    },
-    {
-      "pathPattern": "/server/src/identity/"
-    },
-    {
-      "pathPattern": "/server/src/http/"
-    },
-    {
-      "pathPattern": "/packages/id-service/src/"
-    },
-    {
-      "pathPattern": "(^|/)server/src/http/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/auth/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/auth/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/lib/crypto/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/lib/crypto/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)packages/service-adapter/src/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)packages/service-adapter/tests/[^/]+$"
-    },
-    {
-      "namePattern": "[Aa][Uu][Tt][Hh]"
-    },
-    {
-      "namePattern": "[Ll][Oo][Gg][Ii][Nn]"
-    },
-    {
-      "namePattern": "[Oo][Aa][Uu][Tt][Hh]"
-    },
-    {
-      "namePattern": "[Oo][Ii][Dd][Cc]"
-    },
-    {
-      "namePattern": "[Jj][Ww][Tt]|[Pp][Aa][Ss][Ee][Tt][Oo]"
-    },
-    {
-      "namePattern": "[Mm][Ff][Aa]|[Tt][Oo][Tt][Pp]"
-    },
-    {
-      "namePattern": "[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Bb][Cc][Rr][Yy][Pp][Tt]"
-    },
-    {
-      "pathPattern": "(^|/)server/src/identity/(?:.*/)?[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/identity/(?:.*/)?[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)frontend/src/(lib/browser-(refresh|token-store)\\.ts|pages/(DeviceSessionsPage|PasskeyRecoveryPage)\\.tsx|pages/admin/AccountRecoveryPage\\.tsx)$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/lib/authentication-evidence\\.ts$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/http/[^/]+$"
+      "pathPattern": "(^|/)contracts/(?:onsite-assurance|onsite-attestation|onsite-kiosk-registration|onsite-requirement|service-token-verify)\\.[^/]+$"
     },
     {
       "pathPattern": "(^|/)native/src/app/(?:auth_code|auth_http|commands_self|device|device_proof|external|face_policy|google_oidc|identity|input_uuid|mfa|oauth_link|onsite|pairing|passkey|recovery|self_recovery|service|signing_keys|user_session)\\.[^/]+$"
@@ -83,7 +14,49 @@
       "pathPattern": "(^|/)native/src/core/(?:bcrypt|client_ip|jwt|openssl_bytes|paseto|paseto_keys|rs256|secret_box|webauthn)\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)native/tests/(?:app_(?:auth_code|auth_http|commands|external|mfa)_tests|core_(?:bcrypt|client_ip|jwt|paseto|secret_box|webauthn)_tests|live_(?:external|http)_tests|external_fixture|(?:device_proof|external|self_recovery|venue_signup|webauthn)_samples|(?:face_policy|kiosk|recovery)_sample)\\.[^/]+$"
+      "pathPattern": "(^|/)native/tests/(?:app_auth_code_tests|app_auth_http_tests|app_commands_tests|app_external_tests|app_mfa_tests|core_bcrypt_tests|core_client_ip_tests|core_jwt_tests|core_paseto_tests|core_secret_box_tests|core_webauthn_tests|device_proof_samples|external_fixture|external_samples|face_policy_sample|kiosk_sample|live_external_tests|live_http_tests|recovery_sample|self_recovery_samples|venue_signup_samples|webauthn_samples)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/auth/(?:access-review-origin|auth-code|auth-code-store|composite-device-proof|composite-grant|composite-redirect|composite-session|composite-ws-url|credential-rate-limit|device-command|device-cookie|device-credential|device-origin|device-pairing|device-rotation|device-token|google-id-token|google-oidc-client|google-oidc-request|google-signing-keys|hq-test-account-deletion|identity-verification|jwt|login-methods|mailer|mfa-challenge|mfa-contract|mfa-mail|mfa-records|mfa-settings|mfa-totp|mfa-user|oauth-link|oauth-state|onsite-assurance|onsite-attestation|onsite-challenge|onsite-challenge-store|onsite-kiosk-input|onsite-kiosk-registry|paseto|passkey-candidates|passkey-login-challenge|passkey-login-decoy|passkey-public-error|passkey-rate-limit|pending-allowlist|project-token-onsite|recovery-code|recovery-command|recovery-request|registration-grant|retired-login|service-token|service-user-view|session-keys|token-hash|user-access|user-access-command|user-session-state|venue-attestation|venue-challenge-state|venue-challenge-store|venue-challenge-sweeper|venue-registration|venue-registration-signup|verify-embedded-webauthn|webauthn-frame-policy|webauthn-origins|webauthn-policy)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/auth/contracts/"
+    },
+    {
+      "pathPattern": "(^|/)server/src/http/(?:action-auth-handler|auth-code-exchange-handler|auth-handler|bearer-user|cernere-origin|client-ip|composite-exchange|composite-handler|composite-identity-handler|composite-onsite|composite-service-handler|device-handler|export-auth|face-consent-handler|face-identity-auth|face-revocation-handler|identity-roster-handler|mfa-handler|mfa-routes|oauth-handler|onsite-attestation-handler|onsite-kiosk-admin-handler|onsite-routes|passkey-handler|passkey-recovery-handler|project-service-scope-auth|rate-limit-subject|recovery-code-handler|service-scope-auth|venue-registration-handler|venue-registration-routes)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/identity/"
+    },
+    {
+      "pathPattern": "(^|/)server/src/lib/crypto/"
+    },
+    {
+      "pathPattern": "(^|/)server/src/lib/user-agent-summary\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/project/(?:onsite-mfa|onsite-mfa-policy)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/ws/composite-auth\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/auth/(?:access-review-origin|auth-code-store|composite-auth-handoff|composite-device-proof|composite-redirect|composite-session|composite-ws-url|credential-rate-limit|device-rotation|device-token|embedded-handoff|fake-mfa-redis|federated-session-role|hq-test-account-deletion|jwt|login-methods|mfa-totp|oauth-link|oauth-state|onsite-attestation|onsite-kiosk-registry|onsite-mfa-flow|paseto|passkey-login-challenge|passkey-login-decoy|passkey-public-error|passkey-rate-limit|pending-allowlist|recovery-code|registration-grant|retired-login|service-token|service-user-view|session-keys|user-session-state|venue-attestation|venue-challenge-state|venue-registration-signup|webauthn-assertion-audience|webauthn-frame-policy|webauthn-origins)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/http/(?:auth-code-exchange-handler|client-ip|composite-exchange|composite-identity-handler|composite-onsite|composite-service-handler|device-handler|export-auth|face-consent-handler|face-legacy-surface-removed|face-revocation-handler|project-service-scope-auth|project-token-onsite|rate-limit-subject|service-scope-auth|venue-registration-handler)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/identity/"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/lib/crypto/"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/lib/user-agent-summary\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/project/onsite-mfa\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"authentication\" domain: Credential verification, token issuance, and the face consent / revocation-instruction contract (biometric templates and photos live only on facility kiosk hosts).",

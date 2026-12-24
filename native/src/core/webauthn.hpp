@@ -1,4 +1,5 @@
 // Domain: authentication
+// @implements SPEC-PASSKEY-CONTINUE
 #pragma once
 #include "lapilli/json.hpp"
 #include <cstdint>

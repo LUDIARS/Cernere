@@ -1,4 +1,6 @@
 // Domain: platform-ops
+// @implements SPEC-ADMIN-BOOTSTRAP
+// @spec Excubitor Vault による秘密情報の管理 / project credential CLI
 #pragma once
 // サーバの上の運用者が使う道具 (server/scripts/、server/src/project/vault-*.ts、server/src/auth/admin-bootstrap.ts)。
 //

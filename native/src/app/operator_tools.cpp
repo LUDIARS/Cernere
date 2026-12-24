@@ -1,4 +1,6 @@
 // Domain: platform-ops
+// @implements SPEC-ADMIN-BOOTSTRAP
+// @spec Excubitor Vault による秘密情報の管理 / project credential CLI
 #include "app/operator_tools.hpp"
 
 #include <algorithm>

@@ -166,7 +166,7 @@ Memoria Hub Shell が manifest probe (`<origin>/.well-known/ludiars-app.json`) �
 
 ## マイグレーションロジック
 
-#### SPEC-PROJECT-STORAGE-RESOLUTION
+#### SPEC-PROJECT-STORAGE-RESOLUTION {#SPEC-PROJECT-STORAGE-RESOLUTION}
 
 `managed_projects.storage_slug` が動的テーブル名の唯一の正本である。登録時は key から
 安全な slug を導出し、既存 slug と衝突する場合は `_2`, `_3` の順で一意な値を発行する。

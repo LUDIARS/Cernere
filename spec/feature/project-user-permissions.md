@@ -1,4 +1,4 @@
-# SPEC-PROJECT-USER-PERMISSIONS-001: Effective project user permissions
+# SPEC-PROJECT-USER-PERMISSIONS-001: Effective project user permissions {#SPEC-PROJECT-USER-PERMISSIONS-001}
 
 Authenticated project WebSocket callers can request managed_project.get_user_permissions with userId.
 The project is fixed by the authenticated connection; a differing targetProjectKey is rejected.

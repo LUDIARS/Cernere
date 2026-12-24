@@ -1,4 +1,5 @@
 // Domain: audit-logging
+// @spec Cernere 設定キー リファレンス / ログ出力 (logging/*)
 #pragma once
 // サーバの記録。標準出力・標準エラーへ 1 行ずつ書き、入れてあれば同じ行を sink にも渡す (Node 版の console と、その取り込み)。
 // 1 行は改行まで含めて 1 回で書くので、複数スレッドの行は混ざらない。

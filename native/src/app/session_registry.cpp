@@ -1,4 +1,5 @@
 // Domain: session-lifecycle
+// @spec Cernere セキュリティ設計書 / 2. 認証アーキテクチャ / 2.2 常時接続による継続的検証
 #include "app/session_registry.hpp"
 
 namespace cr::app {

@@ -1,4 +1,5 @@
 // Domain: session-lifecycle
+// @spec Cernere セキュリティ設計書 / 5. Redis ステート管理
 #include "app/session_store.hpp"
 
 #include <algorithm>

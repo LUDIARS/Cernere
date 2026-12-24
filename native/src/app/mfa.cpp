@@ -1,4 +1,7 @@
 // Domain: authentication
+// @implements SPEC-MFA-TOTP
+// @implements SPEC-MFA-CHALLENGE
+// @implements SPEC-MFA-SETTINGS
 #include "app/service.hpp"
 #include "app/auth_code.hpp"
 #include "app/federation.hpp"

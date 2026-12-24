@@ -1,4 +1,4 @@
-# SPEC-CR-NATIVE-COMPOSITE
+# SPEC-CR-NATIVE-COMPOSITE {#SPEC-CR-NATIVE-COMPOSITE}
 
 Requested by neco on 2026-10-18 as part of Cocoiru's minimal app/plugin split.
 Source baseline: Cernere 616b6d1. Public package: `@ludiars/cernere-native-composite`.

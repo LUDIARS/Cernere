@@ -1,4 +1,6 @@
 // Domain: authentication
+// @implements SPEC-DEVICE-SESSION
+// @implements SPEC-DEVICE-ROTATION
 #include "app/device.hpp"
 #include "app/command_util.hpp"
 #include "core/client_ip.hpp"

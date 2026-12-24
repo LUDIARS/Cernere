@@ -1,4 +1,5 @@
 // Domain: authentication
+// @spec 顔認証の同意記録と失効指示
 #pragma once
 #include "app/auth_http.hpp"
 namespace cr::app::identity {

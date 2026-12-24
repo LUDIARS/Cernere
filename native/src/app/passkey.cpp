@@ -1,4 +1,6 @@
 // Domain: authentication
+// @implements SPEC-PASSKEY-CONTINUE
+// @implements SPEC-PASSKEY-ONBOARDING
 #include "app/federation_http.hpp"
 #include "app/device_proof.hpp"
 #include "app/onsite.hpp"

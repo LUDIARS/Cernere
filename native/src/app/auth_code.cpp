@@ -1,4 +1,5 @@
 // Domain: authentication
+// @implements SPEC-COMPOSITE-PROJECT-PKCE
 #include "app/auth_code.hpp"
 
 #include <algorithm>

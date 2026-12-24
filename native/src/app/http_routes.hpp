@@ -1,4 +1,5 @@
-// Domain: session-lifecycle
+// Domain: websocket-transport
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 3. 外から届く受け口の一覧 (移植の単位) / 3.1 HTTP
 #pragma once
 // HTTP の 1 要求。決まった経路へ渡し、WebSocket の upgrade は認証してから接続を開く。app/ の外からは使わない。
 // 受け口 (読み書き・上限・keep-alive) は Lapilli の Server が持つ。ここは I/O スレッドで呼ばれるので、

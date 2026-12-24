@@ -1,4 +1,5 @@
 // Domain: configuration-secrets
+// @spec Cernere 設定キー リファレンス
 #include "app/config.hpp"
 
 #include <regex>

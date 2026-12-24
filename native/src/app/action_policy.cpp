@@ -1,4 +1,5 @@
 // Domain: authorization
+// @spec 認証フロー一覧 / 共通: Action authentication (破壊的操作の step-up)
 #include "app/action_policy.hpp"
 
 #include <array>

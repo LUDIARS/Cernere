@@ -1,6 +1,6 @@
 # One-operation service delegation
 
-## SPEC-COMPOSITE-DELEGATION
+## SPEC-COMPOSITE-DELEGATION {#SPEC-COMPOSITE-DELEGATION}
 
 This supplements the accepted 2026-10-30 project/PKCE cutover. It does not revive the old hub user-token
 contract. Auth codes still live 60 seconds and service grants at most 15 minutes. A downstream delegation

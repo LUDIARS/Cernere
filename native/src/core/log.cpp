@@ -1,4 +1,5 @@
 // Domain: audit-logging
+// @spec Cernere 設定キー リファレンス / ログ出力 (logging/*)
 #include "core/log.hpp"
 
 #include <iostream>

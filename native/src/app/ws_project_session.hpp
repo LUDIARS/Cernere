@@ -1,4 +1,5 @@
 // Domain: project-definition
+// @spec WebSocket プロトコル / 経路 2: `/ws/project` (プロジェクト WS)
 #pragma once
 // /ws/project の 1 接続 (ws/project-handler.ts)。app/ の外からは使わない。
 // Thread-safety: thread-compatible (registered_ は worker の待ち行列の中だけ、

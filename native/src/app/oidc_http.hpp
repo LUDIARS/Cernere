@@ -1,4 +1,5 @@
 // Domain: oidc-provider
+// @spec OIDC Provider (Cernere を IdP とする OpenID Connect) / 2. エンドポイント
 #pragma once
 // OIDC / MCP の HTTP の受け口 (http/oidc-handler.ts)。app/ の外からは使わない。
 //

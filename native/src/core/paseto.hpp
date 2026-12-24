@@ -1,4 +1,5 @@
 // Domain: authentication
+// @spec PASETO 署名鍵 (project-token) の生成・設定
 #pragma once
 // PASETO v4.public (Ed25519) — server/src/auth/paseto.ts が使う npm `paseto` 3.x の V4.sign / V4.verify と同じ結果。
 //

@@ -1,4 +1,5 @@
 // Domain: oidc-provider
+// @spec OIDC Provider (Cernere を IdP とする OpenID Connect) / 4. claims
 #include "app/oidc_scopes.hpp"
 
 #include <algorithm>

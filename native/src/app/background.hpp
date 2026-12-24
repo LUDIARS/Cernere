@@ -1,4 +1,5 @@
 // Domain: platform-ops
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 2. 内部の仕組みの棚卸し / 2.1 起動順 (index.ts / bootstrap.ts)
 #pragma once
 // 要求の外で動かす仕事: 決まった間隔の仕事 (Periodic) と、応答を待たせない送信 (Background)。
 

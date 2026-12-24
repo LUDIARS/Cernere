@@ -1,4 +1,5 @@
 // Domain: platform-ops
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 6. 切り替え方 (並行稼働) / 6.1 切り替える前に要ること
 #include "app/preflight.hpp"
 
 #include "app/oidc_keys.hpp"

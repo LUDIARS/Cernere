@@ -1,4 +1,5 @@
 // Domain: authentication
+// @spec トークン用途・既定値・共通プロフィールの境界 / トークン用途の分離
 #pragma once
 // JWT HS256 (server/src/auth/jwt.ts の jsonwebtoken の使い方だけを移す)。
 //

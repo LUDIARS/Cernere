@@ -1,4 +1,5 @@
 // Domain: authentication
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 1. 依存の棚卸し (移行前 → 判断) / 移行後の C++ 依存 (閉じた許可リスト)
 #pragma once
 // std::string のバイト列を OpenSSL の C API へ渡す形にする。型の読み替えと長さの検査をここだけで行う。
 

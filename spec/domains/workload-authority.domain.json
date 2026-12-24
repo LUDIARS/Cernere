@@ -5,13 +5,25 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "(^|/)server/(?:src|tests)/workload/(?:.*/)?[^/]+$"
+      "pathPattern": "(^|/)contracts/(?:workload-claims|workload-grant|workload-listener-config|workload-registration)\\.[^/]+$"
     },
     {
       "pathPattern": "(^|/)native/src/app/(?:workload|workload_listener)\\.[^/]+$"
     },
     {
       "pathPattern": "(^|/)native/tests/(?:app_workload_tests|live_workload_tests|workload_samples)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/http/(?:workload-listener|workload-listener-config|workload-routes)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/http/contracts/"
+    },
+    {
+      "pathPattern": "(^|/)server/src/workload/"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/workload/"
     }
   ],
   "cardTemplate": "Summarise the \"workload-authority\" domain: 利用者でなく、動いているサービスそのもの (workload) の権限。管理者による登録と付与、証明書と claims の照合、専用の TLS の受け口を持つ。",

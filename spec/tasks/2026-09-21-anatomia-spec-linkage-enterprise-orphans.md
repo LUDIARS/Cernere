@@ -56,3 +56,12 @@ link store 側の clause 解決の問題と見ている。
 - `packages/service-adapter/src/`
 - `frontend/src/pages/admin/`
 - `spec/feature/`, `spec/domains/`
+
+## 結果 (2026-12-25)
+
+- 原因は本リポの側。Anatomia が `@implements SPEC-xxx` の相手にするのは、見出しの末尾に `{#SPEC-xxx}` と書いた ID だけで、
+  見出しの文字に `SPEC-xxx` が入っているだけでは結ばれない。`@implements` は 1 件も明示のリンクになっておらず、orphan にならない
+  ファイルは、ファイル名と見出しの単語が似ていることによる推定のリンクが付いていただけだった。
+- 対処: SPEC の見出しすべてに `{#SPEC-xxx}` を付け、C++ 版 (`native/src/`) にも `@implements` / `@spec` を書いた。
+- 残り: `SPEC-COMPOSITE-AUTH-ALTERNATIVES`・`-AUTHCODE-HANDOFF`・`-PASSKEY-AUTOSTART`・`-PASSKEY-PUBLIC-ERRORS`・`-PASSKEY-RATE-LIMIT`
+  はコードから参照されているが、spec に節が無い。完了条件 2 の `@implements` の追加もまだ。

@@ -1,6 +1,6 @@
 # Project-bound Composite authorization codes
 
-## SPEC-COMPOSITE-PROJECT-PKCE
+## SPEC-COMPOSITE-PROJECT-PKCE {#SPEC-COMPOSITE-PROJECT-PKCE}
 
 The accepted contract is [the 2026-10-30 design](../plan/2026-10-30-authcode-service-binding.md).
 Service code issuance binds the project, registered origin, subject and an S256 challenge. Exchange requires

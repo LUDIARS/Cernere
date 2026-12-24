@@ -1,4 +1,5 @@
 // Domain: authentication
+// @implements SPEC-RECOVERY-RATE-LIMIT
 // auth/recovery-code.ts, auth/recovery-request.ts and http/recovery-code-handler.ts
 #include "app/command_util.hpp"
 #include "app/input_uuid.hpp"

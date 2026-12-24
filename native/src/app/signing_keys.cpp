@@ -1,4 +1,6 @@
 // Domain: authentication
+// @implements SPEC-GOOGLE-OIDC-VERIFICATION
+// @implements SPEC-ENTERPRISE-ASSERTION
 #include "app/signing_keys.hpp"
 
 #include <algorithm>

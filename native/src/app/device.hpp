@@ -1,4 +1,6 @@
 // Domain: authentication
+// @implements SPEC-DEVICE-SESSION
+// @implements SPEC-DEVICE-ROTATION
 #pragma once
 
 #include "app/auth_http.hpp"

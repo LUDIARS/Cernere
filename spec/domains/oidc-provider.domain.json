@@ -5,40 +5,31 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "/server/src/oidc/|/server/src/auth/oidc-|/server/tests/oidc/|/server/tests/auth/oidc-|/migrations/039_oidc_signing_keys"
-    },
-    {
-      "pathPattern": "(^|/)server/src/oidc/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/oidc/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)frontend/src/pages/admin/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)frontend/src/pages/oidc/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/auth/oidc-[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/auth/oidc-[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)migrations/039_oidc_signing_keys\\.sql$"
-    },
-    {
-      "namePattern": "[Oo][Ii][Dd][Cc]|[Jj][Ww][Kk][Ss]|[Ss][Ii][Gg][Nn][Ii][Nn][Gg][Kk][Ee][Yy]"
-    },
-    {
       "pathPattern": "(^|/)native/src/app/(?:oidc|oidc_clients|oidc_http|oidc_keys|oidc_scopes)\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)native/src/core/(?:rsa)\\.[^/]+$"
+      "pathPattern": "(^|/)native/src/core/rsa\\.[^/]+$"
     },
     {
       "pathPattern": "(^|/)native/tests/(?:app_oidc_tests|live_oidc_tests|oidc_samples)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/auth/(?:oidc-key-repository|oidc-keys)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/http/oidc-handler\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/oidc/"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/auth/(?:oidc-key-persistence|oidc-keys|oidc-keys-rotation)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/oidc/"
+    },
+    {
+      "pathPattern": "(^|/)migrations/039_oidc_signing_keys\\.sql$"
     }
   ],
   "cardTemplate": "Summarise the \"oidc-provider\" domain: Cernere を IdP とする OpenID Connect プロバイダ。認可コード発行、トークン交換、approve/deny、userinfo、外部 RP 向けエンドポイントと OIDC クライアント管理。"

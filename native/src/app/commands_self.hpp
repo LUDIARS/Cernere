@@ -1,4 +1,7 @@
 // Domain: authentication
+// @implements SPEC-DEVICE-REVOCATION
+// @implements SPEC-HQ-TEST-ACCOUNT-DELETION
+// @spec 認証フロー一覧 / 利用許可 (許可制 案 A、2026-10-15)
 #pragma once
 // /auth WS の本人向けモジュール (server/src/commands.ts の profile / user、
 // notify/security-event-command.ts、auth/user-access-command.ts、auth/device-command.ts)。

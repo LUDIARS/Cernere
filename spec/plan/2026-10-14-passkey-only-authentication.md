@@ -44,7 +44,7 @@
 
 ## 1. 範囲
 
-### SPEC-LEGACY-LOGIN-RETIRED
+### SPEC-LEGACY-LOGIN-RETIRED {#SPEC-LEGACY-LOGIN-RETIRED}
 
 廃止 (410 `{ error: "login_method_retired", method }`):
 
@@ -66,7 +66,7 @@ Cr は本運用前のため、切替時に DB をリセットする (neco 2026-1
 
 ## 2. 入口の統合
 
-### SPEC-PASSKEY-CONTINUE
+### SPEC-PASSKEY-CONTINUE {#SPEC-PASSKEY-CONTINUE}
 
 画面のボタンは「パスキーで続ける」1 つ。
 
@@ -77,7 +77,7 @@ Cr は本運用前のため、切替時に DB をリセットする (neco 2026-1
 
 composite (埋め込み SDK) のログインは同じ順序にする。**新規作成は Cr origin の popup でだけ行う** (§3 のオンボーディングを Cr で済ませてから authCode を親へ返す)。経路 A (サービス backend → project WS) の `passkey-signup-*` は 410 にする。メール/パスワード欄と Google/GitHub ボタンは UI から消す。
 
-### SPEC-DISPLAY-NAME-DEFERRED
+### SPEC-DISPLAY-NAME-DEFERRED {#SPEC-DISPLAY-NAME-DEFERRED}
 
 - 作成時は `display_name=''`、`login=''`、`display_name_source='unset'`。
 - 認証器へ渡す `user.name` / `displayName` は `Cernere <userId 先頭 8 桁>`。user handle (userId) は変えない。
@@ -86,7 +86,7 @@ composite (埋め込み SDK) のログインは同じ順序にする。**新規�
 
 ## 3. オンボーディング (Cr origin)
 
-### SPEC-PASSKEY-ONBOARDING
+### SPEC-PASSKEY-ONBOARDING {#SPEC-PASSKEY-ONBOARDING}
 
 `/onboarding` は Cr フロントの通常のログイン済みページ。専用 token は作らない。順序:
 
@@ -101,7 +101,7 @@ composite (埋め込み SDK) のログインは同じ順序にする。**新規�
 
 ## 4. 別端末の追加 (PC → スマホ)
 
-### SPEC-DEVICE-PAIRING
+### SPEC-DEVICE-PAIRING {#SPEC-DEVICE-PAIRING}
 
 既存の device-link を「即時登録」から「保留 + 元端末承認」に変える。プロフィールから出す追加 QR も同じ。
 
@@ -114,13 +114,13 @@ composite (埋め込み SDK) のログインは同じ順序にする。**新規�
 
 画面には「この QR を他人に見せない」「サポート担当に QR や番号を送らない」を出す。クライアントの PC/スマホ判定 (`navigator.userAgentData?.mobile` → UA) は表示の出し分けだけに使う。スマホでもプロフィールからいつでも追加できる。
 
-### SPEC-PASSKEY-PENDING
+### SPEC-PASSKEY-PENDING {#SPEC-PASSKEY-PENDING}
 
 `passkeys.status` (`active` / `pending` / `revoked`) を追加する。`login-finish` と action proof は `active` だけを受け付ける。既存行は `active`。
 
 ## 5. リカバリー QR
 
-### SPEC-RECOVERY-QR
+### SPEC-RECOVERY-QR {#SPEC-RECOVERY-QR}
 
 - 形式: `CRRC1.<recoveryId>.<secret>`。recoveryId は 16 byte 乱数、secret は 32 byte 乱数 (どちらも base64url)。userId を載せない。
 - 保存: `user_recovery_codes(id=recoveryId, user_id, secret_digest, key_id, generation, created_at, revoked_at, used_at)`。digest は `HMAC-SHA256(key[key_id], len‖"cernere-recovery-v1" ‖ len‖recoveryId ‖ len‖secret)`。鍵は `CERNERE_RECOVERY_CODE_KEY` (Vault)、DB と別に置く。有効なコードはユーザーごとに 1 件。
@@ -129,7 +129,7 @@ composite (埋め込み SDK) のログインは同じ順序にする。**新規�
 - 保存確認: 任意で保存した画像を読み戻し、クライアントでデコードして recoveryId だけをサーバーで照合する。ダウンロード押下は保存の証拠として扱わない。
 - 失効の連動: 運用者回復の完了・QR 再発行・自己回復の確定で旧コードと保留中の回復をすべて失効する。
 
-### SPEC-RECOVERY-QR-USE
+### SPEC-RECOVERY-QR-USE {#SPEC-RECOVERY-QR-USE}
 
 1. `/recover` で QR を読む (カメラ / 画像ファイル / 手入力。デコードはクライアントで行い、外部サービスを使わない)。
 2. `POST /api/auth/passkey/recovery-code-begin { code }`: 形式不正・不一致・使用済み・失効は同じ 401。対象ユーザーが admin なら同じ 401 (admin は運用者回復のみ)。
@@ -139,7 +139,7 @@ composite (埋め込み SDK) のログインは同じ順序にする。**新規�
 6. 待機中の取消: 要求作成前から有効な旧キーの fresh action proof で `recovery_request.cancel`。取消すと pending キーとそのリカバリーコードを失効し、再発行を促す。運用者は本人確認の上で要求を凍結できる。新しい pending キーや QR 単独では取消・前倒しできない。
 7. 確定: `eligible_at` 経過後、pending キーでの `login-finish` で確定処理を行う (cron 不要)。期限・未取消・世代・epoch を再確認し、同一トランザクションで、旧パスキー全失効・全 Device Credential 失効・refresh_sessions 削除・auth_epoch と mfa_revision の加算・コード使用済み化・pending キーの有効化を行う。その後、§3 と同じ扱いで新しいリカバリーコードの発行へ案内する。
 
-### SPEC-RECOVERY-RATE-LIMIT
+### SPEC-RECOVERY-RATE-LIMIT {#SPEC-RECOVERY-RATE-LIMIT}
 
 - begin / finish に IP (信頼済みプロキシからのみ) ごとの予算、全体の burst 上限、同時 ceremony 数の上限。
 - userId 単位の予算は持たない (第三者が本人の回復枠を潰せないように)。秘密値検証後の有効要求にだけ、1 アカウントあたり同時 1 件の pending を課す。
@@ -147,14 +147,14 @@ composite (埋め込み SDK) のログインは同じ順序にする。**新規�
 
 ## 6. メール
 
-### SPEC-EMAIL-OPTIONAL-MFA
+### SPEC-EMAIL-OPTIONAL-MFA {#SPEC-EMAIL-OPTIONAL-MFA}
 
 - 登録・ログインのどの画面でもメールを聞かない。
 - プロフィールで任意に追加できる。確認済みメールはメール OTP の step-up に**追加条件として**だけ使う。パスキーの fresh action proof の代わりにはしない (リカバリー QR 再発行・キー追加・通知先変更・回復取消)。
 
 ## 7. ログイン通知
 
-### SPEC-LOGIN-ALERT
+### SPEC-LOGIN-ALERT {#SPEC-LOGIN-ALERT}
 
 出来事は成功トランザクションの中で `security_events` と `notification_outbox` に記録し、worker が配送する。送信失敗でログインを止めない。
 
@@ -183,7 +183,7 @@ Bot 所有: Cr 専用 Bot (LUDIARS 管理、token は Vault)。Conexus は現状
 
 ## 8. 最初の admin
 
-### SPEC-ADMIN-BOOTSTRAP
+### SPEC-ADMIN-BOOTSTRAP {#SPEC-ADMIN-BOOTSTRAP}
 
 `users` が 0 件でも自動で admin にしない。admin の付与は `npm run bootstrap-admin -- <userId>` (サーバー上で実行) のみ。既存の DB には影響しない。
 

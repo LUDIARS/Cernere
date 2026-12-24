@@ -1,4 +1,6 @@
 // Domain: authentication
+// @implements SPEC-DEVICE-REVOCATION
+// @spec トークン用途・既定値・共通プロフィールの境界 / トークン用途の分離
 #pragma once
 // 利用者トークンの検証と、今の利用者の状態との照合 (auth/jwt.ts verifyToken + auth/user-session-state.ts)。
 //

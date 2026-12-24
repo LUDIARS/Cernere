@@ -27,7 +27,7 @@ AuthenticationEvidence は authTime（秒）、authTimeMs（ミリ秒）、amr�
 
 既存プロバイダー経路に事実が無い場合は未確認のままにする。#1545 の各プロバイダー連携時に検証済み事実を渡す。事実が無いトークンへ一律 MFA を付けない。
 
-### SPEC-DEVICE-SESSION
+### SPEC-DEVICE-SESSION {#SPEC-DEVICE-SESSION}
 
 Device Credential は cdt1、ランダムな device_id、32 byte の秘密値から構成する。公開 ID だけでは認証できない。DB に保存するのは用途別 HMAC、直前世代、generation、rotation_id、有効期限、鍵 ID、root_passkey_id、発行時の auth_epoch、元の認証事実。秘密値の平文を保存しない。
 
@@ -45,7 +45,7 @@ Device Credential は発行から絶対期限30日。更新しても expires_at 
 
 ## 5. ローテーション
 
-### SPEC-DEVICE-ROTATION
+### SPEC-DEVICE-ROTATION {#SPEC-DEVICE-ROTATION}
 
 - 初回 secret は暗号学的乱数。検証鍵と次世代導出鍵を master key から HKDF-SHA256 で用途別に導出する。
 - HMAC には方式の prefix と device ID を含める。比較は定数時間比較。次世代は device ID、次世代番号、rotation ID から導出する。
@@ -57,7 +57,7 @@ Device Credential は発行から絶対期限30日。更新しても expires_at 
 
 ## 6. 失効の意味
 
-### SPEC-DEVICE-REVOCATION
+### SPEC-DEVICE-REVOCATION {#SPEC-DEVICE-REVOCATION}
 
 | 操作 | DB と認証側の効果 |
 |---|---|
@@ -77,7 +77,7 @@ Redis の user WS セッションは authenticationVersion=3 と認可元を保�
 
 ## 7. 運用者による回復
 
-### SPEC-DEVICE-RECOVERY
+### SPEC-DEVICE-RECOVERY {#SPEC-DEVICE-RECOVERY}
 
 1. 管理者は Cr の /account-recovery で対象ユーザー ID を指定し、別窓口での本人確認と失効範囲を確認する。現在の UI は既存の全パスキーの失効を選ぶ。
 2. 発行・取消には接続済み user WS と対象 action/resource/session に束縛した単回の fresh action proof を要求する。サーバーで現在の admin role を確認する。

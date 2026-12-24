@@ -4,7 +4,7 @@ Cr の本人認証を Cloudflare Access の Generic OIDC IdP として使い、�
 Cr の組織内認可を接続する。Okta は使わない。通常の Cr ログインと企業セッションは用途を分ける。
 Google による本人認証は既存実装を使うが、Google のログイン結果だけで MFA 実施を推測しない。
 
-## SPEC-ENTERPRISE-AUTH-FACTS
+## SPEC-ENTERPRISE-AUTH-FACTS {#SPEC-ENTERPRISE-AUTH-FACTS}
 
 `authentication-evidence.ts` は検証が完了した認証方法、秒単位の `authTime`、同じ時刻の
 `authTimeMs`、`users.mfa_revision` を保持する。パスワード単独は `pwd`、パスワード +
@@ -23,7 +23,7 @@ MFA 設定変更後は旧 revision の認証情報を拒否する。
 トークン発行時は読み取った `authEpoch` を渡し、発行の直前に一括失効が起きた場合は
 新しい世代で黙って発行せず失敗させる。
 
-## SPEC-ENTERPRISE-OIDC
+## SPEC-ENTERPRISE-OIDC {#SPEC-ENTERPRISE-OIDC}
 
 既存の authorize / consent / token / userinfo を拡張する。
 `prompt=login` / `select_account` / `max_age=0` はリクエスト作成後の認証を要求し、
@@ -42,7 +42,7 @@ PKCE を指定する場合は S256 と43文字の challenge が必須。
 `cr_auth_revision`、`cr_connection_revision`、`cr_project`、`cr_organization`、
 `cr_organization_role` を追加する。Cr システム管理者 role は企業 role に変換しない。
 
-## SPEC-ENTERPRISE-CONNECTION
+## SPEC-ENTERPRISE-CONNECTION {#SPEC-ENTERPRISE-CONNECTION}
 
 `enterprise_connections` は project ごとに組織、専用 OIDC client、Cloudflare team domain、
 application AUD、MFA 条件、認証期間、セッション上限を持つ。保存は revision による楽観ロック。
@@ -52,7 +52,7 @@ application AUD、MFA 条件、認証期間、セッション上限を持つ。�
 企業接続が存在する project の旧 `auth.edge_assertion` 経路は、接続が無効でも拒否する。
 無効化から旧方式への自動移行は行わない。管理 API に企業接続の削除操作はない。
 
-## SPEC-ENTERPRISE-ASSERTION
+## SPEC-ENTERPRISE-ASSERTION {#SPEC-ENTERPRISE-ASSERTION}
 
 企業ログインは認証済み `/ws/project` の `enterprise.login {assertion}` のみ。
 projectKey は WS の認証から決まり、payload で変更できない。
@@ -66,7 +66,7 @@ MFA 必須時は `mfa` を要求する。認証時刻を Access JWT の発行時
 Cloudflare subject の SHA-256 を明示的な Cr ユーザー対応に照合し、cr_user_id の一致も確認する。
 メールや外部 role による自動作成・管理者昇格を行わない。
 
-## SPEC-ENTERPRISE-SESSION
+## SPEC-ENTERPRISE-SESSION {#SPEC-ENTERPRISE-SESSION}
 
 Redis の企業セッションは `ces_` +32 random bytes の opaque token。通常 user_access JWT、
 project token、OIDC token と相互交換できない。通常 Cr の /auth、refresh、composite へ入れない。
@@ -95,7 +95,7 @@ Cr 内の変更は上記で検知する。Cloudflare だけで失効させた JW
 退職処理では Cr の対応も無効化するか、信頼済みサーバーから `revoke_user` を通知する。
 Cloudflare の未定義 webhook や SCIM を実装済みとは扱わない。
 
-## SPEC-ENTERPRISE-ADMIN
+## SPEC-ENTERPRISE-ADMIN {#SPEC-ENTERPRISE-ADMIN}
 
 `/enterprise` はシステム管理者専用。既存の組織・project・専用 client を選び、接続を保存する。
 組織メンバーと Cloudflare subject の対応付け・再有効化・失効も扱う。

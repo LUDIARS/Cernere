@@ -1,4 +1,5 @@
 // Domain: authentication
+// @spec 認証フロー一覧 / 7. Discord account link / unlink / 登録したブラウザーからの Composite ログイン
 #pragma once
 #include "app/auth_http.hpp"
 

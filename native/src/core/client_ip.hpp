@@ -1,4 +1,5 @@
 // Domain: authentication
+// @spec Cernere 設定キー リファレンス / アプリケーション (config.ts)
 #pragma once
 // 接続元 IP の決定 (server/src/http/client-ip.ts)。CERNERE_TRUSTED_PROXIES に列挙した相手のときだけ
 // CF-Connecting-IP を採る。X-Forwarded-For は使わない。

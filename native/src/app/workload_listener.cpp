@@ -1,4 +1,5 @@
 // Domain: workload-authority
+// @implements SPEC-WORKLOAD-AUTHORITY
 // workload 専用の TLS の受け口。載せるのは workload の経路と 404 だけ (一般の API と WebSocket は載せない)。
 // 要求は少なく、1 件ごとに DB と bcrypt を待つので、I/O と処理を同じ数本のスレッドで行う。
 

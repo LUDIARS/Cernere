@@ -1,4 +1,5 @@
 // Domain: account-federation
+// @spec 2 台目の端末のログインとアカウント連携 (フェデレーション) 設計 / 3. 番号の解決 (サービス境界)
 #include "app/federation.hpp"
 
 #include "app/user_session.hpp"

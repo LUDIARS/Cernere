@@ -5,25 +5,16 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "/server/src/auth/edge-"
+      "pathPattern": "(^|/)server/src/auth/(?:edge-assertion|edge-identity|edge-jwks)\\.[^/]+$"
     },
     {
-      "pathPattern": "/server/src/project/edge-"
+      "pathPattern": "(^|/)server/src/project/(?:edge-bindings|edge-offboarding)\\.[^/]+$"
     },
     {
-      "pathPattern": "/server/src/ws/composite-auth"
+      "pathPattern": "(^|/)server/tests/auth/(?:edge-assertion-verify|edge-identity|edge-jwks)\\.[^/]+$"
     },
     {
-      "namePattern": "[Ee][Dd][Gg][Ee]"
-    },
-    {
-      "namePattern": "[Aa][Ss][Ss][Ee][Rr][Tt][Ii][Oo][Nn]"
-    },
-    {
-      "namePattern": "[Jj][Ww][Kk][Ss]"
-    },
-    {
-      "namePattern": "[Bb][Ii][Nn][Dd][Ii][Nn][Gg]|[Oo][Ff][Ff][Bb][Oo][Aa][Rr][Dd]"
+      "pathPattern": "(^|/)server/tests/project/edge-bindings-input\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"edge-authentication\" domain: Edge/gateway-issued identity assertion path (Cloudflare Access bypass): edge JWKS verification, edge identities, and project edge bindings/offboarding.",

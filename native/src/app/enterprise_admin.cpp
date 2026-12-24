@@ -1,4 +1,6 @@
 // Domain: enterprise-authentication
+// @implements SPEC-ENTERPRISE-ADMIN
+// @implements SPEC-ENTERPRISE-CONNECTION
 #include "app/enterprise_admin.hpp"
 
 #include <algorithm>

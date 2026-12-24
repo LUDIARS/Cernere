@@ -4,8 +4,14 @@
   "presetRules": [],
   "templateRules": [],
   "membership": [
-    { "pathPattern": "(^|/)server/src/project/user-permissions\\.ts$" },
-    { "pathPattern": "(^|/)server/tests/project/user-permissions\\.test\\.ts$" }
+    {
+      "pathPattern": "(^|/)server/src/project/user-permissions\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/project/user-permissions\\.[^/]+$"
+    }
   ],
-  "specRefs": ["spec/feature/project-user-permissions.md"]
+  "specRefs": [
+    "spec/feature/project-user-permissions.md"
+  ]
 }

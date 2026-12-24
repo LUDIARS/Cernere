@@ -1,4 +1,5 @@
 // Domain: project-definition
+// @spec WebSocket プロトコル / 経路 2: `/ws/project` (プロジェクト WS)
 #include "app/enterprise_session.hpp"
 #include "app/project_schema.hpp"
 #include "app/project_dispatch.hpp"

@@ -1,4 +1,7 @@
 // Domain: enterprise-authentication
+// @implements SPEC-ENTERPRISE-OIDC
+// @implements SPEC-ENTERPRISE-CONNECTION
+// @implements SPEC-ENTERPRISE-AUTH-FACTS
 #include "app/enterprise_policy.hpp"
 
 #include <algorithm>
