@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <future>
+#include <map>
 #include <memory>
 
 #include <boost/asio/io_context.hpp>
@@ -870,4 +871,27 @@ LAPILLI_TEST("MCP introspection and revocation are limited to the audience and t
 	bump_epoch(alice);
 	LAPILLI_CHECK(!active(introspect(m, epoch.access)));
 	LAPILLI_CHECK_EQ(refresh(m, epoch.refresh).error(), std::string("invalid_grant"));
+}
+
+LAPILLI_TEST("client の口の回数は、client と接続元の組ごとに数える") {
+	auto& w = world();
+	const auto app = register_app("Limited"), other = register_app("Unlimited");
+	const auto spend = [&w](const std::string& action, const std::string& client, const char* count) {
+		w.redis.set_ex("ratelimit:mcp-oauth:" + action + ":" + lapilli::crypto::sha256_hex(client) + ":127.0.0.1", count, 60);
+	};
+	const auto status = [](const std::string& path, const App& client, Headers headers = {}) {
+		headers.emplace_back("Authorization", basic(client.id, client.secret));
+		const auto r = post_form(path, {{"grant_type", "authorization_code"}, {"code", "x"}, {"redirect_uri", redirect_uri}, {"token", "x"}}, headers);
+		return std::pair(r.status, r.error());
+	};
+	const std::pair limited(429, std::string("slow_down"));
+	for (const auto& [action, count] : std::map<std::string, const char*>{{"token", "600"}, {"revoke", "600"}, {"introspect", "6000"}}) {
+		const auto path = "/oidc/" + action;
+		LAPILLI_CHECK(status(path, app) != limited);
+		spend(action, app.id, count);
+		LAPILLI_CHECK(status(path, app) == limited);
+		LAPILLI_CHECK(status(path, other) != limited);
+		// ほかの接続元が使い切っても、その client は止まらない。
+		LAPILLI_CHECK(status(path, app, {{"CF-Connecting-IP", "192.0.2.9"}}) != limited);
+	}
 }
