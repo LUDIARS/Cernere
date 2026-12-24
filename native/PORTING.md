@@ -190,7 +190,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | GET `/api/consent/ticket`・POST `/api/consent/decide` | 本人 JWT または browser ticket + 自社 Origin | 3 (project の入力項目付きも対応。OIDC の同意は `/api/auth/oidc/*` で扱う) |
 | `/auth/{github,google,discord}/callback`・`/auth/{github,google}/login` (login は廃止済みで常にエラー) | OAuth state | 3 (済: `app/oauth_link`) |
 | OIDC: `/.well-known/openid-configuration`・`oauth-authorization-server`・`jwks.json`、`/oidc/{authorize,token,register,introspect,revoke,userinfo}`、`/oidc/mcp/refresh/challenge`、`/api/auth/oidc/{request,approve,deny}` | client 認証 / Bearer / JWT | 3 (済: `app/oidc_http`・`app/oidc`・`app/mcp`) |
-| `/api/admin/projects/schema-export`・`/api/auth/passkey/export` | ExportAuth | 3 (schema-export 済。passkey/export は未移植。Node は project 指定で絞り込まないため、開示範囲の決定まで閉鎖) |
+| `/api/admin/projects/schema-export`・`/api/auth/passkey/export` | ExportAuth | 3 済 (passkey/export は施設の所属者の分だけ。§4 の違いを参照) |
 | `POST /api/discord/vob/interactions`・`GET /api/vob/shared-members` | Ed25519 署名 / ExportAuth | 4 (済) |
 | `POST /api/glab/github/webhook` | GitHub HMAC | 4 (済) |
 | `POST /api/workload/{token,introspect}` (TLS 待受だけ) | workload authority | 4 (済) |
@@ -523,6 +523,8 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 - 利用者の状態 (`ustate:*`): 切断と同時に始まった接続を `session_expired` で上書きしない。Node 版は読んでから書くまでの間に新しい接続が始まると、
   その接続の要求が全部断られることがある (ping の時刻の更新も同じ)。
 - 送り先の origin の判定で、`blob:` の URL は受けない (Node 版は、中の origin が登録済みなら受ける)。
+- `GET /api/auth/passkey/export` は `facilityId` (組織の UUID) を必須にした。その施設の所属者の、失効していない公開鍵だけを返す。
+  Node 版は `facilityId` が無いと全員分を返す。無い施設は 404 (Node 版は空の一覧)、応答に `facilityId` を足した (その施設の全部、の印)。
 - `CERNERE_IDENTITY_VERIFICATION_DISABLED` (開発用に本人確認を飛ばす) は移していない。設定しても効かない。
 - V.O.B の登録 (`app/vob`・`app/vob_settings`):
   - 判定の順番・文面・トークンの形・表の使い方は Node 版と同じ。Bot のトークンの暗号文は互いに読める。
@@ -705,7 +707,7 @@ Portus の `fetch` のみをテスト用定義に差し替える。実 IMDS・�
 
 ### 5.3 段階 3 の終了条件とリリース受入
 
-移植の作業は、パスキーの一括出力 (判断待ち) を除いて終わった。§3 の入口ごとに成功と拒否を確認し、未対応を完了数に含めない。本番切り替えの承認とは分ける。
+移植の作業は終わった。§3 の入口ごとに成功と拒否を確認し、未対応を完了数に含めない。本番切り替えの承認とは分ける。
 
 | 終了条件 | 判定 | 合格の根拠または残件 |
 |---|---|---|
@@ -713,7 +715,7 @@ Portus の `fetch` のみをテスト用定義に差し替える。実 IMDS・�
 | 組織とメンバー | 合格 | 実 WS で所属、役職、在席、作成・更新、追加、降格と削除を確認。Node の役職判定を 36 通り照合 |
 | サービス、同意、管理、project WS | 一部 | §3 の対応範囲。Vault への配送は運用の道具 (`cernere-admin`) から行う。現地 MFA は宣言と検証手段の揃う範囲のみ |
 | OAuth 連携 | 移植は合格 | §4 と `app_external_tests`・`live_external_tests`。GitHub / Google / Discord の実物との往復は未検証で、切り替え前に登録済みの redirect URI で 1 回ずつ確かめる |
-| パスキーの一括出力 | 判断待ち | project 別の開示根拠がない。対象を確定できない要求は拒否する案を推奨。全件出力の利用先には影響する |
+| パスキーの一括出力 | 移植は合格 | 2026-12-24 の K.M. の決定で、指定した施設の所属者の分だけを渡す。`live_http_tests`。Ostiarius が `facilityId` を付けて呼ぶ版になってから切り替える |
 | メールと通知先の登録 | 隔離試験済み | Portus + SES で MFA、端末確認、Google / Discord の通知先の試験通知、outbox の配送。実物の SES・Discord への到達は未検証 |
 | OIDC・JWKS・MCP OAuth | 移植は合格 | §4 と `live_oidc_tests`。鍵の置き方は Node 版のまま (環境変数か、`CERNERE_SECRET_KEY` で暗号化した DB の行)。本番の鍵の配布・更新の責任者と、専用の読み取り専用マウントに替えるかは切り替え前に決める |
 | edge (Cloudflare Access の assertion) | 移植は合格 | 同上。受け付ける project は `edge_idp_bindings` に管理者が登録したものだけ (Node 版と同じ表)。実物の Cloudflare との往復は未検証 |

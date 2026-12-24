@@ -1735,6 +1735,53 @@ LAPILLI_TEST("identity: consent, facility, reviewer, current tool scopes, revoca
 	LAPILLI_CHECK(get(root + "roster" + q, project).status == 401);
 }
 
+LAPILLI_TEST("passkey/export: 指定した施設の所属者の、失効していない公開鍵だけを渡す") {
+	auto &w = world();
+	const auto member = app::random_uuid(), outsider = app::random_uuid(), here = app::random_uuid(), there = app::random_uuid();
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status) VALUES($1,'export-member','Member','general','active'),"
+	           "($2,'export-outsider','Outsider','admin','active')",
+	           {member, outsider});
+	w.db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'Here','export-here',$3),($2,'There','export-there',$3)",
+	           {here, there, outsider});
+	w.db.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$3,'member'),($2,$3,'maintainer'),($2,$4,'owner')",
+	           {here, there, member, outsider});
+	// 77 バイトの鍵。base64 が 76 字を超えても改行を挟まない。
+	w.db.query("INSERT INTO passkeys(id,user_id,credential_id,public_key,counter,transports,revoked_at) VALUES"
+	           "(gen_random_uuid(),$1,'export-live',decode(repeat('a5',77),'hex'),7,'[\"internal\",\"hybrid\"]',NULL),"
+	           "(gen_random_uuid(),$1,'export-revoked','\\x01',0,'[]',now()),"
+	           "(gen_random_uuid(),$2,'export-outsider','\\x02',0,'[]',NULL)",
+	           {member, outsider});
+	w.db.query("INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) VALUES"
+	           "('gate','gate','Gate','gate-client','unused','{\"service_scopes\":[\"passkey:export\"]}'),"
+	           "('nogate','nogate','No gate','nogate-client','unused','{\"service_scopes\":[\"identity-roster:read\"]}')");
+	const std::string path = "/api/auth/passkey/export", project = "Bearer " + w.project_token("gate-client", "gate", 0);
+
+	const auto reply = get(path + "?facilityId=" + here, project);
+	LAPILLI_CHECK_EQ(reply.status, 200);
+	const Json expected = {{"facilityId", here},
+	                       {"credentials", Json::array({Json{{"userId", member},
+	                                                       {"credentialId", "export-live"},
+	                                                       {"publicKey", lapilli::crypto::base64_encode(std::string(77, '\xa5'))},
+	                                                       {"counter", 7},
+	                                                       {"transports", Json::array({"internal", "hybrid"})},
+	                                                       {"roles", Json::array({"member"})},       // ほかの施設での役割と
+	                                                       {"facilityIds", Json::array({here})}}})}}; // 所属は出さない
+	LAPILLI_CHECK(reply.body == expected);
+	LAPILLI_CHECK_EQ(get(path + "?facilityId=" + there, current_token(outsider)).body.at("credentials").size(), 2U); // 管理者
+	LAPILLI_CHECK_EQ(get(path + "?facilityId=" + app::random_uuid(), project).status, 404);
+	w.db.query("DELETE FROM organization_members WHERE organization_id=$1", {here}); // 所属が外れたら、次の回から入らない
+	LAPILLI_CHECK(get(path + "?facilityId=" + here, project).body == (Json{{"facilityId", here}, {"credentials", Json::array()}}));
+
+	// 施設を言わない要求には、全員分を返さずに断る。
+	for (const std::string query : {"", "?facilityId=", "?facilityId=all", "?project=gate"}) LAPILLI_CHECK_EQ(get(path + query, project).status, 400);
+	LAPILLI_CHECK_EQ(get(path + "?facilityId=" + here, "Bearer " + w.project_token("nogate-client", "nogate", 0)).status, 403);
+	LAPILLI_CHECK_EQ(get(path + "?facilityId=" + here, current_token(member)).status, 403);
+	LAPILLI_CHECK_EQ(get(path + "?facilityId=" + here).status, 401);
+	LAPILLI_CHECK_EQ(post(path + "?facilityId=" + here, "{}", project).status, 501); // GET だけ
+	w.db.query("UPDATE managed_projects SET is_active=false WHERE key='gate'");
+	LAPILLI_CHECK_EQ(get(path + "?facilityId=" + here, project).status, 401);
+}
+
 LAPILLI_TEST("onsite: admin registry, Node SPKI and URL normalization, "
              "permanent revocation") {
 	auto &w = world();
