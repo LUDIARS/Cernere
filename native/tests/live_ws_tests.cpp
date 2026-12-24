@@ -276,6 +276,12 @@ LAPILLI_TEST("health and 404") {
 	const Json h = lapilli::json::parse(body);
 	LAPILLI_CHECK_EQ(h["status"].get<std::string>(), std::string("ok"));
 	LAPILLI_CHECK_EQ(h["service"].get<std::string>(), std::string("cernere"));
+	LAPILLI_CHECK_EQ(http_status(w.port, "/api/health", &body), 200);
+	const Json identity = lapilli::json::parse(body);
+	LAPILLI_CHECK_EQ(identity.size(), std::size_t(3));
+	LAPILLI_CHECK(identity["ok"].get<bool>());
+	LAPILLI_CHECK_EQ(identity["service"].get<std::string>(), std::string("cernere"));
+	LAPILLI_CHECK_EQ(identity["version"].get<std::string>(), h["version"].get<std::string>());
 	LAPILLI_CHECK_EQ(http_status(w.port, "/nope", &body), 404);
 	LAPILLI_CHECK_EQ(body, std::string(R"({"error":"Not found"})"));
 }
