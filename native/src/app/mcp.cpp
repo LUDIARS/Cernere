@@ -1,3 +1,4 @@
+// Domain: mcp-oauth
 #include "app/mcp.hpp"
 
 #include <algorithm>

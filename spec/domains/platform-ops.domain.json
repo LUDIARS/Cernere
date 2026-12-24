@@ -30,6 +30,15 @@
     },
     {
       "pathPattern": "(^|/)server/tests/lib/(?:.*/)?[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/(?:admin_main|background|operator_tools|outbound|preflight|server_main)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/core/(?:time)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/(?:app_operator_tests|live_operator_tests)\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"platform-ops\" domain: 運用基盤。Infisical シークレット管理 CLI、環境設定、操作監査ログ (operation_logs)、認証イベント記録など、プラットフォームの設定・秘密・可観測性を担う。"

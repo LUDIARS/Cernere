@@ -1,3 +1,4 @@
+// Domain: websocket-transport
 #pragma once
 // 未認証ゲスト WS の同時接続の上限 (server/src/ws/guest-limits.ts)。スレッド安全。
 

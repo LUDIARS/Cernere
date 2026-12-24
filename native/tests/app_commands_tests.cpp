@@ -1,3 +1,4 @@
+// Domain: authentication
 // app/commands_self の純粋な部分: hqTestAccountDeletionEnabled、accessReviewOrigin、ILIKE のパターン。
 
 #include <map>

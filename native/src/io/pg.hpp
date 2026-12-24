@@ -1,3 +1,4 @@
+// Domain: persistence-migration
 #pragma once
 // libpq の接続プール (postgres.js の max:10 / idle_timeout:20 と同じ規模)。
 // 値はテキスト形式でやり取りする (パラメータは型を付けずに送り、サーバが文脈から推論する。postgres.js と同じ)。

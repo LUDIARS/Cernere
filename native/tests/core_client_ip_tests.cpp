@@ -1,3 +1,4 @@
+// Domain: authentication
 // core/client_ip: http/client-ip.ts と http/listen-host.ts。
 
 #include "core/client_ip.hpp"

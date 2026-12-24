@@ -1,3 +1,4 @@
+// Domain: authentication
 #pragma once
 #include "app/auth_http.hpp"
 namespace cr::app::identity {

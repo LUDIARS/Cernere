@@ -1,3 +1,4 @@
+// Domain: account-federation
 #pragma once
 #include "app/auth_http.hpp"
 #include <functional>

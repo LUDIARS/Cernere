@@ -1,3 +1,4 @@
+// Domain: authentication
 #pragma once
 // 利用者トークンの検証と、今の利用者の状態との照合 (auth/jwt.ts verifyToken + auth/user-session-state.ts)。
 //

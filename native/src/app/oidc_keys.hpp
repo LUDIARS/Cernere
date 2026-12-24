@@ -1,3 +1,4 @@
+// Domain: oidc-provider
 #pragma once
 // OIDC の id_token の署名鍵 (RS256) と JWKS (auth/oidc-keys.ts・auth/oidc-key-repository.ts)。
 //

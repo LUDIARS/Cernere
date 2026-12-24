@@ -1,3 +1,4 @@
+// Domain: persistence-migration
 // core/sql_split: db/migration-files.ts の splitStatements / isIgnorableMigrationError と同じ結果。
 
 #include <set>

@@ -1,3 +1,4 @@
+// Domain: authentication
 #include "core/secret_box.hpp"
 
 #include <memory>

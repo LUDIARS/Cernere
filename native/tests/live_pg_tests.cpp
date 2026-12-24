@@ -1,3 +1,4 @@
+// Domain: persistence-migration
 // io/pg と io/migrate を実際の Postgres で: 全 migration を空の DB に 2 回適用 (2 回目は何もしない)、
 // 失敗する文で止まる、_sqlx_migrations の取り込み、パラメータと NULL、取引の ROLLBACK。
 

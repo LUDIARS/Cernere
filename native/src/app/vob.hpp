@@ -1,3 +1,4 @@
+// Domain: vob-registration
 #pragma once
 // V.O.B の Discord からの登録 (server/src/vob/、spec/feature/vob-discord-registration.md)。
 //

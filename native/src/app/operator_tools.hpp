@@ -1,3 +1,4 @@
+// Domain: platform-ops
 #pragma once
 // サーバの上の運用者が使う道具 (server/scripts/、server/src/project/vault-*.ts、server/src/auth/admin-bootstrap.ts)。
 //

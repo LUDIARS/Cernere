@@ -1,3 +1,4 @@
+// Domain: authentication
 // auth/composite-device-proof.ts. Device proof never produces a user JWT or device cookie.
 #include "app/device_proof.hpp"
 #include "app/input_uuid.hpp"

@@ -1,3 +1,4 @@
+// Domain: configuration-secrets
 // core/env と app/config: config.ts / redis-db.ts の規則。
 
 #include <map>

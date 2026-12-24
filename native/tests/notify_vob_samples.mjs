@@ -141,5 +141,5 @@ for (const payload of [stored, withoutToken, { ...stored, botToken: " " }, { ...
 const registration = network([200, [{ name: "register" }, { name: "" }, {}]]);
 await commands.registerGuildCommands({ applicationId: id(1), botToken: "vob-bot", guildId: id(2) }, registration.fetchImpl);
 
-print("notify_vob_samples", "notify_vob_samples.mjs", { now: NOW, frontendUrl: config.frontendUrl, messages, verification: alerts.renderVerificationMessage("012345"), backoff, dms, configs, approvals, signatures, sanitized, noticeTexts, members,
+print("notify_vob_samples", "notify_vob_samples.mjs", "login-notification", { now: NOW, frontendUrl: config.frontendUrl, messages, verification: alerts.renderVerificationMessage("012345"), backoff, dms, configs, approvals, signatures, sanitized, noticeTexts, members,
   config: enabled, interactions, updates, registration: registration.sent[0] });

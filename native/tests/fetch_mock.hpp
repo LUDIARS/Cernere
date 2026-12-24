@@ -1,3 +1,4 @@
+// Domain: native-live-verification
 #pragma once
 #include <functional>
 #include <string>

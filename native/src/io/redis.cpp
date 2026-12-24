@@ -1,3 +1,4 @@
+// Domain: session-lifecycle
 #include "io/redis.hpp"
 
 #include <algorithm>

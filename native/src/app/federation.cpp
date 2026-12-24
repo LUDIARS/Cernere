@@ -1,3 +1,4 @@
+// Domain: account-federation
 #include "app/federation.hpp"
 
 #include "app/user_session.hpp"

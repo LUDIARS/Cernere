@@ -1,3 +1,4 @@
+// Domain: authentication
 // app/auth_http の classify_error (app.ts classifyError と同じ分け方) と hash_refresh_token。
 
 #include "app/auth_http.hpp"

@@ -1,3 +1,4 @@
+// Domain: audit-logging
 #pragma once
 // 記録の置き場所 (server/src/bootstrap.ts の Vestigium、server/src/logging/auth-logger.ts)。
 //   <VESTIGIUM_LOGS_DIR か ./logs>/cernere/YYYY-MM-DD.jsonl  サーバの全部の行 (Vestigium の形、14 日で消す)

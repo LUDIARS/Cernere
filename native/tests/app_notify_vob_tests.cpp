@@ -1,3 +1,4 @@
+// Domain: login-notification
 // ログイン通知と V.O.B (Discord) の登録の、DB に触れない部分。正解は Node 版の値 (tests/notify_vob_samples.mjs)。
 
 #include <condition_variable>

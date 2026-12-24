@@ -75,6 +75,15 @@
     },
     {
       "pathPattern": "(^|/)server/tests/http/[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/(?:auth_code|auth_http|commands_self|device|device_proof|external|face_policy|google_oidc|identity|input_uuid|mfa|oauth_link|onsite|pairing|passkey|recovery|self_recovery|service|signing_keys|user_session)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/core/(?:bcrypt|client_ip|jwt|paseto|paseto_keys|rs256|secret_box|webauthn)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/(?:app_(?:auth_code|auth_http|commands|external|mfa)_tests|core_(?:bcrypt|client_ip|jwt|paseto|secret_box|webauthn)_tests|live_(?:external|http)_tests|external_fixture|(?:device_proof|external|self_recovery|venue_signup|webauthn)_samples|(?:face_policy|kiosk|recovery)_sample)\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"authentication\" domain: Credential verification, token issuance, and the face consent / revocation-instruction contract (biometric templates and photos live only on facility kiosk hosts).",

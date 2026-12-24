@@ -1,3 +1,4 @@
+// Domain: audit-logging
 #include "app/logging.hpp"
 
 #include <filesystem>

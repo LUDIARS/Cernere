@@ -1,3 +1,4 @@
+// Domain: platform-ops
 // 運用の道具を実際の Postgres / Redis で動かす。管理の口 (Excubitor) だけは決めた応答。
 
 #include <cstdlib>

@@ -1,3 +1,4 @@
+// Domain: authentication
 #include "app/user_session.hpp"
 
 #include "core/jwt.hpp"

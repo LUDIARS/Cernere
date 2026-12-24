@@ -21,6 +21,9 @@
     },
     {
       "namePattern": "[Ii][Nn][Vv][Ii][Tt][Ee]|[Jj][Oo][Ii][Nn]|[Ll][Ee][Aa][Vv][Ee]"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/(?:org_samples)\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"organization-management\" domain: Organizations and their membership: create/update/delete organizations, list/add/update-role/remove members with role-gated actions.",

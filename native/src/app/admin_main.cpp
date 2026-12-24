@@ -1,3 +1,4 @@
+// Domain: platform-ops
 // cernere-admin: サーバの上の運用者が使う 1 回限りの操作 (使い方は operators::usage)。
 // 結果は標準出力、失敗は標準エラーと終了コード 1。OIDC の client の秘密だけは画面に 1 回出し、ほかの秘密は出さない。
 

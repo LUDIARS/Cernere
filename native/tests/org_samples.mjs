@@ -8,7 +8,7 @@ const rows = [...ORG_ROLES, "system_admin"].map(actor => ({
     error: decideAdd(actor, role).reason ?? "",
   })),
 }));
-console.log('#pragma once\ninline constexpr char org_samples[] = R"org(');
+console.log('// Domain: organization-management\n#pragma once\ninline constexpr char org_samples[] = R"org(');
 for (const [i, row] of rows.entries()) {
   console.log((i ? "," : "[") + JSON.stringify(row));
 }

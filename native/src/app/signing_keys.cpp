@@ -1,3 +1,4 @@
+// Domain: authentication
 #include "app/signing_keys.hpp"
 
 #include <algorithm>

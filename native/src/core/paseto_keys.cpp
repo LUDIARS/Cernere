@@ -1,3 +1,4 @@
+// Domain: authentication
 #include "core/paseto_keys.hpp"
 
 #include "core/time.hpp"

@@ -1,3 +1,4 @@
+// Domain: login-notification
 #pragma once
 #include "app/session_store.hpp"
 

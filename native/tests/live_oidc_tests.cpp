@@ -1,3 +1,4 @@
+// Domain: oidc-provider
 // OIDC と MCP OAuth を端から端まで (実際の Postgres / Redis、127.0.0.1 の C++ サーバ):
 // authorize → 同意 → code → token → userinfo、企業接続、connector・端末・grant、refresh の端末確認と再使用、
 // 管理用の /auth モジュール、署名鍵の保存と公開。server/tests/{oidc,auth/oidc-*,enterprise/oidc-policy} の振る舞いを移した。

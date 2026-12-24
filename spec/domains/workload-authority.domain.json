@@ -1,0 +1,22 @@
+{
+  "name": "workload-authority",
+  "description": "利用者でなく、動いているサービスそのもの (workload) の権限。管理者による登録と付与、証明書と claims の照合、専用の TLS の受け口を持つ。",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "(^|/)server/(?:src|tests)/workload/(?:.*/)?[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/(?:workload|workload_listener)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/(?:app_workload_tests|live_workload_tests|workload_samples)\\.[^/]+$"
+    }
+  ],
+  "cardTemplate": "Summarise the \"workload-authority\" domain: 利用者でなく、動いているサービスそのもの (workload) の権限。管理者による登録と付与、証明書と claims の照合、専用の TLS の受け口を持つ。",
+  "specRefs": [
+    "spec/feature/workload-authority.md"
+  ],
+  "rationale": "人の本人確認とは資格情報も受け口も別で、一般の API と混ぜない。"
+}

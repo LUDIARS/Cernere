@@ -1,3 +1,4 @@
+// Domain: session-lifecycle
 #include "app/ws_channel.hpp"
 
 #include <chrono>

@@ -1,3 +1,4 @@
+// Domain: signup-fields
 // Generated with signup_samples.mjs
 #pragma once
 inline constexpr char signup_samples[] = R"signup({

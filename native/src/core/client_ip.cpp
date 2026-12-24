@@ -1,3 +1,4 @@
+// Domain: authentication
 #include "core/client_ip.hpp"
 
 #include <stdexcept>

@@ -1,3 +1,4 @@
+// Domain: authentication
 // 外部の本人確認の、DB と Redis に触れない部分。正解は Node 版の値 (tests/external_samples.mjs)。
 
 #include <atomic>

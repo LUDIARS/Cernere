@@ -1,3 +1,4 @@
+// Domain: authentication
 #include "core/webauthn.hpp"
 #include "lapilli/crypto.hpp"
 #include "lapilli/test/check.hpp"

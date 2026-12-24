@@ -1,0 +1,22 @@
+{
+  "name": "signup-fields",
+  "description": "サービスが利用開始時に求める入力項目。宣言の検査、足りない項目の判定、入力値の検査と保存、共有元の値の引き当て、入力後の戻り先を持つ。",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "(^|/)server/(?:src|tests)/signup-fields/(?:.*/)?[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/(?:signup_fields)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/(?:signup_samples)\\.[^/]+$"
+    }
+  ],
+  "cardTemplate": "Summarise the \"signup-fields\" domain: サービスが利用開始時に求める入力項目。宣言の検査、足りない項目の判定、入力値の検査と保存、共有元の値の引き当て、入力後の戻り先を持つ。",
+  "specRefs": [
+    "spec/plan/2026-10-15-service-signup-fields-design.md"
+  ],
+  "rationale": "同意 (authorization) の後に聞く入力で、権限の判定とは別の宣言と画面を持つ。"
+}

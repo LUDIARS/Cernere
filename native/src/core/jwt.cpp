@@ -1,3 +1,4 @@
+// Domain: authentication
 #include "core/jwt.hpp"
 
 #include <cmath>

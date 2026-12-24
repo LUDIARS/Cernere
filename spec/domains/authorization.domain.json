@@ -45,6 +45,12 @@
     },
     {
       "namePattern": "[Oo][Ww][Nn][Ee][Rr]|[Aa][Dd][Mm][Ii][Nn]|[Mm][Ee][Mm][Bb][Ee][Rr]"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/(?:action_policy|consent|consent_flow)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/(?:app_consent_tests)\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"authorization\" domain: Permission model and the 4-layer destructive-operation defense: system roles (admin/general), org roles (owner/admin/member), token→TTL→user-state→resource-ownership checks.",

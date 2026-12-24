@@ -1,0 +1,13 @@
+{
+  "name": "native-live-verification",
+  "description": "C++ 版の、実際の Postgres / Redis を使うテストの土台と、Node 版の答えとの照合。テスト用の接続先の決定、飛ばす条件、決めた応答だけを返す通信、機能をまたぐ照合の見本を持つ。1 つの機能だけのテストは各ドメインが持つ。",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "(^|/)native/tests/(?:live_(?:env|world|parity_tests)|fetch_mock|parity_samples|node_reference)\\.[^/]+$"
+    }
+  ],
+  "cardTemplate": "Summarise the \"native-live-verification\" domain: C++ 版の、実際の Postgres / Redis を使うテストの土台と、Node 版の答えとの照合。テスト用の接続先の決定、飛ばす条件、決めた応答だけを返す通信、機能をまたぐ照合の見本を持つ。1 つの機能だけのテストは各ドメインが持つ。",
+  "rationale": "どの機能のテストからも使う土台で、特定の機能のドメインに入れると依存の向きが逆になる。"
+}

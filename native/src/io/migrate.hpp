@@ -1,3 +1,4 @@
+// Domain: persistence-migration
 #pragma once
 // migration の自動適用 (server/src/db/migrate.ts の移植。規則は同じ: PORTING.md §2.4)。
 

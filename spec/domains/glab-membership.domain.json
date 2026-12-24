@@ -1,0 +1,23 @@
+{
+  "name": "glab-membership",
+  "description": "GLab の在籍 (在校生 / OB) の記録と、GitHub 組織のチームへの反映。GitHub App の接続、webhook、同期、招待、在籍の区分を変えられる人の判定を持つ。",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "(^|/)server/(?:src|tests)/glab/(?:.*/)?[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/(?:glab)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/(?:app_glab_tests|live_glab_tests|glab_samples)\\.[^/]+$"
+    }
+  ],
+  "cardTemplate": "Summarise the \"glab-membership\" domain: GLab の在籍 (在校生 / OB) の記録と、GitHub 組織のチームへの反映。GitHub App の接続、webhook、同期、招待、在籍の区分を変えられる人の判定を持つ。",
+  "specRefs": [
+    "spec/feature/glab-membership-github.md",
+    "spec/feature/glab-alumni-registration.md"
+  ],
+  "rationale": "GLab に固有の在籍と GitHub 連携で、汎用の組織管理 (organization-management) とは変わる理由が違う。"
+}

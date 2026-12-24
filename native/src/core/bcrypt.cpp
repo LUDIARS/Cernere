@@ -1,3 +1,4 @@
+// Domain: authentication
 #include "core/bcrypt.hpp"
 
 #include <crypt.h>

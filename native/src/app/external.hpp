@@ -1,3 +1,4 @@
+// Domain: authentication
 #pragma once
 // 外部の本人確認に使うもの一式。プロセスに 1 つで、サーバが動いている間ずっと生きている。
 

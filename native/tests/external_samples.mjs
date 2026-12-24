@@ -186,4 +186,4 @@ for (const patch of [{}, { googleOidcHostedDomains: " Example.com " }, { googleO
 
 const data = { now: NOW, team: TEAM, googleJwk, edgeJwk: e1, google, googleKeys, edgeKeys, enterprise, connectionInputs, identityInputs,
   link: { config, state, nonce, codeVerifier, urls, googleConfigs } };
-print("external_samples", "external_samples.mjs", data);
+print("external_samples", "external_samples.mjs", "authentication", data);

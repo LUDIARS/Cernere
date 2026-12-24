@@ -1,3 +1,4 @@
+// Domain: session-lifecycle
 #pragma once
 // このプロセスで開いている /auth WS のセッション表 (server/src/ws/session-registry.ts)。
 // ソケットは SessionSink として持ち、送信・切断はソケット側 (ws_server) が自分の strand で行う。

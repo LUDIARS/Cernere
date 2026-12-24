@@ -1,3 +1,4 @@
+// Domain: authentication
 #pragma once
 // JWT HS256 (server/src/auth/jwt.ts の jsonwebtoken の使い方だけを移す)。
 //

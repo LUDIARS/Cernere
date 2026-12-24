@@ -1,3 +1,4 @@
+// Domain: session-lifecycle
 #pragma once
 // 接続 1 本ごとの処理待ち行列 (ws_server の WsChannel が使う)。
 // worker が 1 つずつ動かすための順番待ちと、受信メッセージの上限だけを受け持つ。ソケットには触らない。

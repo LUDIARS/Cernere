@@ -1,3 +1,4 @@
+// Domain: authentication
 // core/secret_box: server/src/lib/crypto/secret-box.ts と同じ形 (golden は Node 22 の encryptSecret で作った)。
 
 #include "core/secret_box.hpp"

@@ -1,3 +1,4 @@
+// Domain: login-notification
 #include "app/notify.hpp"
 
 #include <algorithm>

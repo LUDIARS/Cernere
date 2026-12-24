@@ -1,3 +1,4 @@
+// Domain: native-live-verification
 #pragma once
 // 実際の Postgres / Redis と 127.0.0.1 の C++ サーバで動かす live テストの土台。外の相手だけは決めた応答 (FakeNetwork)。
 // テストごとに、足りない行と設定を prepare で足す。1 つの実行ファイルに World は 1 つ。

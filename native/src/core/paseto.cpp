@@ -1,3 +1,4 @@
+// Domain: authentication
 #include "core/paseto.hpp"
 
 #include <memory>

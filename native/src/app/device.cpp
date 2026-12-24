@@ -1,3 +1,4 @@
+// Domain: authentication
 #include "app/device.hpp"
 #include "app/command_util.hpp"
 #include "core/client_ip.hpp"

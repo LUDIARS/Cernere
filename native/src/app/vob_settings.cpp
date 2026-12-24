@@ -1,3 +1,4 @@
+// Domain: vob-registration
 // Discord Bot の設定 (discord_bot_settings の 1 行) と、それを扱う管理画面の module "discord_bot"。
 
 #include <cctype>

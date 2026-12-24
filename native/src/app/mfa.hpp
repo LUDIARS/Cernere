@@ -1,3 +1,4 @@
+// Domain: authentication
 #pragma once
 // MFA (auth/mfa-records.ts・mfa-user.ts・mfa-totp.ts・mfa-challenge.ts・mfa-settings.ts・mfa-contract.ts・
 // http/mfa-handler.ts)。

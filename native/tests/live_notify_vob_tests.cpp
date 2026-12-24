@@ -1,3 +1,4 @@
+// Domain: login-notification
 // ログイン通知の配送と V.O.B (Discord) の登録を端から端まで (実際の Postgres / Redis、127.0.0.1 の C++ サーバ、Discord とメールは決めた応答)。
 // server/tests/{notify/alert-message,vob/discord-bot,vob/vob-discord-registration} の振る舞いを移した。
 

@@ -1,3 +1,4 @@
+// Domain: authorization
 #pragma once
 #include "app/user_session.hpp"
 #include <optional>

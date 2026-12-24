@@ -1,3 +1,4 @@
+// Domain: session-lifecycle
 // app/ws_inbox: 接続ごとの処理待ち行列。受信メッセージの上限と、上限を超えた後でも後始末が動くこと。
 
 #include <string>

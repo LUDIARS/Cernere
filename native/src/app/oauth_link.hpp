@@ -1,3 +1,4 @@
+// Domain: authentication
 #pragma once
 // GitHub / Google / Discord のアカウント連携 (auth/oauth-link.ts・oauth-state.ts・http/oauth-handler.ts)。
 //

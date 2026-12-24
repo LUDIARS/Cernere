@@ -1,3 +1,4 @@
+// Domain: authentication
 // app/auth_code の外部に繋がない部分: PKCE S256 (lib/crypto/pkce.ts) と Composite の origin の規則
 // (project/composite-origin-policy.ts)。期待値は Node 22 で同じ入力を評価した結果。
 

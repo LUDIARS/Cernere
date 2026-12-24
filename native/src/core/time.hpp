@@ -1,3 +1,4 @@
+// Domain: platform-ops
 #pragma once
 // 時刻の表現 (JS の Date.now() / toISOString() / Date.parse() と同じ形)。
 

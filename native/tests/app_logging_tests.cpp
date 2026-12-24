@@ -1,3 +1,4 @@
+// Domain: audit-logging
 // 記録のファイル: Vestigium の形の 1 行と、認証の出来事の日別ファイル。
 
 #include <cstdlib>

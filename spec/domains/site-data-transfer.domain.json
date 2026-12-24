@@ -1,0 +1,22 @@
+{
+  "name": "site-data-transfer",
+  "description": "拠点の間のデータ移行の道具。止めたサービスの Postgres を 1 つの bundle にまとめ、検査し、別の拠点へ戻す。Linux だけで動く運用者向けの操作で、常駐サーバは使わない。",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "(^|/)server/(?:scripts|tests)/site-data/(?:.*/)?[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/(?:site_data)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/(?:app_site_data_tests|live_site_data_tests)\\.[^/]+$"
+    }
+  ],
+  "cardTemplate": "Summarise the \"site-data-transfer\" domain: 拠点の間のデータ移行の道具。止めたサービスの Postgres を 1 つの bundle にまとめ、検査し、別の拠点へ戻す。Linux だけで動く運用者向けの操作で、常駐サーバは使わない。",
+  "specRefs": [
+    "spec/setup/site-data-transfer.md"
+  ],
+  "rationale": "1 回限りの拠点移行で、migration の適用 (persistence-migration) とも日常の運用の道具 (platform-ops) とも変わる理由が違う。"
+}

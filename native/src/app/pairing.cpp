@@ -1,3 +1,4 @@
+// Domain: authentication
 // auth/device-pairing.ts and auth/passkey-candidate.ts
 #include "app/pairing.hpp"
 #include "app/input_uuid.hpp"

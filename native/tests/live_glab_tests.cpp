@@ -1,3 +1,4 @@
+// Domain: glab-membership
 // GLab の在籍と GitHub 連携を端から端まで (実際の Postgres / Redis、127.0.0.1 の C++ サーバ、GitHub だけは決めた応答)。
 // server/tests/glab/glab-membership-github.test.ts の振る舞いを移した。
 

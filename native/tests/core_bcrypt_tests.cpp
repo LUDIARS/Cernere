@@ -1,3 +1,4 @@
+// Domain: authentication
 // core/bcrypt: bcryptjs 3.0.3 の hashSync(password, salt) と同じ結果 (golden は Node 22 で作った)。
 
 #include "core/bcrypt.hpp"

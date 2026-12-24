@@ -1,3 +1,4 @@
+// Domain: account-federation
 // http/federation-handler.ts and federation/{store,join-request,policy}.ts
 #include "app/federation_http.hpp"
 #include "app/command_util.hpp"

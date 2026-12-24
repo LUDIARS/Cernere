@@ -27,6 +27,12 @@
     },
     {
       "namePattern": "[Ss][Cc][Hh][Ee][Mm][Aa].?[Mm][Ii][Gg][Rr][Aa][Tt]"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/(?:commands_project|project_dispatch|project_registry|service_templates)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/(?:service_templates)\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"project-definition\" domain: Project definitions and per-organization enablement: dataSchema/commands/pluginRepository definitions, org_project enable/disable, credentials and launch tokens.",

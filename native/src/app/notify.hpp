@@ -1,3 +1,4 @@
+// Domain: login-notification
 #pragma once
 // ログイン通知の文面と配送 (server/src/notify/)。
 //

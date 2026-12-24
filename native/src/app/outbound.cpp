@@ -1,3 +1,4 @@
+// Domain: platform-ops
 #include "app/outbound.hpp"
 
 #include <stdexcept>

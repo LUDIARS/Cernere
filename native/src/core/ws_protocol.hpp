@@ -1,3 +1,4 @@
+// Domain: websocket-transport
 #pragma once
 // /auth WebSocket のメッセージ (server/src/ws/protocol.ts) と、upgrade 時の資格情報の読み取り
 // (app.ts の parseWsAuthProtocol)。

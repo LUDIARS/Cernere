@@ -1,3 +1,4 @@
+// Domain: authentication
 #include "app/google_oidc.hpp"
 
 #include <algorithm>
