@@ -28,7 +28,7 @@ jobs:
       matrix:
         config:
           - { name: release, flags: '-DCMAKE_BUILD_TYPE=Release' }
-          - { name: asan-ubsan, flags: '-DCMAKE_BUILD_TYPE=Debug -DCR_SANITIZE=address,undefined' }
+          - { name: asan-ubsan, flags: '-DCMAKE_BUILD_TYPE=Debug -DLUDIARS_CXX_SANITIZE=asan-ubsan' }
           # GCC だけでは通ってしまう書き方を見つける。18 までは libstdc++ の std::expected が使えない
           - { name: clang, flags: '-DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19', packages: clang-19 }
     services:
@@ -70,7 +70,7 @@ jobs:
       - name: Configure
         run: >-
           cmake -S native -B build -G Ninja ${{ matrix.config.flags }}
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DLUDIARS_CXX_WARNINGS_AS_ERRORS=ON -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build
         run: cmake --build build

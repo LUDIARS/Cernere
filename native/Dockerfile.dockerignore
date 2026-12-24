@@ -1,4 +1,5 @@
 **
 !native/CMakeLists.txt
+!native/cmake
 !native/src
 !migrations

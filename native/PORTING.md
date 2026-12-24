@@ -788,7 +788,10 @@ CR_TEST_REDIS_URL=redis://127.0.0.1:6379/15 \
 CR_TEST_DATABASE_URL=postgres://cernere@127.0.0.1:55432/cernere_test \
   ctest --test-dir native/build --output-on-failure
 # サニタイザ
-cmake -S native -B native/build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCR_SANITIZE=address,undefined && cmake --build native/build-asan && ctest --test-dir native/build-asan
+cmake -S native -B native/build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DLUDIARS_CXX_SANITIZE=asan-ubsan && cmake --build native/build-asan && ctest --test-dir native/build-asan
+# 受信の解析の fuzz (clang。置いてある入力の全件は、通常の ctest が fuzz_corpus_* として流す)
+cmake -S native -B native/build-fuzz -G Ninja -DCMAKE_CXX_COMPILER=clang++-19 -DLUDIARS_CXX_SANITIZE=asan-ubsan -DCR_FUZZ=ON \
+  && cmake --build native/build-fuzz --target fuzz_ws_protocol && native/build-fuzz/fuzz_ws_protocol -max_total_time=60 native/fuzz/core/corpus/ws_protocol
 # migration だけ
 DATABASE_URL=postgres://... native/build/bin/cernere-migrate [migrations ディレクトリ]
 ```

@@ -10,6 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV LANG=C.UTF-8
 WORKDIR /src
 COPY native/CMakeLists.txt native/
+COPY native/cmake native/cmake
 COPY native/src native/src
 ARG CR_BUILD_JOBS=
 RUN cmake -S native -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \

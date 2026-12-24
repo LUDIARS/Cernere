@@ -10,6 +10,7 @@
 
 #include "core/log.hpp"
 #include "core/time.hpp"
+#include "lapilli/fs.hpp"
 #include "lapilli/text.hpp"
 
 namespace cr::app {
@@ -61,7 +62,7 @@ FileLogs::FileLogs(const core::EnvSource& env) {
 	vestigium_ = std::make_unique<portus::VestigiumSink>(std::move(options));
 	auto& auth = auth_log();
 	const std::lock_guard lock(auth.mutex);
-	if (lapilli::text::ascii_lower(env("LOG_AUTH_FILE").value_or("true")) != "false") auth.dir = std::filesystem::absolute(env("LOG_DIR").value_or("logs"));
+	if (lapilli::text::ascii_lower(env("LOG_AUTH_FILE").value_or("true")) != "false") auth.dir = std::filesystem::absolute(lapilli::fs::from_utf8(env("LOG_DIR").value_or("logs")));
 	core::log::install([sink = vestigium_.get()](core::log::Level level, const std::string& line) {
 		portus::LogRecord record;
 		record.level = level_of(level);

@@ -89,7 +89,7 @@ fs::path resolve_migrations_dir(const fs::path& cwd) {
 std::vector<std::string> list_migration_files(const fs::path& dir) {
 	std::vector<std::string> files;
 	for (const auto& entry : fs::directory_iterator(dir)) {
-		const std::string name = entry.path().filename().string();
+		const std::string name = lapilli::fs::to_utf8(entry.path().filename());
 		if (name.size() >= 4 && name.compare(name.size() - 4, 4, ".sql") == 0) files.push_back(name);
 	}
 	std::sort(files.begin(), files.end());
@@ -191,14 +191,14 @@ MigrateResult run_migrations(Database& db, const fs::path& dir, const MigrateLog
 
 	std::error_code ec;
 	if (!fs::exists(dir, ec)) {
-		log("[migrate] Migrations directory not found: " + dir.string());
+		log("[migrate] Migrations directory not found: " + lapilli::fs::to_utf8(dir));
 		log("[migrate] Skipping migrations");
 		return result;
 	}
 	// 番号の重複を解くために改名した migration は、適用済みの記録も新しい version へ移す (何度流しても同じ結果)。
 	for (const auto& [from, to] : renamed_migrations_in(dir)) {
 		bool moved = false;
-		db.transaction([&, from = from, to = to](Database& tx) {
+		db.transaction([&](Database& tx) {
 			const auto old = tx.query("DELETE FROM _migrations WHERE version = $1 RETURNING applied_at::text AS applied_at", {from});
 			if (old.empty()) return;
 			tx.query("INSERT INTO _migrations (version, applied_at) VALUES ($1, $2::timestamptz) ON CONFLICT (version) DO NOTHING",

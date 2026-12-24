@@ -9,6 +9,7 @@
 #include "io/migrate.hpp"
 #include "core/bcrypt.hpp"
 #include "core/integer.hpp"
+#include "lapilli/fs.hpp"
 #include "live_world.hpp"
 
 using namespace cr;
@@ -58,7 +59,7 @@ std::vector<io::PgValue> project(const std::string& key) {
 std::string register_project(const Json& definition) {
 	const auto file = std::filesystem::temp_directory_path() / ("cernere-definition-" + app::random_uuid() + ".json");
 	std::ofstream(file) << lapilli::json::stringify(definition);
-	const auto result = run({"register-project", "--file", file.string(), "--service", "ops"});
+	const auto result = run({"register-project", "--file", lapilli::fs::to_utf8(file), "--service", "ops"});
 	std::filesystem::remove(file);
 	return result;
 }

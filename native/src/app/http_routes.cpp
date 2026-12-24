@@ -64,14 +64,14 @@ Response handle_http(const Config& config, const Request& request) {
 }
 
 /** 1 つの経路。path が合えば action の名前で run_auth_route に渡す。 */
-struct Route {
+struct RouteView {
 	std::string_view method;
 	std::string_view path;
 	std::string_view action;
 };
 
 // 決まった 1 本の経路 (app.ts の登録順に依らない。同じ method + path は 1 行だけ)。
-constexpr auto routes = std::to_array<Route>({
+constexpr auto routes = std::to_array<RouteView>({
     {"GET", "/api/consent/ticket", "consent/ticket"},
     {"POST", "/api/consent/decide", "consent/decide"},
     {"POST", "/api/auth/composite-onsite/available", "composite-onsite/available"},

@@ -67,35 +67,43 @@ struct WorkloadListener::Impl {
 	std::atomic<int> connections = 0;
 	asio::ssl::context tls{asio::ssl::context::tls_server};
 	asio::io_context io{static_cast<int>(thread_count)};
-	std::vector<tcp::acceptor> acceptors;
+	std::vector<tcp::acceptor> acceptors; // start() まで
 	std::vector<std::thread> threads;
 
-	asio::awaitable<void> accept(tcp::acceptor& acceptor) {
+	/** 受付の繰り返し。例外で止まると誰も気づかないので、1 件の失敗は記録して次へ進む (RULE_CODE_CPP §C1.7)。 */
+	asio::awaitable<void> accept(tcp::acceptor acceptor) {
 		while (true) {
-			tcp::socket socket(asio::make_strand(io));
-			const auto [error] = co_await acceptor.async_accept(socket, asio::as_tuple(asio::use_awaitable));
-			if (error == asio::error::operation_aborted) co_return;
-			if (error) {
-				// 使えるファイル記述子が尽きたときなどに、空回りしない。
-				asio::steady_timer wait(acceptor.get_executor(), std::chrono::milliseconds(100));
-				co_await wait.async_wait(asio::use_awaitable);
-				continue;
+			bool pause = false;
+			try {
+				tcp::socket socket(asio::make_strand(io));
+				const auto [error] = co_await acceptor.async_accept(socket, asio::as_tuple(asio::use_awaitable));
+				if (error == asio::error::operation_aborted) co_return;
+				if (error) {
+					pause = true;
+				} else {
+					const bool has_room = ++connections <= max_connections;
+					Slot slot(connections); // 上限を超えたら、ここで返して閉じる
+					const auto executor = socket.get_executor();
+					if (has_room) asio::co_spawn(executor, session(std::move(socket), std::move(slot)), asio::detached);
+				}
+			} catch (...) {
+				core::log::error("[workload] accept failed");
+				pause = true;
 			}
-			if (++connections > max_connections) {
-				--connections;
-				continue;
-			}
-			const auto executor = socket.get_executor();
-			asio::co_spawn(executor, session(std::move(socket), Slot(connections)), asio::detached);
+			if (!pause) continue;
+			// 使えるファイル記述子が尽きたときなどに、空回りしない。
+			asio::steady_timer wait(acceptor.get_executor(), std::chrono::milliseconds(100));
+			co_await wait.async_wait(asio::as_tuple(asio::use_awaitable));
 		}
 	}
 
 	asio::awaitable<void> session(tcp::socket socket, [[maybe_unused]] Slot slot) {
-		boost::system::error_code unknown_peer;
-		const auto peer = socket.remote_endpoint(unknown_peer);
-		asio::ssl::stream<beast::tcp_stream> stream(beast::tcp_stream(std::move(socket)), tls);
-		auto& transport = beast::get_lowest_layer(stream);
+		// 切り離して動かすので、例外は全部ここで受ける (RULE_CODE_CPP §C1.7)。
 		try {
+			boost::system::error_code unknown_peer;
+			const auto peer = socket.remote_endpoint(unknown_peer);
+			asio::ssl::stream<beast::tcp_stream> stream(beast::tcp_stream(std::move(socket)), tls);
+			auto& transport = beast::get_lowest_layer(stream);
 			transport.expires_after(io_timeout);
 			co_await stream.async_handshake(asio::ssl::stream_base::server, asio::use_awaitable);
 			beast::flat_buffer buffer(header_limit + body_limit);
@@ -141,7 +149,7 @@ struct WorkloadListener::Impl {
 			co_await stream.async_shutdown(asio::as_tuple(asio::use_awaitable));
 		} catch (const boost::system::system_error&) {
 			// 握手の失敗・途中で切れた接続。
-		} catch (const std::exception&) {
+		} catch (...) {
 			core::log::error("[workload] connection failed");
 		}
 	}
@@ -171,7 +179,8 @@ unsigned short WorkloadListener::listen(const std::string& host, unsigned short 
 }
 
 void WorkloadListener::start() {
-	for (auto& acceptor : impl_->acceptors) asio::co_spawn(impl_->io, impl_->accept(acceptor), asio::detached);
+	for (auto& acceptor : impl_->acceptors) asio::co_spawn(impl_->io, impl_->accept(std::move(acceptor)), asio::detached);
+	impl_->acceptors.clear(); // 受付の coroutine が持つ
 	for (unsigned i = 0; i < thread_count; ++i) {
 		impl_->threads.emplace_back([this] {
 			impl_->io.run();

@@ -11,13 +11,14 @@
 #include "core/env.hpp"
 #include "io/migrate.hpp"
 #include "io/pg.hpp"
+#include "lapilli/fs.hpp"
 
 int main(int argc, char** argv) {
 	using namespace cr;
 	try {
 		const auto env = core::process_env();
 		const std::string url = core::env_string(env, "DATABASE_URL", std::string("postgres://cernere:cernere@localhost:5432/cernere"));
-		const std::filesystem::path dir = argc > 1 ? std::filesystem::path(argv[1]) : io::resolve_migrations_dir(std::filesystem::current_path());
+		const std::filesystem::path dir = argc > 1 ? lapilli::fs::from_utf8(argv[1]) : io::resolve_migrations_dir(std::filesystem::current_path());
 		const auto skip = io::skipped_migrations_from(dir, core::env_string(env, "CERNERE_MIGRATIONS_SKIP", std::string()));
 		io::PgPoolOptions options;
 		options.max_connections = 1;

@@ -27,11 +27,11 @@ using oidc::Provider;
 
 constexpr std::size_t max_body_bytes = 32768;
 
-struct Path {
+struct PathView {
 	std::string_view method;
 	std::string_view path;
 };
-constexpr auto paths = std::to_array<Path>({
+constexpr auto paths = std::to_array<PathView>({
     {"GET", "/.well-known/openid-configuration"},
     {"GET", "/.well-known/oauth-authorization-server"},
     {"GET", "/.well-known/jwks.json"},
@@ -313,7 +313,7 @@ Response run_screen(Provider& p, const Request& request) {
 
 bool is_oidc_path(const Request& request) {
 	const std::string_view method = request.method == "OPTIONS" ? std::string_view("POST") : std::string_view(request.method);
-	return std::ranges::any_of(paths, [&](const Path& route) {
+	return std::ranges::any_of(paths, [&](const PathView& route) {
 		return route.method == method && route.path == request.path && (request.method != "OPTIONS" || route.path.starts_with("/oidc/"));
 	});
 }

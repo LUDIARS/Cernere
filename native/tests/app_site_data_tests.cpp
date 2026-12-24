@@ -12,6 +12,7 @@
 #include "app/site_data.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
+#include "lapilli/fs.hpp"
 #include "lapilli/test/check.hpp"
 
 using namespace cr;
@@ -30,22 +31,22 @@ const std::string backup = "cernere_backup_20261011_123456";
 struct Folder {
 	fs::path path;
 	Folder() {
-		auto name = (fs::temp_directory_path() / "cernere-site-XXXXXX").string();
+		auto name = lapilli::fs::to_utf8(fs::temp_directory_path() / "cernere-site-XXXXXX");
 		if (::mkdtemp(name.data()) == nullptr) throw std::runtime_error("mkdtemp failed");
-		path = name;
+		path = lapilli::fs::from_utf8(name);
 	}
 	~Folder() {
 		std::error_code ignored;
 		fs::remove_all(path, ignored);
 	}
-	[[nodiscard]] std::string file(const std::string& name) const { return (path / name).string(); }
+	[[nodiscard]] std::string file(const std::string& name) const { return lapilli::fs::to_utf8(path / name); }
 	[[nodiscard]] std::size_t entries() const { return static_cast<std::size_t>(std::distance(fs::directory_iterator(path), {})); }
 };
 std::string read(const std::string& path) {
-	std::ifstream in(path, std::ios::binary);
+	std::ifstream in(lapilli::fs::from_utf8(path), std::ios::binary);
 	return {std::istreambuf_iterator<char>(in), {}};
 }
-void write(const std::string& path, const std::string& bytes) { std::ofstream(path, std::ios::binary) << bytes; }
+void write(const std::string& path, const std::string& bytes) { std::ofstream(lapilli::fs::from_utf8(path), std::ios::binary) << bytes; }
 
 /** DB の代わり。名前ごとの行数だけを持ち、呼ばれた順を残す。 */
 struct Fake {
@@ -261,7 +262,7 @@ LAPILLI_TEST("中身が合わなければ、DB に触れる前に断る") {
 	LAPILLI_CHECK_EQ(altered("BUNDLE", "bundle"), std::string("site-data: bundle_invalid (not a Cernere data bundle)"));
 	write(bundle.dir.file("plain"), "not a bundle");
 	LAPILLI_CHECK_EQ(refused(bundle.dir.file("plain")), std::string("site-data: bundle_invalid (not a Cernere data bundle)"));
-	for (const auto& path : {bundle.dir.path.string(), bundle.dir.file("missing")}) LAPILLI_CHECK(refused(path, std::string(64, '0')).starts_with("site-data: input_invalid"));
+	for (const auto& path : {lapilli::fs::to_utf8(bundle.dir.path), bundle.dir.file("missing")}) LAPILLI_CHECK(refused(path, std::string(64, '0')).starts_with("site-data: input_invalid"));
 	fs::create_symlink(bundle.path, bundle.dir.file("link"));
 	LAPILLI_CHECK(refused(bundle.dir.file("link"), bundle.sha256).starts_with("site-data: input_invalid"));
 	LAPILLI_CHECK(site.calls.empty());

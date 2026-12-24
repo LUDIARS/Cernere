@@ -37,26 +37,26 @@ struct Profile {
 	std::string label; // Discord の表示名。ほかは空
 };
 
-struct Provider {
+struct ProviderView {
 	std::string_view name;
 	std::string_view display;
 	const char* id_column;
 	const char* update; // $1 = 外部の id、$2 = 利用者、$3 = label (Discord だけ)
 };
-constexpr std::array<Provider, 3> providers = {{
+constexpr std::array<ProviderView, 3> providers = {{
     {"github", "GitHub", "github_id", "UPDATE users SET github_id=$1::bigint,updated_at=now() WHERE id=$2"},
     {"google", "Google", "google_id", "UPDATE users SET google_id=$1,google_verified_email=CASE WHEN google_id=$1 THEN google_verified_email END,updated_at=now() WHERE id=$2"},
     {"discord", "Discord", "discord_id", "UPDATE users SET discord_id=$1,discord_username=$3,updated_at=now() WHERE id=$2"},
 }};
 
-const Provider* find_provider(std::string_view name) {
+const ProviderView* find_provider(std::string_view name) {
 	for (const auto& provider : providers) {
 		if (provider.name == name) return &provider;
 	}
 	return nullptr;
 }
 
-const Config::OAuthClient& client_of(const Config& config, const Provider& provider) {
+const Config::OAuthClient& client_of(const Config& config, const ProviderView& provider) {
 	return provider.name == "github" ? config.github : provider.name == "google" ? config.google : config.discord;
 }
 
@@ -182,7 +182,7 @@ Profile discord_profile(External& external, const Config& config, const std::str
 // ── callback ────────────────────────────────────────────────
 
 /** 他の利用者のものでなければ書く。始めたあとに失効した利用者には書かない。 */
-void save_link(AuthDeps& deps, const Provider& provider, const Grant& grant, const Profile& profile) {
+void save_link(AuthDeps& deps, const ProviderView& provider, const Grant& grant, const Profile& profile) {
 	try {
 		deps.db.transaction([&](io::Database& tx) {
 			if (tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", {grant.user}).empty()) throw LinkError(expired_message);
@@ -204,7 +204,7 @@ void save_link(AuthDeps& deps, const Provider& provider, const Grant& grant, con
 	}
 }
 
-Redirect callback(AuthDeps& deps, const Provider& provider, const AuthRequestCtx& ctx) {
+Redirect callback(AuthDeps& deps, const ProviderView& provider, const AuthRequestCtx& ctx) {
 	const auto params = lapilli::url::parse_query(ctx.query);
 	const auto code = lapilli::url::query_get(params, "code").value_or("");
 	const auto state = lapilli::url::query_get(params, "state").value_or("");
@@ -243,7 +243,7 @@ Redirect callback(AuthDeps& deps, const Provider& provider, const AuthRequestCtx
 	return {deps.config.frontend_url + "?linked=" + name, {cleared_cookie}};
 }
 
-Redirect failure(const Config& config, const Provider& provider, const std::string& message, const AuthRequestCtx& ctx) {
+Redirect failure(const Config& config, const ProviderView& provider, const std::string& message, const AuthRequestCtx& ctx) {
 	log_auth_event("user.oauth.failed", Json{{"provider", std::string(provider.name)}, {"error", message}}, &ctx);
 	const std::string text = lapilli::url::encode_uri_component(message);
 	if (provider.name == "google") return {config.frontend_url + "/login/google/callback?error=" + text, {cleared_cookie}};
@@ -251,7 +251,7 @@ Redirect failure(const Config& config, const Provider& provider, const std::stri
 }
 
 struct Route {
-	const Provider* provider = nullptr;
+	const ProviderView* provider = nullptr;
 	bool login = false;
 };
 
