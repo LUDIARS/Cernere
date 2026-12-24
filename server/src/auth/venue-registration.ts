@@ -29,7 +29,8 @@ export interface VenueStartResult { challengeId: string; nonce: string; expiresA
 
 /** 未認証で呼べるので、接続元ごと・広いまとまりごとに発行数を絞る。 */
 async function limitVenueStart(ip: string | undefined): Promise<void> {
-  await checkRateLimit(`venue-registration-start:${rateLimitSubject(ip)}`, 20, 600);
+  // 会場の Wi-Fi では大勢が同じ接続元になる。
+  await checkRateLimit(`venue-registration-start:${rateLimitSubject(ip)}`, 60, 600);
   await checkRateLimit(`venue-registration-start:wide:${wideRateLimitSubject(ip)}`, 300, 600);
 }
 

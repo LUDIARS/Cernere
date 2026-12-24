@@ -264,7 +264,8 @@ bool verifies(const SignedStatement &s, const std::string &pem) {
 	                        core::openssl_bytes(s.body), s.body.size()) == 1;
 }
 Json start_venue(AuthDeps &d, const AuthRequestCtx &ctx) {
-	d.sessions.check_rate_limit("venue-registration-start:" + core::rate_limit_subject(ctx.ip), 20, 600);
+	// 会場の Wi-Fi では大勢が同じ接続元になる。
+	d.sessions.check_rate_limit("venue-registration-start:" + core::rate_limit_subject(ctx.ip), 60, 600);
 	d.sessions.check_rate_limit("venue-registration-start:wide:" + core::wide_rate_limit_subject(ctx.ip), 300, 600);
 	auto rows = d.db.query("SELECT lan_id,place_id,lan_url,label FROM onsite_kiosks WHERE status='active' AND "
 	                       "revoked_at IS NULL ORDER BY place_id,lan_id");

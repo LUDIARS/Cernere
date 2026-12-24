@@ -107,6 +107,17 @@ describe("getEdgeSigningKey", () => {
     expect(key).toBeNull();
   });
 
+  it("waits 10 seconds before retrying while no key has ever been fetched", async () => {
+    const fetchImpl = vi.fn().mockRejectedValue(new Error("network down"));
+    const get = (now: number) => getEdgeSigningKey(TEAM, "kid-1", now, fetchImpl as unknown as typeof fetch);
+
+    expect(await get(0)).toBeNull();
+    expect(await get(9_999)).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(await get(10_000)).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it("ignores non-RSA and encryption-only keys", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(jwksResponse([
       { kty: "EC", kid: "ec-key", crv: "P-256", x: "abc", y: "def" },

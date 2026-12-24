@@ -1535,15 +1535,7 @@
     "value": false
    },
    {
-    "at": 1,
-    "kid": "kid-1",
-    "response": null,
-    "extra": null,
-    "fetches": 2,
-    "value": false
-   },
-   {
-    "at": 2,
+    "at": 9999,
     "kid": "kid-1",
     "response": {
      "ok": true,
@@ -1563,7 +1555,31 @@
      }
     },
     "extra": null,
-    "fetches": 3,
+    "fetches": 1,
+    "value": false
+   },
+   {
+    "at": 10000,
+    "kid": "kid-1",
+    "response": {
+     "ok": true,
+     "body": {
+      "keys": [
+       {
+        "kty": "RSA",
+        "n": "2toxdTDb5_T5tuRwXYmTmRz6S7CONqX5KVfLVIU4w_yIkRobfWI5EgdXFrP9qOQ1ntFSLwVP4I9g9G5ujY-jdFzTl7b7OIeDqdksWKZaPwMy2gwpvBeShkAyBGu1fKXohAKmdfGWkU3yaHN62y8EoYS0j707gSH5IabMDdveup1WdFVI-0uh_Ljwk1lJF_fx7F3hhrit_vGexZFuSWArjENiD5euGxata60KE1lZH5FWYJf3aG6KO3OzfSjBoA7fEemHudH8C0rHyCQEY9H5VZPkxicPQ_eRtB67l0LJMh_05bfwmRaLUe4B_3qxKFrxC3AYsPwDe4eexEeISFz50Q",
+        "e": "AQAB",
+        "kid": "kid-1",
+        "use": "sig"
+       }
+      ]
+     },
+     "headers": {
+      "cache-control": "public, max-age=600"
+     }
+    },
+    "extra": null,
+    "fetches": 2,
     "value": true
    }
   ],
@@ -1585,7 +1601,7 @@
     "value": false
    },
    {
-    "at": 1,
+    "at": 10000,
     "kid": "kid-2",
     "response": {
      "ok": true,
@@ -1627,7 +1643,7 @@
     "value": false
    },
    {
-    "at": 1,
+    "at": 10000,
     "kid": "kid-2",
     "response": {
      "ok": true,
@@ -1677,7 +1693,7 @@
     "value": false
    },
    {
-    "at": 1,
+    "at": 10000,
     "kid": "kid-2",
     "response": {
      "ok": true,
@@ -1726,7 +1742,7 @@
     "value": false
    },
    {
-    "at": 1,
+    "at": 10000,
     "kid": "kid-2",
     "response": {
      "ok": true,
@@ -1781,7 +1797,7 @@
     "value": false
    },
    {
-    "at": 1,
+    "at": 10000,
     "kid": "kid-2",
     "response": {
      "ok": true,
@@ -1842,7 +1858,7 @@
     "value": false
    },
    {
-    "at": 1,
+    "at": 10000,
     "kid": "kid-2",
     "response": {
      "ok": true,

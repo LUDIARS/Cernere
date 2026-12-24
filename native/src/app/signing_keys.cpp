@@ -16,6 +16,8 @@ namespace cr::app {
 namespace {
 
 constexpr std::int64_t refresh_interval_ms = 60'000;
+/** 一度も取れていないときの、次に取りに行くまでの間隔。 */
+constexpr std::int64_t first_retry_interval_ms = 10'000;
 constexpr std::int64_t edge_ttl_ms = 6LL * 60 * 60 * 1000;
 
 std::string text(const Json& object, const char* key) {
@@ -163,8 +165,9 @@ std::optional<core::rsa::Key> EdgeSigningKeys::get(const Outbound& fetch, const 
 	{
 		const std::lock_guard lock(team->state);
 		if (team->attempts != seen) return cached(allow_stale);
-		// 一度も取れていないうちは毎回取りに行く。それ以外は 1 分に 1 回まで。
-		if (team->keys && now_ms - team->last_attempt < refresh_interval_ms) return cached(allow_stale);
+		// 取りに行くのは 1 分に 1 回まで。一度も取れていないうちは 10 秒に 1 回まで。
+		const auto interval = team->keys ? refresh_interval_ms : first_retry_interval_ms;
+		if (team->attempts > 0 && now_ms - team->last_attempt < interval) return cached(allow_stale);
 		team->last_attempt = now_ms;
 	}
 	std::shared_ptr<const KeySet> keys;

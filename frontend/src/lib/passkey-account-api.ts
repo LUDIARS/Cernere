@@ -66,7 +66,8 @@ function storeSession(data: SessionResponse): void {
  * 無効なら 422 (code venue_challenge_invalid) で、アカウントは作られない。
  */
 export async function signupWithPasskey(options: { venueChallengeId?: string; vobToken?: string } = {}): Promise<SessionResponse> {
-  const begin = await post<{ signupId: string; options: PublicKeyCredentialCreationOptionsJSON }>("signup-begin", {});
+  const begin = await post<{ signupId: string; options: PublicKeyCredentialCreationOptionsJSON }>("signup-begin",
+    options.venueChallengeId ? { venueChallengeId: options.venueChallengeId } : {});
   const response = await startRegistration({ optionsJSON: begin.options });
   const data = await post<SessionResponse>("signup-finish", {
     signupId: begin.signupId, response,

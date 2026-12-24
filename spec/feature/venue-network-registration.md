@@ -113,7 +113,10 @@ challenge の作成は未認証で呼べるので、接続元ごとのレート�
 | `POST /api/auth/venue-registration/start` | 未認証 (レート制限) | `{ challengeId, nonce, expiresAt, kiosks }`。active kiosk が無ければ 503 |
 | `POST /api/auth/venue-registration/attestations` `{ attestation }` | Os project token + `venue-registration:submit` | `{ accepted: true }` / 4xx `{ error }` |
 | `GET /api/auth/venue-registration/status?challengeId=` | 未認証 | `{ state }`。lanId / placeId は返さない |
+| `signup-begin` に `venueChallengeId?` | 未認証 (レート制限) | 確認済みなら、登録の回数を接続元ではなく確認 1 件ごとに数える。無効なら 422 `venue_challenge_invalid` |
 | `signup-finish` / `composite-signup-finish` に `venueChallengeId?` | 既存 | 下記 |
+
+`start` は接続元ごとに 10 分で 60 回まで。会場の Wi-Fi から大勢が登録しても止まらない数にしている。
 
 signup の扱い:
 

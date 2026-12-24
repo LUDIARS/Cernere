@@ -308,7 +308,7 @@ Cernere へ往復させるだけでよい。
 |---|---|---|---|
 | login begin | `action:"passkey-login-begin"` と binding | `POST /api/auth/passkey/composite-login-begin` と binding | `{ options, challengeOwner }` |
 | login finish | `action:"passkey-login-finish"` `{ challengeOwner, response, ...binding }` | `POST /api/auth/passkey/composite-login-finish` と同じ body | `{ authCode }` |
-| signup begin | 使用不可 (410)、Cr popup へ移動 | `POST /api/auth/passkey/signup-begin` `{}` | `{ signupId, options }` |
+| signup begin | 使用不可 (410)、Cr popup へ移動 | `POST /api/auth/passkey/signup-begin` `{}` (会場確認済みなら `{ venueChallengeId }`) | `{ signupId, options }` |
 | signup finish | 使用不可 (410)、Cr popup へ移動 | `POST /api/auth/passkey/composite-signup-finish` `{ signupId, response, ...binding }` | `{ authCode }` |
 
 binding はサービスでは `client_id, target, targetMode, state, code_challenge` (S256)、Cr self では

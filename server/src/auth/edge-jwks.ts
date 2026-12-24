@@ -18,6 +18,8 @@ import { createPublicKey, type JsonWebKey, type KeyObject } from "node:crypto";
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 /** 未知 kid をきっかけにした強制再取得の下限間隔。 */
 const FORCED_REFRESH_MIN_INTERVAL_MS = 60 * 1000;
+/** 一度も取れていないときの、次に取りに行くまでの間隔。 */
+const FIRST_RETRY_INTERVAL_MS = 10 * 1000;
 
 interface JwksResponse {
   keys?: JsonWebKey[];
@@ -72,7 +74,7 @@ export async function getEdgeSigningKey(
 /**
  * 取得しに行くべきかを判定する。
  *
- * - キャッシュが無い: 常に取得する (初回)
+ * - 一度も取れていない: 初回は取得する。失敗した後は 10 秒 1 回までに制限する
  * - キャッシュが期限切れ / kid が未知: 1 分 1 回までに制限して取得する
  *
  * 期限切れ側にも間隔制限を掛けるのは、 CF 側が落ちている間は取得が失敗して
@@ -84,9 +86,9 @@ function shouldFetch(
   cached: CachedJwks | undefined,
   now: number,
 ): boolean {
-  if (!cached) return true;
-  const lastAttempt = lastFetchAttemptAt.get(teamDomain) ?? 0;
-  return now - lastAttempt >= FORCED_REFRESH_MIN_INTERVAL_MS;
+  const lastAttempt = lastFetchAttemptAt.get(teamDomain);
+  if (lastAttempt === undefined) return true;
+  return now - lastAttempt >= (cached ? FORCED_REFRESH_MIN_INTERVAL_MS : FIRST_RETRY_INTERVAL_MS);
 }
 
 async function fetchJwks(teamDomain: string, fetchImpl: FetchLike): Promise<Map<string, KeyObject>> {

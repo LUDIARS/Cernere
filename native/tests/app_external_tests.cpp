@@ -148,8 +148,7 @@ LAPILLI_TEST("鍵の取得は同時に 1 本だけで、待っていた側もそ
 		LAPILLI_CHECK_EQ(google.load(), ok ? 6 : 0);
 		LAPILLI_CHECK_EQ(edge.load(), ok ? 6 : 0);
 		LAPILLI_CHECK_EQ(network.count(google_certs), std::size_t{1});
-		// 一度も取れていない team は、次に来た要求がまた取りに行く。待っていた分は増やさない。
-		LAPILLI_CHECK(network.count(edge_certs()) == 1 || !ok);
+		LAPILLI_CHECK_EQ(network.count(edge_certs()), std::size_t{1});
 	}
 }
 

@@ -101,9 +101,9 @@ const edgeSequences = [
   [[0, "kid-1", jwks([e1])], [6 * hour - 1, "kid-1", null], [6 * hour, "kid-1", null], [6 * hour + 1, "kid-1", null], [6 * hour + 60_000, "kid-1", jwks([e1])]],
   [[0, "kid-1", jwks([e1])], [6 * hour, "kid-1", null, false], [6 * hour + 1, "kid-1", null, false], [6 * hour + 2, "kid-1", null, true]],
   [[0, "kid-1", jwks([e1])], [1000, "kid-2", jwks([e1, e2])], [60_000, "kid-2", jwks([e1, e2])], [60_001, "kid-1", null]],
-  [[0, "kid-1", null], [1, "kid-1", null], [2, "kid-1", jwks([e1])]],
+  [[0, "kid-1", null], [9_999, "kid-1", jwks([e1])], [10_000, "kid-1", jwks([e1])]],
   ...[[], [{ ...e1, use: "enc" }], [{ ...e1, kty: "EC" }], [without(e1, "kid")], [{ ...e1, n: 1 }, e2], [{ ...e2, kid: "kid-1", n: 1 }, e2]]
-    .map((keys) => [[0, "kid-1", jwks(keys)], [1, "kid-2", jwks(keys)]]),
+    .map((keys) => [[0, "kid-1", jwks(keys)], [10_000, "kid-2", jwks(keys)]]),
   [[0, "kid-1", { ok: true, body: {}, headers: {} }]], [[0, "kid-1", jwks([e1], {}, false)]],
 ];
 const edgeKeys = [];
