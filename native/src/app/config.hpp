@@ -60,7 +60,8 @@ struct Config {
 	std::optional<RecoveryKey> recovery_key;
 	bool is_production = false;
 	bool is_development = true;
-	std::string version = "0.2.0";
+	/** このプロセスが名乗る版。EXCUBITOR_SERVICE_VERSION → CERNERE_VERSION。どちらも無ければ unknown。 */
+	std::string version = "unknown";
 	/** PASETO の鍵 (CERNERE_PASETO_*)。無ければ PASETO は無効 (HS256 だけで動く)。 */
 	std::optional<core::paseto::Keyset> paseto;
 	/** CERNERE_SECRET_KEY (secret-box)。無ければ暗号化した値を読み書きする機能は失敗する (Node 版と同じく fail-closed)。 */

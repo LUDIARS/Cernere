@@ -107,6 +107,14 @@ LAPILLI_TEST("recovery key has no fallback and requires an explicit identifier a
 	LAPILLI_CHECK(c.recovery_key && c.recovery_key->id=="fixture" && c.recovery_key->key.size()==32);
 }
 
+LAPILLI_TEST("config: the version comes from Excubitor first and is never made up") {
+	LAPILLI_CHECK_EQ(app::load_config(env_of({{"JWT_SECRET", "s"}})).version, std::string("unknown"));
+	LAPILLI_CHECK_EQ(app::load_config(env_of({{"JWT_SECRET", "s"}, {"EXCUBITOR_SERVICE_VERSION", ""}, {"CERNERE_VERSION", "1.0.0"}})).version,
+	                 std::string("1.0.0"));
+	LAPILLI_CHECK_EQ(app::load_config(env_of({{"JWT_SECRET", "s"}, {"EXCUBITOR_SERVICE_VERSION", "2.0.0"}, {"CERNERE_VERSION", "1.0.0"}})).version,
+	                 std::string("2.0.0"));
+}
+
 LAPILLI_TEST("config: mail and AWS settings left over from the Node version are never read") {
 	const auto config = app::load_config([](const std::string& key) -> std::optional<std::string> {
 		LAPILLI_CHECK(!key.starts_with("CERNERE_SMTP_") && key != "CERNERE_MAIL_FROM" && !key.starts_with("AWS_"));

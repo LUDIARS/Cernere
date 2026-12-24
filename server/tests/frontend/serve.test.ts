@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildStaticManifest, cacheControl, lookupStatic } from "../../../frontend/serve/static-files.mjs";
 import { parseRequestTarget } from "../../../frontend/serve/request-target.mjs";
-import { forwardHeaders, isBackendPath, isUpgradePath, upgradeRequestHead } from "../../../frontend/serve/backend-proxy.mjs";
+import { forwardHeaders, isBackendPath, isPrivatePath, isUpgradePath, upgradeRequestHead } from "../../../frontend/serve/backend-proxy.mjs";
 import { createFramePolicySource } from "../../../frontend/serve/frame-policy.mjs";
 
 let root: string;
@@ -74,6 +74,8 @@ describe("frontend backend proxy", () => {
   it("routes the same backend paths as the vite proxy", () => {
     for (const p of ["/api/auth/me", "/auth", "/auth/github/callback", "/ws/project", "/.well-known/jwks.json"]) expect(isBackendPath(p)).toBe(true);
     for (const p of ["/", "/login", "/apix", "/authority", "/assets/a.js"]) expect(isBackendPath(p)).toBe(false);
+    expect(isPrivatePath("/api/health")).toBe(true);
+    for (const p of ["/api/auth/me", "/api/healthy", "/health"]) expect(isPrivatePath(p)).toBe(false);
     expect(isUpgradePath("/auth")).toBe(true);
     expect(isUpgradePath("/auth/composite-ws")).toBe(true);
     expect(isUpgradePath("/api/auth/me")).toBe(false);

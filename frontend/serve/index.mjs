@@ -4,7 +4,7 @@
 import { createReadStream } from "node:fs";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
-import { bodyFraming, isBackendPath, isUpgradePath, proxyHttp, proxyUpgrade } from "./backend-proxy.mjs";
+import { bodyFraming, isBackendPath, isPrivatePath, isUpgradePath, proxyHttp, proxyUpgrade } from "./backend-proxy.mjs";
 import { createFramePolicySource, fetchAllowedOrigins } from "./frame-policy.mjs";
 import { parseRequestTarget } from "./request-target.mjs";
 import { EXTRA_CSP, SECURITY_HEADERS } from "./security-headers.mjs";
@@ -45,6 +45,7 @@ async function serveStatic(req, res, pathname) {
 const server = http.createServer((req, res) => {
   const target = parseRequestTarget(req.url);
   if (!target) return sendText(res, 400, "Bad request");
+  if (isPrivatePath(target.pathname)) return sendText(res, 404, "Not found");
   if (isBackendPath(target.pathname)) return proxyHttp(req, res, backend, target.path);
   serveStatic(req, res, target.pathname).catch(() => {
     if (!res.headersSent) sendText(res, 500, "Internal server error");
