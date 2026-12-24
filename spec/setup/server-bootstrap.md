@@ -77,6 +77,7 @@ Cernere は**ほぼ `/auth` (認証) 系しか開かない**。データ参照�
 | WS | `/auth/composite-ws?ticket=<ticket>` | composite 本人確認 |
 | GET | `/.well-known/cernere-public-key` | PASETO 公開鍵 (認証不要・キャッシュ可) |
 | GET | `/health` | ヘルスチェック |
+| GET | `/api/health` | `{ok, service, version}`。LUDIARS 共通の形の死活応答 (C++ 版だけ。公開面の frontend は中継せず 404 を返す) |
 
 workload 認証局の `POST /api/workload/*` は別ポートの HTTPS 待受だけで受け付け、上記の平文待受では 403 を返す ([workload-deploy.md](workload-deploy.md))。
 
