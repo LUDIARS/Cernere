@@ -230,7 +230,7 @@ Json WsSession::guest_auth_command(const std::string& action, const Json& payloa
 	if (action == "register" || action == "login") {
 		throw AppError(410, "This sign-in method has been retired. Sign in with a passkey. (password)", "login_method_retired");
 	}
-	MfaDeps mfa{server_->deps.db, server_->deps.redis, server_->deps.config, server_->deps.mail};
+	MfaDeps mfa{server_->deps.db, server_->deps.redis, server_->deps.config};
 	const auto field = [](const Json& p, const char* k) {
 		const auto it = p.find(k);
 		return it != p.end() && it->is_string() ? it->get<std::string>() : std::string();
@@ -240,11 +240,6 @@ Json WsSession::guest_auth_command(const std::string& action, const Json& payloa
 		return verify_mfa_challenge(mfa, field(input, "mfaToken"), require_mfa_method(input), field(input, "code"), "guest",
 		                            std::nullopt, std::nullopt,
 		                            [&mfa](const MfaUser& u, io::Database& tx, const Json& a) { return issue_mfa_login(mfa, u, tx, a); });
-	}
-	if (action == "mfa-send-code") {
-		const Json input = parse_mfa_input(payload);
-		send_mfa_challenge_code(mfa, field(input, "mfaToken"), require_mfa_method(input), "guest");
-		return Json::object();
 	}
 	throw AppError(400, "Guest auth action '" + action + "' not supported. Use 'register' or 'login'.");
 }

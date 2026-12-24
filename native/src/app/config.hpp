@@ -65,10 +65,6 @@ struct Config {
 	/** CERNERE_SECRET_KEY (secret-box)。無ければ暗号化した値を読み書きする機能は失敗する (Node 版と同じく fail-closed)。 */
 	std::optional<core::secret_box::Key> secret_key;
 	// SES only. A sender must be configured explicitly. Portus resolves credentials on demand.
-	bool aws_ses_enabled = false;
-	std::string aws_region = "ap-northeast-1";
-	std::string aws_ses_from_email;
-	bool mfa_mail_configured = false;
 	/** CERNERE_PUBLIC_URL (末尾の / なし)。外から見えるこのサーバの URL。 */
 	std::string public_url = "http://localhost:8080";
 	/** OIDC の iss と discovery の基準 (既定は public_url)。 */

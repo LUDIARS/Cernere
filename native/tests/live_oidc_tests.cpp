@@ -102,7 +102,7 @@ struct World {
 		app::register_consent(*dispatcher);
 		const auto make = [this](const app::OidcKeys* oidc_keys, unsigned short& bound) {
 			auto made = std::make_unique<app::WsServer>(
-			    app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, {}, oidc_keys});
+			    app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, oidc_keys});
 			bound = made->listen("127.0.0.1", 0);
 			made->start();
 			return made;

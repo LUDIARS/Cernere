@@ -28,7 +28,6 @@ struct ProjectCommandContext {
 	const Config& config;
 	ProjectRegistry& projects;
 	io::Redis& redis;
-	MailSender mail{};
 	External* external = nullptr;
 };
 

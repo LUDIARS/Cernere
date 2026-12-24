@@ -70,7 +70,7 @@ struct World {
 		app::register_project_ws_commands(project_dispatcher);
 		if (prepare) prepare(*this);
 		server = std::make_unique<app::WsServer>(
-		    app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, {}, nullptr, &external, glab.get()});
+		    app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, nullptr, &external, glab.get()});
 		port = server->listen("127.0.0.1", 0);
 		server->start();
 	}

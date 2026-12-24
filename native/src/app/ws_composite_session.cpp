@@ -39,7 +39,7 @@ void CompositeWsSession::run(const std::optional<std::string>& message) {
 	auto& deps = server_->deps;
 	AuthDeps auth{deps.db, deps.sessions, deps.config, &deps.projects};
 	try {
-		const auto reply = composite::process(auth, deps.mail, ticket_, message);
+		const auto reply = composite::process(auth, ticket_, message);
 		for (const auto& item : reply.messages) send(item);
 		if (reply.close != 0) {
 			done_ = true;

@@ -46,7 +46,6 @@ struct AuthDeps {
 	/** project-launch-credential が旧世代の /ws/project 接続を閉じるのに使う (無ければ閉じない)。 */
 	ProjectRegistry* projects = nullptr;
 	SessionRegistry* registry = nullptr;
-	MailSender mail{};
 	/** 外部の本人確認 (OAuth 連携)。無ければ連携は使えない。 */
 	External* external = nullptr;
 };

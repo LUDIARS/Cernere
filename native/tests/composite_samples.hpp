@@ -28,7 +28,6 @@ inline constexpr auto composite_sample = R"node({
     }
   },
   "hash": "d38a15860422e203d1fe795bde17cc9582caa5571a85d87cb5ebe934cc0b8ee6",
-  "label": "Linux · Firefox 136",
   "path": "/auth/composite-ws?ticket=example",
   "url": "ws://localhost:5173/auth/composite-ws?ticket=example"
 })node";

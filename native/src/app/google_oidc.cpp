@@ -86,11 +86,6 @@ bool printable(const std::string& value, std::size_t max) {
 	       std::all_of(value.begin(), value.end(), [](unsigned char c) { return c >= 0x21 && c <= 0x7e; });
 }
 
-bool email_shape(const std::string& value) {
-	static const std::regex shape("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
-	return lapilli::text::js_length(value) <= 254 && std::regex_match(value, shape);
-}
-
 [[noreturn]] void invalid_token() { throw AppError(401, "Invalid Google ID token"); }
 
 } // namespace
@@ -109,7 +104,7 @@ Identity verify_id_token(External& external, const std::string& token, const Exp
 		const std::string issuer = claim(claims, "iss");
 		require(core::rs256::has_audience(claims, expected.client_id));
 		require(issuer == "https://accounts.google.com" || issuer == "accounts.google.com");
-		Identity identity{claim(claims, "sub"), claim(claims, "email"), std::nullopt, std::nullopt};
+		Identity identity{claim(claims, "sub"), std::nullopt, std::nullopt};
 		require(printable(identity.sub, 255));
 		require(claims.contains("iat") && claims.contains("exp") && core::jwt::is_js_safe_integer(claims.at("iat")) &&
 		        core::jwt::is_js_safe_integer(claims.at("exp")));
@@ -119,7 +114,6 @@ Identity verify_id_token(External& external, const std::string& token, const Exp
 		const bool party = claims.contains("azp");
 		require(!party || claim(claims, "azp") == expected.client_id);
 		require(party || !claims.at("aud").is_array() || claims.at("aud").size() <= 1);
-		require(claims.value("email_verified", Json()) == true && email_shape(identity.email));
 		if (!expected.hosted_domains.empty()) {
 			const auto domain = lapilli::text::ascii_lower(claim(claims, "hd"));
 			require(std::find(expected.hosted_domains.begin(), expected.hosted_domains.end(), domain) != expected.hosted_domains.end());
@@ -149,7 +143,7 @@ std::string start(io::Redis& redis, const Config& config, const std::string& sta
 	lapilli::url::QueryList params = {{"client_id", config.google.client_id},
 	                                  {"redirect_uri", config.google.redirect_uri},
 	                                  {"response_type", "code"},
-	                                  {"scope", "openid email profile"},
+	                                  {"scope", "openid profile"},
 	                                  {"state", state},
 	                                  {"nonce", nonce},
 	                                  {"code_challenge", lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw(verifier))},

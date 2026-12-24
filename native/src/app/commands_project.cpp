@@ -416,7 +416,7 @@ Json org_view(CommandContext &ctx, const Json &p, std::string_view action) {
 	ctx.db.transaction([&](io::Database &tx) {
 		// Also serialize the non-member administrator case with member.add.
 		tx.query("SELECT id FROM organizations WHERE id=$1 FOR SHARE", {id});
-		auto rank = org_rank(tx, id, ctx.user_id, false);
+		org_rank(tx, id, ctx.user_id, false);
 		if (action == "get") {
 			auto rows = tx.query("SELECT " + org_columns + " FROM organizations o WHERE o.id=$1", {id});
 			if (rows.empty())
@@ -432,17 +432,11 @@ Json org_view(CommandContext &ctx, const Json &p, std::string_view action) {
 				out.push_back(Json{{"userId", *r[0]}, {"online", ctx.presence->is_online(*r[0])}});
 			return;
 		}
-		std::string columns = "m.user_id,m.role," + iso("m.joined_at") + ",u.login,u.display_name,u.avatar_url";
-		if (rank >= 2)
-			columns += ",u.email";
-		auto rows = tx.query("SELECT " + columns + " FROM organization_members m JOIN users u ON u.id=m.user_id "
+		auto rows = tx.query("SELECT m.user_id,m.role," + iso("m.joined_at") + ",u.login,u.display_name,u.avatar_url FROM organization_members m JOIN users u ON u.id=m.user_id "
 		                     "WHERE m.organization_id=$1", {id});
 		for (const auto &r : rows.rows) {
-			Json item{{"userId", *r[0]}, {"role", *r[1]}, {"joinedAt", *r[2]}, {"login", nullable(r[3])},
-			          {"displayName", nullable(r[4])}, {"avatarUrl", nullable(r[5])}};
-			if (rank >= 2)
-				item["email"] = nullable(r[6]);
-			out.push_back(std::move(item));
+			out.push_back(Json{{"userId", *r[0]}, {"role", *r[1]}, {"joinedAt", *r[2]}, {"login", nullable(r[3])},
+			                   {"displayName", nullable(r[4])}, {"avatarUrl", nullable(r[5])}});
 		}
 	});
 	return out;

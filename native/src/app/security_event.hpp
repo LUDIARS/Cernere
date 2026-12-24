@@ -14,7 +14,7 @@ inline void record_security_event(io::Database &tx, const std::string &user, con
 	         {random_uuid(), id, user});
 	tx.query(
 	    "INSERT INTO notification_outbox(id,event_id,channel,target_ref) SELECT gen_random_uuid(),$1,channel,address "
-	    "FROM login_alert_targets WHERE user_id=$2 AND verified_at IS NOT NULL AND removed_at IS NULL",
+	    "FROM login_alert_targets WHERE user_id=$2 AND verified_at IS NOT NULL AND removed_at IS NULL AND channel<>'google'",
 	    {id, user});
 }
 } // namespace cr::app
