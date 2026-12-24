@@ -40,6 +40,13 @@ import { isCurrentProjectCredential } from "../project/project-credential-state.
 import { authorizeProjectTokenOnsite } from "../auth/project-token-onsite.js";
 import { exchangeServiceCode, exchangeSelfCode } from "./composite-exchange.js";
 
+/** 使った直後の refresh token の再提示を、盗用でなく同時の更新とみなす時間。native/src/app/auth_http.cpp と同じ値。 */
+const REFRESH_CONFLICT_MS = 10_000;
+
+function refreshConflict(): AppError {
+  return AppError.withCode(409, "refresh_conflict", "This refresh token was just used. Reload the saved token and try again.");
+}
+
 interface RouteResult {
   status: string;
   data: unknown;
@@ -113,6 +120,9 @@ async function refresh(p: Record<string, unknown>): Promise<RouteResult> {
   const session = rows[0];
   if (!session) throw new Error("Unauthorized: Invalid or expired refresh token");
 
+  // 二つの画面が同じ token をほぼ同時に送った。新しい token は渡さず、ほかの session も残す。
+  if (session.rotatedAt && Date.now() - session.rotatedAt.getTime() < REFRESH_CONFLICT_MS) throw refreshConflict();
+
   // reuse 検出: 既にローテーション済みの refresh token が再提示された。
   // = 正規クライアントが新 token を持っているのに旧 token が使われた → 盗用の疑い。
   // 当該ユーザの全 refresh session を失効させ、 攻撃者・正規どちらも再ログインを強制する。
@@ -137,11 +147,16 @@ async function refresh(p: Record<string, unknown>): Promise<RouteResult> {
   // expires_at を過ぎれば掃除対象。 新 session は別行として sliding expiry で発行。
   const now = new Date();
   const newExpiresAt = new Date(now.getTime() + REFRESH_TOKEN_DAYS * 24 * 60 * 60 * 1000);
-  await db.update(schema.refreshSessions)
-    .set({ rotatedAt: now }).where(eq(schema.refreshSessions.id, session.id));
-  await db.insert(schema.refreshSessions).values({
-    authEpoch, id: crypto.randomUUID(), userId: session.userId,
-    refreshToken: hashRefreshToken(refreshToken), expiresAt: newExpiresAt, authentication, deviceId: session.deviceId,
+  await db.transaction(async (tx) => {
+    // 読んだ後にほかの要求が使っていたら、何も書かずに断る。
+    const claimed = await tx.update(schema.refreshSessions).set({ rotatedAt: now })
+      .where(and(eq(schema.refreshSessions.id, session.id), isNull(schema.refreshSessions.rotatedAt)))
+      .returning({ id: schema.refreshSessions.id });
+    if (claimed.length === 0) throw refreshConflict();
+    await tx.insert(schema.refreshSessions).values({
+      authEpoch, id: crypto.randomUUID(), userId: session.userId,
+      refreshToken: hashRefreshToken(refreshToken), expiresAt: newExpiresAt, authentication, deviceId: session.deviceId,
+    });
   });
 
   return { status: "200 OK", data: { accessToken, refreshToken } };
