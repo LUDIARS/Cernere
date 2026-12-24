@@ -6,6 +6,8 @@ on:
   push:
     branches: [main]
     paths: ['native/**', 'migrations/**', '.github/workflows/native.yml']
+  # 残したコンテナの期限が切れたとき、main でもう一度作る。
+  workflow_dispatch:
   pull_request:
     paths: ['native/**', 'migrations/**', '.github/workflows/native.yml']
 
@@ -81,7 +83,7 @@ jobs:
           fi
 
   # コンテナを作り、Node 版との入れ替えを通しで動かす (native/deploy/CUTOVER.md)。
-  # 作った image はこのジョブの中だけで使い、どこにも送らない。
+  # main では、稽古に通った image だけを 90 日残す。本番の機械へはここから届ける。
   container:
     name: container and cutover rehearsal
     runs-on: ubuntu-24.04
@@ -101,6 +103,14 @@ jobs:
       - name: Build the container
         run: docker build -f native/Dockerfile -t cernere-native --build-arg CERNERE_REVISION=${{ github.sha }} .
 
+      # 書き出して読み込み直したものを稽古に使う。残すのは、確かめたものと同じファイルになる。
+      - name: Save, verify and load the container
+        run: |
+          sh native/deploy/save-image.sh cernere-native ${{ github.sha }} native-image
+          docker image rm cernere-native
+          sh native/deploy/load-image.sh native-image ${{ github.sha }} > loaded
+          tee -a "$GITHUB_ENV" < loaded
+
       # compile-check.yml と同じ手順。
       - name: Build the Node version
         run: |
@@ -109,4 +119,13 @@ jobs:
           (cd frontend && npm ci && npm run build)
 
       - name: Rehearse the cutover and the rollback
-        run: CERNERE_IMAGE=$(docker image inspect -f '{{.Id}}' cernere-native) node native/deploy/rehearsal.mjs --node "$PWD"
+        run: node native/deploy/rehearsal.mjs --node "$PWD"
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: cernere-native-linux-x64
+          path: native-image/
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
