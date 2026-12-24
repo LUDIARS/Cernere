@@ -156,6 +156,24 @@ std::pair<Json, std::int64_t> read_preamble(const std::string& path) {
 // ── 道具の実行 ──
 
 std::atomic<pid_t> running = 0; // 動かしている道具 (無ければ 0)
+static_assert(std::atomic<pid_t>::is_always_lock_free && std::atomic<bool>::is_always_lock_free, "signal の中で読み書きする");
+std::atomic<bool> undoable = false;	 // 途中で止められたら後始末の要る手順の中か
+std::atomic<bool> interrupted = false; // その手順の間に、止めるように言われたか
+
+/** 書き出しと取り込みの間は、止められても後始末をしてから終わる。 */
+class Undoable {
+public:
+	Undoable() {
+		interrupted = false;
+		undoable = true;
+	}
+	Undoable(const Undoable&) = delete;
+	Undoable& operator=(const Undoable&) = delete;
+	~Undoable() { undoable = false; }
+};
+void stop_if_interrupted() {
+	if (interrupted) throw SiteDataError("interrupted");
+}
 
 std::string without(std::string text, const std::string& secret) {
 	if (secret.empty()) return text;
@@ -214,7 +232,8 @@ void run_tool(const Invocation& call, int in, int out, std::chrono::steady_clock
 			::kill(pid, SIGKILL);
 		}
 		pollfd waiting{errors.fd, POLLIN, 0};
-		const int ready = ::poll(&waiting, 1, timed_out ? 1000 : static_cast<int>(std::clamp<std::int64_t>(left, 1, INT_MAX)));
+		if (interrupted) ::kill(pid, SIGKILL); // 起動と記録の間に止められた分も、次の見回りで止める
+		const int ready = ::poll(&waiting, 1, timed_out ? 1000 : static_cast<int>(std::clamp<std::int64_t>(left, 1, 1000)));
 		if (ready < 0 && errno != EINTR) break;
 		if (ready == 0 && timed_out) break; // 孫が標準エラーを持ったままでも待ち続けない
 		if (ready <= 0) continue;
@@ -238,6 +257,7 @@ void run_tool(const Invocation& call, int in, int out, std::chrono::steady_clock
 		}
 	}
 	running = 0;
+	stop_if_interrupted();
 	if (timed_out) throw SiteDataError("tool_timeout", name);
 	if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return;
 	const auto shown = lapilli::text::js_trim(without(tail, secret));
@@ -424,6 +444,7 @@ Exported export_data(const std::string& output, const Site& site) {
 	const auto work = output + ".pgdump.partial";
 	require_absent(output);
 	require_absent(work);
+	const Undoable guard;
 	struct Cleanup {
 		const std::string& path;
 		bool armed = true;
@@ -435,6 +456,7 @@ Exported export_data(const std::string& output, const Site& site) {
 	Header header{site.now(), {}, site.database, site.row_counts(site.database), {}, 0};
 	header.server_version = site.server_version();
 	site.dump_to(work);
+	stop_if_interrupted();
 	// 前後で行数が違えば、まだ誰かが書いている。
 	if (const auto changed = differences(header.tables, site.row_counts(site.database)); !changed.empty()) throw SiteDataError("database_changed", changed);
 	const auto digest = digest_file(work);
@@ -446,6 +468,7 @@ Exported export_data(const std::string& output, const Site& site) {
 	write_all(file.fd, line);
 	read_file(work, 0, [&file](std::string_view bytes) { write_all(file.fd, bytes); });
 	if (::fsync(file.fd) != 0) broken_file();
+	stop_if_interrupted();
 	broken.armed = false;
 	return {header.tables.size(), digest.bytes};
 }
@@ -461,6 +484,7 @@ Imported import_data(const std::string& input, const std::string& sha256, const 
 	if (dump.sha256 != header.dump_sha256 || dump.bytes != header.dump_bytes) throw SiteDataError("dump_sha256_mismatch");
 
 	const auto& name = site.database;
+	const Undoable guard;
 	Imported out;
 	out.tables = header.tables.size();
 	if (site.exists(name)) {
@@ -470,9 +494,12 @@ Imported import_data(const std::string& input, const std::string& sha256, const 
 	}
 	bool created = false;
 	try {
+		stop_if_interrupted();
 		site.create(name);
 		created = true;
+		stop_if_interrupted();
 		site.restore_from(name, input, offset);
+		stop_if_interrupted();
 		if (const auto wrong = differences(header.tables, site.row_counts(name)); !wrong.empty()) throw SiteDataError("row_count_mismatch", wrong);
 		return out;
 	} catch (const std::exception&) {
@@ -525,7 +552,8 @@ Site make_site(const core::EnvSource& env) {
 	};
 	site.rename = [maintain](const std::string& from, const std::string& to) { maintain("ALTER DATABASE " + quoted(from) + " RENAME TO " + quoted(to)); };
 	site.create = [maintain](const std::string& name) { maintain("CREATE DATABASE " + quoted(name)); };
-	site.drop = [maintain](const std::string& name) { maintain("DROP DATABASE IF EXISTS " + quoted(name)); };
+	// 消すのは自分で作りかけた DB だけ。止めた pg_restore の接続が残っていても消す。
+	site.drop = [maintain](const std::string& name) { maintain("DROP DATABASE IF EXISTS " + quoted(name) + " WITH (FORCE)"); };
 	site.dump_to = [=](const std::string& path) {
 		const Descriptor file(create_file(path));
 		run_tool(invocation("pg_dump", tools, target, target.database), -1, file.fd, deadline, target.password);
@@ -543,6 +571,7 @@ void stop_tools_on_signal() {
 	struct sigaction action {};
 	action.sa_handler = [](int) {
 		if (const pid_t pid = running; pid > 0) ::kill(pid, SIGKILL);
+		if (undoable && !interrupted.exchange(true)) return; // 手順の側が、後始末をしてから終わる
 		constexpr std::string_view line = "[site-data] interrupted\n";
 		[[maybe_unused]] const auto written = ::write(STDERR_FILENO, line.data(), line.size());
 		::_exit(1);

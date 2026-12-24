@@ -30,6 +30,9 @@ npx tsx scripts/rotate-project-secret.ts --project aedilis --service excubitor -
 
 ログイン済みsystem adminはWSの `managed_project.rotate_secret { key }` でも同じ操作を行える。
 
+作り直すと資格の世代が上がり、前の秘密で受け取った project token と `/ws/project` の接続は使えなくなる。
+サービスには、新しい秘密を渡してすぐ読み直させる。
+
 ### Excubitorによる起動時credential
 
 Excubitor自身は一度だけproject secretを発行し、Excubitor Vault へ

@@ -476,7 +476,8 @@ Json rotate_project_secret(io::Database &db, const std::string &key, const Deliv
 	const auto digest = core::bcrypt::hash(issued.client_secret, 12);
 	db.transaction([&](io::Database &tx) {
 		const auto row = tx.query(
-		    "UPDATE managed_projects SET client_secret_hash=$2,updated_at=now() WHERE key=$1 RETURNING client_id",
+		    "UPDATE managed_projects SET client_secret_hash=$2,credential_generation=credential_generation+1,updated_at=now() "
+		    "WHERE key=$1 RETURNING client_id",
 		    {key, digest});
 		if (row.empty())
 			throw AppError(404, "Project not found");

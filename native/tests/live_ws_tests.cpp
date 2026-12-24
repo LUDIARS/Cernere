@@ -1503,6 +1503,10 @@ LAPILLI_TEST("schema: project and admin WS share additive DDL, ownership, declar
 	auto hash = w.db.query("SELECT client_secret_hash FROM managed_projects WHERE key=$1", {key});
 	LAPILLI_CHECK(rotated.at("clientId") == client &&
 	              core::bcrypt::compare(rotated.at("clientSecret").get<std::string>(), *hash.rows[0][0]));
+	// 作り直す前の資格で受け取った token と接続は使えない。
+	LAPILLI_CHECK_EQ(handshake_status(w.port, "/ws/project?token=" + w.project_token(client, key, 0)), 401);
+	LAPILLI_CHECK_EQ(handshake_status(w.port, "/ws/project?token=" + w.project_token(client, key, 1)), 101);
+	LAPILLI_CHECK_EQ(read_until_closed(project), 4001);
 	LAPILLI_CHECK(admin("delete", Json{{"key", key}}).at("payload").at("message") == "Project deactivated");
 	LAPILLI_CHECK(w.db.query("SELECT 1 FROM managed_projects WHERE key=$1 AND is_active", {key}).empty());
 }

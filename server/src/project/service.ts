@@ -312,6 +312,8 @@ export async function rotateProjectSecret(key: string, deliverCredentials?: Deli
   await deliverCredentials?.({ key, clientId: rows[0].clientId, clientSecret });
   await db.update(dbSchema.managedProjects).set({
     clientSecretHash,
+    // 作り直す前の資格で受け取った token と接続を、使えなくする。
+    credentialGeneration: sql`${dbSchema.managedProjects.credentialGeneration} + 1`,
     updatedAt: new Date(),
   }).where(eq(dbSchema.managedProjects.key, key));
 
