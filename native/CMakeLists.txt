@@ -55,6 +55,9 @@ else()
 endif()
 
 option(CR_FUZZ "Build the libFuzzer executables (clang)" OFF)
+if(CR_FUZZ AND NOT (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND LUDIARS_CXX_SANITIZE STREQUAL "asan-ubsan"))
+  message(FATAL_ERROR "CR_FUZZ=ON needs clang and -DLUDIARS_CXX_SANITIZE=asan-ubsan")
+endif()
 
 # cr_target(<target>): 共通の設定 (標準・警告・サニタイザ) と Lorica のハードニングを 1 か所で入れる。
 # 標準ライブラリの検査は Lorica が付けるので、LUDIARS_CXX_HARDENING は使わない (§C2.9)。
