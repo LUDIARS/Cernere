@@ -242,6 +242,34 @@ HttpReply route(AuthDeps &d, const std::string &op, const std::string &body, con
 			    Json{{"userId", *r[0]}, {"hint", hint(r[1].value_or(""), *r[0])}, {"roles", Json::array({*r[2]})}});
 		return ok(Json{{"users", users}});
 	}
+	if (op == "passkey-export") {
+		// 会場 (Ostiarius) が、つながらない間もパスキーを確かめるための公開鍵。名簿と同じく、その施設の所属者の分だけを渡す。
+		// Node 版は facilityId が無いと全員分を返す。C++ 版は断る (PORTING.md §4)。
+		require_export_auth(d.db, d.config, header, "passkey:export");
+		if (!is_input_uuid(facility))
+			throw AppError(400, "facilityId is required");
+		// 無い施設に「所属者 0 人」と答えると、受け取った会場が控えを空にしてしまう。
+		const auto known = d.db.query("SELECT id FROM organizations WHERE id=$1", {facility});
+		if (known.empty())
+			throw AppError(404, "Facility not found");
+		const auto rows = d.db.query("SELECT p.user_id,p.credential_id,replace(encode(p.public_key,'base64'),E'\\n',''),"
+		                             "p.counter::text,p.transports::text,m.role,m.organization_id "
+		                             "FROM organization_members m JOIN passkeys p ON p.user_id=m.user_id "
+		                             "WHERE m.organization_id=$1 AND p.revoked_at IS NULL ORDER BY p.credential_id",
+		                             {facility});
+		Json credentials = Json::array();
+		for (const auto &r : rows.rows) {
+			Json transports = cmd::parse_jsonb(r[4]);
+			credentials.push_back(Json{{"userId", *r[0]},
+			                           {"credentialId", *r[1]},
+			                           {"publicKey", *r[2]},
+			                           {"counter", std::stoll(*r[3])},
+			                           {"transports", transports.is_array() ? std::move(transports) : Json::array()},
+			                           {"roles", Json::array({*r[5]})},
+			                           {"facilityIds", Json::array({*r[6]})}});
+		}
+		return ok(Json{{"facilityId", *known.rows[0][0]}, {"credentials", std::move(credentials)}}); // facilityId = この施設の全部、の印
+	}
 	if (op == "face-revocations") {
 		auto who = scope(d, header, "face-revocation:read");
 		auto since = lapilli::text::js_trim(str(q, "since"));

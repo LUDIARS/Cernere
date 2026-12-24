@@ -51,15 +51,13 @@ struct Member {
 	std::optional<std::string> synced_at, sync_error;
 };
 
-std::vector<Member> list_members(io::Database& db, const std::string& organization, const std::string& user = {}, bool lock = false) {
+std::vector<Member> list_members(io::Database& db, const std::string& organization, const std::string& user = {}) {
 	io::PgParams params{organization};
 	std::string where = "WHERE m.organization_id = $1";
 	if (!user.empty()) {
 		params.emplace_back(user);
 		where += " AND m.user_id::text = $2";
 	}
-	// lock: 同じ人の区分の変更を 1 つずつにする。
-	if (lock) where += " FOR UPDATE OF m";
 	const auto rows = db.query("SELECT u.id, u.display_name, m.role, u.github_id::text, g.status, " + cmd::iso("g.joined_at") + ", " + cmd::iso("g.alumni_at") + ", " +
 	                               cmd::iso("g.github_synced_at") + ", g.github_sync_error FROM organization_members m JOIN users u ON u.id = m.user_id "
 	                               "LEFT JOIN glab_memberships g ON g.organization_id = m.organization_id AND g.user_id = m.user_id " + where,
@@ -151,7 +149,9 @@ Json change(CommandContext& ctx, const Json& p, const std::string& action, Runti
 	Membership next;
 	std::optional<std::int64_t> github_id;
 	ctx.db.transaction([&](io::Database& tx) {
-		const auto found = list_members(tx, access.organization, user, true);
+		// 同じ人の区分の変更を 1 つずつにする。鍵を待つ文は、待つ前の記録を読んでしまうので、読むのは鍵を取った後の別の文で行う。
+		tx.query("SELECT 1 FROM organization_members WHERE organization_id = $1 AND user_id::text = $2 FOR UPDATE", {access.organization, user});
+		const auto found = list_members(tx, access.organization, user);
 		if (found.empty()) throw AppError(404, "Not a member of the GLab organization");
 		next = transition(found[0].membership, action, core::to_iso8601(core::now_ms()));
 		github_id = found[0].github_id;

@@ -79,6 +79,7 @@ constexpr auto routes = std::to_array<Route>({
     {"GET", "/api/admin/onsite-kiosks", "kiosk/list"},
     {"POST", "/api/admin/onsite-kiosks", "kiosk/register"},
     {"GET", "/api/identity/roster", "identity/roster"},
+    {"GET", "/api/auth/passkey/export", "identity/passkey-export"},
     {"GET", "/api/identity/face-consent/policy", "identity/face-consent/policy"},
     {"GET", "/api/identity/face-consent/status", "identity/face-consent/status"},
     {"GET", "/api/identity/face-consents", "identity/face-consents"},

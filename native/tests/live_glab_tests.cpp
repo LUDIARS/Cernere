@@ -153,6 +153,21 @@ LAPILLI_TEST("同時の入会は 1 回だけ記録する") {
 		}
 	}
 	LAPILLI_CHECK(joined == 1 && conflicts == 1);
+
+	// 先の人の変更が終わるのを待った側は、待つ前ではなく、終わった後の記録を見る。
+	world().db.query("DELETE FROM glab_memberships");
+	std::string waited;
+	{
+		std::jthread second;
+		world().db.transaction([&](io::Database& tx) {
+			tx.query("SELECT 1 FROM organization_members WHERE organization_id = $1 AND user_id = $2 FOR UPDATE", {organization, bob});
+			second = std::jthread([&] { waited = refused(alice, "join", Json{{"userId", bob}}); });
+			for (int i = 0; i < 1000 && world().db.query("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'").empty(); ++i)
+				std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			tx.query("INSERT INTO glab_memberships (organization_id, user_id, status, joined_at, updated_by) VALUES ($1, $2, 'student', now(), $3)", {organization, bob, admin});
+		});
+	}
+	LAPILLI_CHECK_EQ(waited, "409 Already recorded as a GLab member");
 }
 
 LAPILLI_TEST("照合は記録とチームの食い違いを返し、組織の設定は管理者だけが変える") {
