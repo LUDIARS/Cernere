@@ -6,12 +6,12 @@
 # これ以外 (hiredis・uWebSockets・ORM 等) は足さない。Redis の RESP は io/redis で自前に持つ。
 cmake_minimum_required(VERSION 3.24)
 project(CernereNative VERSION 0.1.0 LANGUAGES CXX)
-# 標準は RULE_CODE_CPP §C4.1 に従い最上位の LUDIARS_CXX_STANDARD で決める (許可値 20 / 23)。
+# 標準は RULE_CODE_CPP §C4.1 に従い最上位の LUDIARS_CXX_STANDARD で決める (許可値は 23 だけ)。
 # Cernere は C++23 を選ぶ。C++23 の言語・ライブラリ機能を使うかは §C1.7 の採否表に従う (現状は未確認 = 使わない)。
-set(LUDIARS_CXX_STANDARD 23 CACHE STRING "C++ standard for LUDIARS targets (20 or 23)")
-set_property(CACHE LUDIARS_CXX_STANDARD PROPERTY STRINGS 20 23)
-if(NOT LUDIARS_CXX_STANDARD MATCHES "^(20|23)$")
-  message(FATAL_ERROR "LUDIARS_CXX_STANDARD must be 20 or 23 (got '${LUDIARS_CXX_STANDARD}')")
+set(LUDIARS_CXX_STANDARD 23 CACHE STRING "C++ standard for LUDIARS targets (23)")
+set_property(CACHE LUDIARS_CXX_STANDARD PROPERTY STRINGS 23)
+if(NOT LUDIARS_CXX_STANDARD STREQUAL "23")
+  message(FATAL_ERROR "LUDIARS_CXX_STANDARD must be 23 (got '${LUDIARS_CXX_STANDARD}')")
 endif()
 set(CMAKE_CXX_STANDARD ${LUDIARS_CXX_STANDARD})
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

@@ -29,6 +29,8 @@ jobs:
         config:
           - { name: release, flags: '-DCMAKE_BUILD_TYPE=Release' }
           - { name: asan-ubsan, flags: '-DCMAKE_BUILD_TYPE=Debug -DCR_SANITIZE=address,undefined' }
+          # GCC だけでは通ってしまう書き方を見つける。18 までは libstdc++ の std::expected が使えない
+          - { name: clang, flags: '-DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19', packages: clang-19 }
     services:
       redis:
         image: redis:7
@@ -52,7 +54,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache libssl-dev libpq-dev libcrypt-dev
+        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache libssl-dev libpq-dev libcrypt-dev ${{ matrix.config.packages }}
 
       # 依存は CMakeLists.txt の固定 (コミット / SHA256) どおりに取得される。鍵にその内容を含める。
       - name: Cache pinned dependencies and compiler output
