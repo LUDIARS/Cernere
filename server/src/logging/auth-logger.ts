@@ -14,6 +14,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { sessionLogLabel } from "./session-label.js";
 
 type AuthEventType =
   | "service.operation.authorized"
@@ -166,7 +167,7 @@ export function logUserWsConnect(userId: string, sessionId: string, ctx?: { ip?:
   logAuthEvent({
     event: "user.ws.connect",
     userId,
-    sessionId,
+    session: sessionLogLabel(sessionId),
     ...ctx,
   });
 }
@@ -175,7 +176,7 @@ export function logUserWsDisconnect(userId: string, sessionId: string): void {
   logAuthEvent({
     event: "user.ws.disconnect",
     userId,
-    sessionId,
+    session: sessionLogLabel(sessionId),
   });
 }
 
