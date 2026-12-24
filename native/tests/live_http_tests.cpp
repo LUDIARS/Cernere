@@ -2224,7 +2224,7 @@ LAPILLI_TEST("new device: proof, stale approval, failed registration retry and s
 	w.redis.set_ex(req, legacy.dump(), 600);
 	// Node app.ts omits 410 from STATUS_TEXT. Preserve the HTTP mapping and the specific error code.
 	auto expired = finish(first);
-	LAPILLI_CHECK(expired.status == 500 && expired.body.at("code") == "federation_join_expired");
+	LAPILLI_CHECK(expired.status == 410 && expired.body.at("code") == "federation_join_expired");
 	LAPILLI_CHECK(w.redis.get(oldkey).has_value());
 	w.redis.set_ex(req, saved, 600);
 	w.db.query("UPDATE users SET auth_epoch=auth_epoch+1 WHERE id=$1", {owner});
