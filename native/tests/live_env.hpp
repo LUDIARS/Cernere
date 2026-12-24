@@ -23,7 +23,7 @@ struct RequireEnv {
 		for (const char* key : keys) {
 			if (env_or_empty(key).empty()) {
 				std::cout << "skip: " << key << " is not set\n";
-				std::exit(77); // NOLINT(concurrency-mt-unsafe)
+				std::exit(77); // NOLINT(concurrency-mt-unsafe): スレッドを起こす前に、飛ばしたことを ctest へ伝えて終わる (§C9.4)
 			}
 		}
 	}

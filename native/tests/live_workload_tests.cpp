@@ -12,7 +12,7 @@
 #include "app/auth_http.hpp"
 #include "app/workload.hpp"
 #include "live_world.hpp"
-#include "workload_samples.hpp"
+#include "sample_data.hpp"
 
 using namespace cr;
 using namespace cr::test;
@@ -127,7 +127,7 @@ struct Pair {
 	Pair() {
 		world().db.exec_script("TRUNCATE workload_principals CASCADE");
 		world().redis.command({"FLUSHDB"});
-		const std::string pem = lapilli::json::parse(workload_samples).at("registrations").at(0).at("payload").at("publicKeyPem").get<std::string>();
+		const std::string pem = cr::test::sample_data("workload_samples.json").at("registrations").at(0).at("payload").at("publicKeyPem").get<std::string>();
 		a = command("register", Json{{"id", site_a}, {"publicKeyPem", pem}});
 		b = command("register", Json{{"id", site_b}, {"publicKeyPem", pem}});
 		grant = command("grant", Json{{"subject", site_a}, {"audience", site_b}, {"action", "vault"}, {"resource", "service:concordia"}, {"keys", {"KEY_B", "KEY_A"}}}).at("id");
@@ -249,7 +249,7 @@ LAPILLI_TEST("資格と許可が揃わなければ発行しない") {
 		LAPILLI_CHECK((r.status == 403 && r.body == Json{{"error", "Workload grant unavailable"}}));
 	}
 	LAPILLI_CHECK(world().db.query("SELECT 1 FROM workload_tokens").empty());
-	const auto samples = lapilli::json::parse(workload_samples);
+	const auto samples = cr::test::sample_data("workload_samples.json");
 	for (const auto& s : samples.at("requests")) {
 		const auto r = post("/api/workload/" + s.at("kind").get<std::string>(), s.at("payload"));
 		LAPILLI_CHECK_EQ(r.status, s.at("ok") == true ? 401 : 400); // 形が正しければ資格で断る

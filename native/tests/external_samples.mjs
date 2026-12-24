@@ -1,10 +1,10 @@
 // 外部の本人確認 (OAuth 連携・Google の ID token・Cloudflare Access の assertion) の Node 版の値。
 // server の実装をそのまま動かす。通信・DB・Redis・時計だけを差し替え、署名は jsonwebtoken 9.0.3、入力の検査は zod (どちらも server の lock と同じ版)。
-//   NODE_PATH=<jsonwebtoken と zod を入れた node_modules> node native/tests/external_samples.mjs > native/tests/external_samples.hpp
+//   NODE_PATH=<jsonwebtoken と zod を入れた node_modules> node native/tests/external_samples.mjs > native/tests/data/external_samples.json
 // RSA の秘密鍵は書き出さない。
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
-import { AppError, load, outcome, print } from "./node_reference.mjs";
+import { AppError, load, outcome, printData } from "./node_reference.mjs";
 
 const jwt = createRequire(process.env.NODE_PATH + "/")("jsonwebtoken");
 const { generateKeyPairSync, createPublicKey, createHash } = crypto;
@@ -186,4 +186,4 @@ for (const patch of [{}, { googleOidcHostedDomains: " Example.com " }, { googleO
 
 const data = { now: NOW, team: TEAM, googleJwk, edgeJwk: e1, google, googleKeys, edgeKeys, enterprise, connectionInputs, identityInputs,
   link: { config, state, nonce, codeVerifier, urls, googleConfigs } };
-print("external_samples", "external_samples.mjs", "authentication", data);
+printData(data);

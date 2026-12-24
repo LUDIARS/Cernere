@@ -1,8 +1,8 @@
 // workload の権限の Node 版の値。server の実装をそのまま動かす (DB には触れない部分だけ)。
-//   NODE_PATH=<zod 4.5.4 を入れた node_modules> node native/tests/workload_samples.mjs > native/tests/workload_samples.hpp
+//   NODE_PATH=<zod 4.5.4 を入れた node_modules> node native/tests/workload_samples.mjs > native/tests/data/workload_samples.json
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
-import { AppError, load, outcome, print } from "./node_reference.mjs";
+import { AppError, load, outcome, printData } from "./node_reference.mjs";
 
 const { z } = createRequire(process.env.NODE_PATH + "/")("zod");
 globalThis.deps = { z, AppError, placeIdSchema: z.string(), crypto, createPublicKey: crypto.createPublicKey, contract: (run) => run,
@@ -63,4 +63,4 @@ const listeners = [];
 for (const env of [{}, full, ...Object.keys(full).map((key) => Object.fromEntries(Object.entries(full).filter(([k]) => k !== key))), { CERNERE_WORKLOAD_TLS_PORT: "8443" }, { ...full, CERNERE_TLS_CERT_FILE: " " }, ...["0", "65535", "65536", "abc", "84.43", "-1", "008443", "8080", "123456"].map((port) => ({ ...full, CERNERE_WORKLOAD_TLS_PORT: port }))]) {
   listeners.push({ env, ...await outcome(() => workloadListenerConfig(env, 8080)) });
 }
-print("workload_samples", "workload_samples.mjs", "workload-authority", { registrations, grants, requests, claims, listeners });
+printData({ registrations, grants, requests, claims, listeners });

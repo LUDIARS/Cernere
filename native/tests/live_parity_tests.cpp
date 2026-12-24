@@ -14,7 +14,7 @@
 #include "core/bcrypt.hpp"
 #include "core/paseto_keys.hpp"
 #include "live_world.hpp"
-#include "parity_samples.hpp"
+#include "sample_data.hpp"
 
 using namespace cr;
 using namespace cr::test;
@@ -33,7 +33,7 @@ World& cr::test::world() {
 namespace {
 
 const Json& samples() {
-	static const Json parsed = lapilli::json::parse(parity_samples);
+	static const Json parsed = cr::test::sample_data("parity_samples.json");
 	return parsed;
 }
 /** キーの順を問わない比較 (JSONB は順を保たない)。 */

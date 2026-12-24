@@ -1,9 +1,9 @@
 // ログイン通知と V.O.B (Discord) の登録の Node 版の値。server の実装をそのまま動かし、DB・通信・時計だけを差し替える。
-//   NODE_PATH=<zod 4.5.4 を入れた node_modules> node native/tests/notify_vob_samples.mjs > native/tests/notify_vob_samples.hpp
+//   NODE_PATH=<zod 4.5.4 を入れた node_modules> node native/tests/notify_vob_samples.mjs > native/tests/data/notify_vob_samples.json
 // Ed25519 の秘密鍵は書き出さない。
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
-import { AppError, load, outcome, print } from "./node_reference.mjs";
+import { AppError, load, outcome, printData } from "./node_reference.mjs";
 
 const { z } = createRequire(process.env.NODE_PATH + "/")("zod");
 const NOW = 1_800_000_000_000, DAY = 86_400_000;
@@ -141,5 +141,5 @@ for (const payload of [stored, withoutToken, { ...stored, botToken: " " }, { ...
 const registration = network([200, [{ name: "register" }, { name: "" }, {}]]);
 await commands.registerGuildCommands({ applicationId: id(1), botToken: "vob-bot", guildId: id(2) }, registration.fetchImpl);
 
-print("notify_vob_samples", "notify_vob_samples.mjs", "login-notification", { now: NOW, frontendUrl: config.frontendUrl, messages, verification: alerts.renderVerificationMessage("012345"), backoff, dms, configs, approvals, signatures, sanitized, noticeTexts, members,
+printData({ now: NOW, frontendUrl: config.frontendUrl, messages, verification: alerts.renderVerificationMessage("012345"), backoff, dms, configs, approvals, signatures, sanitized, noticeTexts, members,
   config: enabled, interactions, updates, registration: registration.sent[0] });

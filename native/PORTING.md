@@ -687,11 +687,11 @@ project-token は Node の券読み取り・署名から C++ の一回発行ま�
 (Node 22.13 以降) は server の純粋な関数を動かして OIDC / MCP の値を再生成する。RSA の秘密鍵は書き出さず、端末の鍵には
 RFC 5903 §8.1 の公開の試験値を使う。
 
-`NODE_PATH=<同上> node native/tests/external_samples.mjs > native/tests/external_samples.hpp` は、通信・DB・Redis・時計だけを
+`NODE_PATH=<同上> node native/tests/external_samples.mjs > native/tests/data/external_samples.json` は、通信・DB・Redis・時計だけを
 差し替えて server の実装を動かし、アカウント連携・Google・Cloudflare Access の値を再生成する (zod 4.5.4 も要る)。
 
-`NODE_PATH=<zod 4.5.4 を入れた node_modules> node native/tests/notify_vob_samples.mjs > native/tests/notify_vob_samples.hpp` は
-ログイン通知と V.O.B の登録の値を、`node native/tests/glab_samples.mjs > native/tests/glab_samples.hpp` は GLab の値を、`node native/tests/workload_samples.mjs > native/tests/workload_samples.hpp` は workload の値を同じ方法で再生成する。差し替えの共通部分は `tests/node_reference.mjs`。
+`NODE_PATH=<zod 4.5.4 を入れた node_modules> node native/tests/notify_vob_samples.mjs > native/tests/data/notify_vob_samples.json` は
+ログイン通知と V.O.B の登録の値を、`node native/tests/glab_samples.mjs > native/tests/glab_samples.hpp` は GLab の値を、`node native/tests/workload_samples.mjs > native/tests/data/workload_samples.json` は workload の値を同じ方法で再生成する。差し替えの共通部分は `tests/node_reference.mjs`。`tests/data/*.json` は、テストが動くときに `tests/sample_data.hpp` で読む。
 
 ### 5.3 段階 3 の終了条件とリリース受入
 

@@ -8,7 +8,7 @@
 #include "core/time.hpp"
 #include "lapilli/json.hpp"
 #include "lapilli/test/check.hpp"
-#include "workload_samples.hpp"
+#include "sample_data.hpp"
 
 using namespace cr;
 using Json = lapilli::json::Json;
@@ -16,7 +16,7 @@ using Json = lapilli::json::Json;
 namespace {
 
 const Json& data() {
-	static const Json parsed = lapilli::json::parse(workload_samples);
+	static const Json parsed = cr::test::sample_data("workload_samples.json");
 	return parsed;
 }
 std::string dump(const Json& value) { return lapilli::json::stringify(value); }
