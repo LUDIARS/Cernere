@@ -61,6 +61,25 @@ Cernere 起動時、有効化されていれば次のログが出る:
 
 公開鍵は `GET /.well-known/cernere-public-key` で確認できる (`{ keys: [{ kid, alg:"EdDSA", public_key, current }] }`、`cache-control: max-age=600`)。
 
+## 手元の docker compose で使う
+
+`docker compose --profile dev up` で PASETO も試すときだけ要る。鍵は手元で作り、ほかの環境の鍵を使わない。
+
+```bash
+cp docker-compose.override.example.yaml docker-compose.override.yaml   # git には載らない
+eval "$(npx tsx scripts/generate-paseto-keypair.ts | sed -n 's/^CERNERE_PASETO_/export &/p')"
+docker compose --profile dev up
+```
+
+PowerShell では、2 行目を次に替える。
+
+```powershell
+npx tsx scripts/generate-paseto-keypair.ts | Select-String '^CERNERE_PASETO_' | ForEach-Object { $k, $v = $_.Line -split '=', 2; Set-Item "Env:$k" $v }
+```
+
+- 鍵はそのシェルの中だけに残る。シェルを開き直すと新しい鍵になり、前に出した project-token (15 分) は使えなくなる。
+- 上書きのファイルを置かなければ、compose の Cernere は PASETO 無効で動く。DB と Redis の接続先は `docker-compose.yaml` の既定のまま。
+
 ## project-token がどう署名されるか
 
 `POST /api/auth/project-token` (`server/src/http/auth-handler.ts`) は:

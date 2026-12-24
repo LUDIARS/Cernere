@@ -1,0 +1,14 @@
+# 手元の開発 (docker compose --profile dev up) だけで使う上書きの見本。
+#
+#   cp docker-compose.override.example.yaml docker-compose.override.yaml
+#
+# コピーした docker-compose.override.yaml は git に載せない (.gitignore)。
+# 鍵の値はこのファイルにもコピーにも書かず、起動するシェルの環境変数で渡す。
+# 作り方と渡し方: spec/setup/paseto-keys.md の「手元の docker compose で使う」
+# Excubitor から起動する Cernere は、このファイルを読まない (値は Vault から入る)。
+services:
+  backend-dev:
+    environment:
+      CERNERE_PASETO_SECRET_KEY: "${CERNERE_PASETO_SECRET_KEY:-}"
+      CERNERE_PASETO_PUBLIC_KEY: "${CERNERE_PASETO_PUBLIC_KEY:-}"
+      CERNERE_PASETO_KID: "${CERNERE_PASETO_KID:-v1}"
