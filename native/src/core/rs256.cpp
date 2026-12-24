@@ -1,4 +1,5 @@
 // Domain: authentication
+// @implements SPEC-GOOGLE-OIDC-VERIFICATION
 #include "core/rs256.hpp"
 
 #include <algorithm>

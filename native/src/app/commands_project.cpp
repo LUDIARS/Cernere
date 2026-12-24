@@ -1,4 +1,5 @@
 // Domain: project-definition
+// @spec プロジェクト管理設計 / API / WS コマンド
 #include "app/session_registry.hpp"
 #include "app/service_templates.hpp"
 #include "app/federation.hpp"

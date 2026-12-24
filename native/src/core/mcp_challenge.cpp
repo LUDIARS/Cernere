@@ -1,4 +1,5 @@
 // Domain: mcp-oauth
+// @spec サービス別 MCP OAuth / 認可と更新 / 端末鍵とチャレンジの形式
 #include "core/mcp_challenge.hpp"
 
 #include <memory>

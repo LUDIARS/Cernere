@@ -1,6 +1,6 @@
 # Composite device color scheme
 
-## SPEC-COMPOSITE-DEVICE-THEME-001
+## SPEC-COMPOSITE-DEVICE-THEME-001 {#SPEC-COMPOSITE-DEVICE-THEME-001}
 
 Composite documents (`/composite/*`) and embedded Cernere documents follow
 the browser's device color preference using `prefers-color-scheme`.

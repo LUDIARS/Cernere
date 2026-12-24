@@ -1,4 +1,4 @@
-# 本社テスト用アカウント削除
+# 本社テスト用アカウント削除 {#SPEC-HQ-TEST-ACCOUNT-DELETION}
 
 ID: SPEC-HQ-TEST-ACCOUNT-DELETION
 

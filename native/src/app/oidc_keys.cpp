@@ -1,4 +1,5 @@
 // Domain: oidc-provider
+// @spec OIDC Provider (Cernere を IdP とする OpenID Connect) / 1. 採用フロー / 署名 / 1.1 署名鍵の解決とローテーション
 #include "app/oidc_keys.hpp"
 
 #include <algorithm>

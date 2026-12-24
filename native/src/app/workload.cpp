@@ -1,4 +1,5 @@
 // Domain: workload-authority
+// @implements SPEC-WORKLOAD-AUTHORITY
 #include "app/workload.hpp"
 
 #include <algorithm>

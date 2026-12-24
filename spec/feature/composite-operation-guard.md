@@ -1,6 +1,6 @@
 # Composite service session and operation authority
 
-## SPEC-COMPOSITE-OPERATION-GUARD
+## SPEC-COMPOSITE-OPERATION-GUARD {#SPEC-COMPOSITE-OPERATION-GUARD}
 
 The service supplies its own explicit `ResourceOperation.risk`. The shared SDK rejects a missing or
 mismatching classification, so a sensitive GET cannot be relabeled as a basic read by a stale Cr

@@ -1,4 +1,5 @@
 // Domain: oidc-provider
+// @spec OIDC Provider (Cernere を IdP とする OpenID Connect) / 5. クライアント (RP) 管理
 #include "app/oidc_clients.hpp"
 
 #include "app/command_util.hpp"

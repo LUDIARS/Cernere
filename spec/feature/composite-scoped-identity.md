@@ -1,4 +1,4 @@
-# SPEC-COMPOSITE-SCOPED-IDENTITY: Narrow identity operations from a bound service
+# SPEC-COMPOSITE-SCOPED-IDENTITY: Narrow identity operations from a bound service {#SPEC-COMPOSITE-SCOPED-IDENTITY}
 
 This extends the project/PKCE session contract without restoring global user
 access/refresh credentials. Explicit authority actions expose only the bound grant's

@@ -1,4 +1,5 @@
 // Domain: mcp-oauth
+// @spec サービス別 MCP OAuth
 #include "app/mcp.hpp"
 
 #include <algorithm>

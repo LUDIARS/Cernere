@@ -5,7 +5,7 @@
 を参照し、期限・試行回数・発行回数の制限、コードの非平文保存、一回限りの消費を採用する。
 Qs の請求書・受領者・パスキー登録 grant は Cr へ持ち込まない。
 
-## SPEC-MFA-TOTP
+## SPEC-MFA-TOTP {#SPEC-MFA-TOTP}
 
 Authenticator アプリ用の TOTP は RFC 6238 / HOTP の HMAC-SHA1、6桁、30秒周期。
 利用者ごとの160 bitランダム鍵を Base32 で表現する。許容窓は前後1周期。
@@ -18,7 +18,7 @@ Google Authenticator / Microsoft Authenticator 等の標準 TOTP アカウント
 設定完了後の secret の再表示 API は設けない。`users.totp_last_step` を行ロック下で前進させ、
 同じタイムステップを別ログイン・並行要求・再起動後に再利用させない。
 
-## SPEC-MFA-CHALLENGE
+## SPEC-MFA-CHALLENGE {#SPEC-MFA-CHALLENGE}
 
 REST login、guest WS、composite REST / project WS で、パスワード照合後に MFA challenge を返す。
 通常アクセストークン・refresh token・auth_session はまだ作らない。
@@ -33,7 +33,7 @@ challenge は32 byte乱数、Redis にはその SHA-256 をキーとして5分�
 消費は Redis の原子的処理、TOTP カウンタは DB の行ロック・transaction を使用する。
 Redis 消費後に DB が失敗した場合はログインを成功扱いせず最初からやり直す。
 
-## SPEC-MFA-EMAIL
+## SPEC-MFA-EMAIL {#SPEC-MFA-EMAIL}
 
 登録メールアドレスだけに6桁コードを送る。宛先を要求本文から受け取らない。
 コードは challenge に束縛した HMAC-SHA256 のみ Redis へ保存する。
@@ -42,7 +42,7 @@ Redis 消費後に DB が失敗した場合はログインを成功扱いせず�
 送信失敗ではコードを破棄してエラーとし、ログ表示・固定コードへの代替を行わない。
 SES または SMTP の明示設定が必要。初回有効化にも登録先へ送ったコードの照合が必要。
 
-## SPEC-MFA-SETTINGS
+## SPEC-MFA-SETTINGS {#SPEC-MFA-SETTINGS}
 
 プロフィールに MFA 専用設定セクションを設ける。
 設定変更は通常 user Bearer に加えて、本人のパスキーによる action proof、または
@@ -83,7 +83,7 @@ guest WS / project WS は `auth.mfa-send-code` / `auth.mfa-verify`。
 コード用 payload は `{mfaToken, method, code?}`。composite の fingerprint は検証後の
 既存 auth_session WS で渡す。projectKey は認証済み project WS の文脈を利用する。
 
-## SPEC-MFA-ONSITE
+## SPEC-MFA-ONSITE {#SPEC-MFA-ONSITE}
 
 2026-10-04 実装 (C1 + C2)。正本の設計は Ostiarius `spec/feature/onsite-mfa-factor.md`
 (§0 の neco 決定 2026-10-01 を含む)。Actio タスク: `actio:cd51d109-b32b-4acb-b756-664825681573`。

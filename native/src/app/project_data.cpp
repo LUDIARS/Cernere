@@ -1,4 +1,5 @@
 // Domain: project-data
+// @spec WebSocket プロトコル / クロスプロジェクト user data
 #include "app/sharing.hpp"
 #include "app/command_util.hpp"
 #include "app/consent.hpp"

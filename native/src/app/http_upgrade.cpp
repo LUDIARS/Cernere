@@ -1,4 +1,5 @@
 // Domain: websocket-transport
+// @spec Cernere セキュリティ設計書 / 2. 認証アーキテクチャ / 2.1 接続確立時の認証
 // WebSocket の upgrade: 資格情報を worker で確かめてから、接続を WebSocket として開く。
 #include "app/http_routes.hpp"
 

@@ -1,4 +1,6 @@
 // Domain: authentication
+// @implements SPEC-GOOGLE-OIDC-REQUEST
+// @implements SPEC-GOOGLE-OIDC-VERIFICATION
 #include "app/google_oidc.hpp"
 
 #include <algorithm>

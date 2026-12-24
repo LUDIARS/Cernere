@@ -1,4 +1,5 @@
 // Domain: authentication
+// @spec 認証フロー一覧
 #include "lapilli/url.hpp"
 #include "app/onsite.hpp"
 #include "app/identity.hpp"

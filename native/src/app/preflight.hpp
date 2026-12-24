@@ -1,4 +1,5 @@
 // Domain: platform-ops
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 6. 切り替え方 (並行稼働) / 6.1 切り替える前に要ること
 #pragma once
 // 起動の前の点検 (cernere-server --check)。DB も Redis も読むだけで、待ち受けもしない。
 // 動いている Node 版の隣で、同じ設定のまま何度でも流せる。値は出さず、使えるかどうかだけを出す。

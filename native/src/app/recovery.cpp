@@ -1,4 +1,5 @@
 // Domain: authentication
+// @implements SPEC-DEVICE-RECOVERY
 // Operator-issued recovery grants only (auth/registration-grant.ts).
 #include "app/recovery.hpp"
 #include "app/command_util.hpp"

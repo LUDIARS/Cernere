@@ -1,4 +1,5 @@
 // Domain: configuration-secrets
+// @spec Cernere 設定キー リファレンス
 #pragma once
 // サーバの設定 (server/src/config.ts と lib/env-bootstrap.ts の段階 1 で使う部分)。名前・既定値は Node 版と同じ。
 

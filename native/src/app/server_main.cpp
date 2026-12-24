@@ -1,4 +1,5 @@
 // Domain: platform-ops
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 2. 内部の仕組みの棚卸し / 2.1 起動順 (index.ts / bootstrap.ts)
 // cernere-server: C++ 版の常駐サーバ (段階 1 の範囲は PORTING.md §5)。
 // 起動順は index.ts に合わせる: 設定 (足りなければ拒否) → Postgres / Redis の疎通 → 待受。
 // migration は起動時には流さない (cernere-migrate を先に。Node 版との並行稼働中に二重に適用しないため)。

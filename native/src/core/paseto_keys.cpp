@@ -1,4 +1,5 @@
 // Domain: authentication
+// @spec PASETO 署名鍵 (project-token) の生成・設定
 #include "core/paseto_keys.hpp"
 
 #include "core/time.hpp"

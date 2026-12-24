@@ -1,4 +1,4 @@
-# feature: V.O.B の Discord 発行トークンによる登録 (SPEC-VOB-DISCORD-REGISTRATION)
+# feature: V.O.B の Discord 発行トークンによる登録 (SPEC-VOB-DISCORD-REGISTRATION) {#SPEC-VOB-DISCORD-REGISTRATION}
 
 決定: neco 2026-11-06〜11-11 (11-11: 管理画面からの Bot 設定・管理者チャンネル通知・参加 1 週間以内は許可制)。
 関連: [venue-network-registration.md](venue-network-registration.md) (会場限定の登録)。

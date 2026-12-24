@@ -1,4 +1,5 @@
 // Domain: persistence-migration
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 2. 内部の仕組みの棚卸し / 2.4 migration
 // cernere-migrate: migrations/*.sql を Node 版と同じ規則で適用する。
 //   DATABASE_URL=postgres://... [CERNERE_MIGRATIONS_SKIP=glab] cernere-migrate [migrations ディレクトリ]
 // CERNERE_MIGRATIONS_SKIP は利用先の登録状態を前提にする migration を飛ばす (migrations/consumer-migrations.json)。

@@ -1,4 +1,5 @@
 // Domain: oidc-provider
+// @spec OIDC Provider (Cernere を IdP とする OpenID Connect) / 3. フロー詳細
 #pragma once
 // OIDC の認可コードの流れ (oidc/provider.ts・oidc/store.ts)。HTTP の形は app/oidc_http が受け持つ。
 //

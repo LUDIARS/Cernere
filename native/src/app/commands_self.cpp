@@ -1,4 +1,7 @@
 // Domain: authentication
+// @implements SPEC-DEVICE-REVOCATION
+// @implements SPEC-HQ-TEST-ACCOUNT-DELETION
+// @spec 認証フロー一覧 / 利用許可 (許可制 案 A、2026-10-15)
 #include "app/enterprise_admin.hpp"
 #include "app/mcp.hpp"
 #include "core/integer.hpp"

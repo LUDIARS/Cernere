@@ -1,4 +1,5 @@
 // Domain: authentication
+// @implements SPEC-DEVICE-PAIRING
 #pragma once
 #include "app/auth_http.hpp"
 namespace cr::app::pairing {

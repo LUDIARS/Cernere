@@ -1,4 +1,5 @@
 // Domain: project-data
+// @implements SPEC-PROFILE-INPUT-BOUNDARY
 #include "app/command_util.hpp"
 #include "app/consent.hpp"
 #include "app/federation.hpp"

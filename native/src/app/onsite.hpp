@@ -1,4 +1,6 @@
 // Domain: authentication
+// @implements SPEC-MFA-ONSITE
+// @implements SPEC-VENUE-REGISTRATION
 #pragma once
 #include "app/auth_http.hpp"
 namespace cr::app {

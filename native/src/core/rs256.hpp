@@ -1,4 +1,5 @@
 // Domain: authentication
+// @implements SPEC-GOOGLE-OIDC-VERIFICATION
 #pragma once
 // 外部の発行者が署名した JWT (RS256) の検証。jsonwebtoken の decode({complete:true}) と
 // verify({algorithms:["RS256"], clockTimestamp, clockTolerance}) の使い方だけを移す。

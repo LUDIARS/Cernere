@@ -1,4 +1,5 @@
 // Domain: websocket-transport
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 4. 安全の対応表 (既存の防御 → C++)
 #pragma once
 // 未認証ゲスト WS の同時接続の上限 (server/src/ws/guest-limits.ts)。スレッド安全。
 

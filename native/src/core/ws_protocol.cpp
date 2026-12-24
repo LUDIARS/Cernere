@@ -1,4 +1,5 @@
 // Domain: websocket-transport
+// @spec WebSocket プロトコル / 共通メッセージ型
 #include "core/ws_protocol.hpp"
 
 #include "lapilli/text.hpp"

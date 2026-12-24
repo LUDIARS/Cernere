@@ -1,4 +1,5 @@
 // Domain: site-data-transfer
+// @spec 拠点間のデータ移行 (data-export / data-import)
 #include "app/site_data.hpp"
 
 #include <array>

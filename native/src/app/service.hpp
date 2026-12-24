@@ -1,4 +1,6 @@
 // Domain: authentication
+// @implements SPEC-COMPOSITE-OPERATION-GUARD
+// @implements SPEC-COMPOSITE-DELEGATION
 #pragma once
 #include "app/auth_http.hpp"
 namespace cr::app::service {

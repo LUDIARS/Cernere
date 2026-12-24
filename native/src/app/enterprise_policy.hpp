@@ -1,4 +1,7 @@
 // Domain: enterprise-authentication
+// @implements SPEC-ENTERPRISE-OIDC
+// @implements SPEC-ENTERPRISE-CONNECTION
+// @implements SPEC-ENTERPRISE-AUTH-FACTS
 #pragma once
 // 企業接続 (enterprise_connections) の参照と、OIDC の発行に要る認証の条件
 // (enterprise/connections.ts の読み取り側・enterprise/oidc-policy.ts・lib/authentication-freshness.ts)。

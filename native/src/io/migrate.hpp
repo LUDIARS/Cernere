@@ -1,4 +1,5 @@
 // Domain: persistence-migration
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 2. 内部の仕組みの棚卸し / 2.4 migration
 #pragma once
 // migration の自動適用 (server/src/db/migrate.ts の移植。規則は同じ: PORTING.md §2.4)。
 

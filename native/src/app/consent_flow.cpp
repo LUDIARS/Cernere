@@ -1,4 +1,5 @@
 // Domain: authorization
+// @spec サービス初回ログイン時の権限確認 (同意) 設計 / 4. 判定の関門 / 4.2 経路ごとの扱い
 #include "app/consent_flow.hpp"
 #include "app/auth_code.hpp"
 #include "app/command_util.hpp"

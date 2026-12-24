@@ -1,6 +1,6 @@
 # Bounded delegated upload reservations
 
-## SPEC-COMPOSITE-UPLOAD-RESERVATION
+## SPEC-COMPOSITE-UPLOAD-RESERVATION {#SPEC-COMPOSITE-UPLOAD-RESERVATION}
 
 Follow-up to merged Cr #3627 (`b2bc69cf2130c719fa4db3db9cdcf44f4c5f5836`).
 The ordinary 30-second one-operation delegation contract remains unchanged.

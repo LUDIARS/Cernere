@@ -1,4 +1,5 @@
 // Domain: websocket-transport
+// @spec Cernere セキュリティ設計書 / 3. 破壊的操作の防御フロー / 3.2 防御の多層構造
 #pragma once
 // /auth WS の module_request の分配 (server/src/commands.ts dispatch)。
 //

@@ -1,4 +1,5 @@
 // Domain: authentication
+// @spec 認証フロー一覧 / 7. Discord account link / unlink / 登録したブラウザーからの Composite ログイン
 // auth/composite-device-proof.ts. Device proof never produces a user JWT or device cookie.
 #include "app/device_proof.hpp"
 #include "app/input_uuid.hpp"

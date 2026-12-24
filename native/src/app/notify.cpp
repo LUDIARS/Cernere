@@ -1,4 +1,5 @@
 // Domain: login-notification
+// @implements SPEC-LOGIN-ALERT
 #include "app/notify.hpp"
 
 #include <algorithm>

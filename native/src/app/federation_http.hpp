@@ -1,4 +1,5 @@
 // Domain: account-federation
+// @spec 2 台目の端末のログインとアカウント連携 (フェデレーション) 設計 / 4. 2 台目の端末のログイン (引き継ぎメニュー)
 #pragma once
 #include "app/auth_http.hpp"
 #include <functional>

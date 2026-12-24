@@ -1,4 +1,5 @@
 // Domain: project-data
+// @spec Volputas アンケート回答保管
 #include "app/command_util.hpp"
 #include "app/input_uuid.hpp"
 #include "app/project_dispatch.hpp"

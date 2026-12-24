@@ -13,7 +13,7 @@ Cr 単独への Google ログイン、埋め込みログイン、本人のプロ
 Cloudflare 自体の設定変更は含まない。Google の ID token をそのまま Cloudflare に転送せず、
 Cr は自分の user ID、署名鍵、OIDC client に対応した認証結果を発行する。
 
-## SPEC-GOOGLE-OIDC-REQUEST: 認証要求の束縛
+## SPEC-GOOGLE-OIDC-REQUEST: 認証要求の束縛 {#SPEC-GOOGLE-OIDC-REQUEST}
 
 Google 向け Authorization Code フローは `openid email profile` だけを要求する。
 CSRF state の cookie 一致に加え、nonce と PKCE S256 を要求する。
@@ -28,7 +28,7 @@ Cr OIDC の同意から始めた場合は request_id を引き継ぐ。任意の
 Google アカウントの link は既存の Bearer + action proof + Redis grant を使用し、
 通常ログインへのフォールバックを行わない。埋め込み先は既存 composite 許可リストで確認する。
 
-## SPEC-GOOGLE-OIDC-VERIFICATION: Google ID token の検証
+## SPEC-GOOGLE-OIDC-VERIFICATION: Google ID token の検証 {#SPEC-GOOGLE-OIDC-VERIFICATION}
 
 Google との token 交換で `id_token` を必須とする。userinfo だけではログインを成立させない。
 既存の JWT ライブラリで RS256 の署名を検証する。Google 固定の公開鍵 URL のみを使い、
@@ -54,7 +54,7 @@ Google API の offline access や毎回の consent を要求しない。
 Google が示す ID token 検証項目と sub / hd の扱いに基づく。
 [Google: ID token の検証](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)
 
-## SPEC-GOOGLE-OIDC-HANDOFF: Cr のログインを完了する
+## SPEC-GOOGLE-OIDC-HANDOFF: Cr のログインを完了する {#SPEC-GOOGLE-OIDC-HANDOFF}
 
 Google の検証後に共通 `issueAuthCodeForUserId` で Cr の一回限り・60秒の code を発行する。
 通常フローは `/login/google/callback` へ返す。`/auth/*` の backend proxy と衝突しないパスを使う。

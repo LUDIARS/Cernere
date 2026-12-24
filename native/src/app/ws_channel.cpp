@@ -1,4 +1,5 @@
 // Domain: websocket-transport
+// @spec WebSocket プロトコル / ping/pong タイムアウト
 #include "app/ws_channel.hpp"
 
 #include <chrono>

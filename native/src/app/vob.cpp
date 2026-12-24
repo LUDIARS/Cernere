@@ -1,4 +1,5 @@
 // Domain: vob-registration
+// @implements SPEC-VOB-DISCORD-REGISTRATION
 #include "app/vob.hpp"
 
 #include <algorithm>

@@ -1,4 +1,5 @@
 // Domain: account-federation
+// @spec 2 台目の端末のログインとアカウント連携 (フェデレーション) 設計 / 4. 2 台目の端末のログイン (引き継ぎメニュー)
 // http/federation-handler.ts and federation/{store,join-request,policy}.ts
 #include "app/federation_http.hpp"
 #include "app/command_util.hpp"

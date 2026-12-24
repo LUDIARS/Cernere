@@ -1,4 +1,5 @@
 // Domain: project-definition
+// @spec プロジェクト接続レジストリ
 #include "app/project_registry.hpp"
 
 #include "core/time.hpp"

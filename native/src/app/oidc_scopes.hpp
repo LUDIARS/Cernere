@@ -1,4 +1,5 @@
 // Domain: oidc-provider
+// @spec OIDC Provider (Cernere を IdP とする OpenID Connect) / 4. claims
 #pragma once
 // OIDC の scope・claims・discovery と、MCP の許可の規則 (oidc/scopes.ts・mcp-oauth/policy.ts)。
 // DB / Redis に触れない。

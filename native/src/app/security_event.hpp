@@ -1,4 +1,5 @@
 // Domain: login-notification
+// @implements SPEC-LOGIN-ALERT
 #pragma once
 #include "app/session_store.hpp"
 

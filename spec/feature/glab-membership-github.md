@@ -1,4 +1,4 @@
-# feature: GLab の入会・OB 切り替えと GitHub チーム管理 (SPEC-GLAB-MEMBERSHIP-GITHUB)
+# feature: GLab の入会・OB 切り替えと GitHub チーム管理 (SPEC-GLAB-MEMBERSHIP-GITHUB) {#SPEC-GLAB-MEMBERSHIP-GITHUB}
 
 決定: neco 2026-11-10。関連: [glab-alumni-registration.md](glab-alumni-registration.md) (登録画面の在校生/OB タブ)、
 [admin-menu-and-org-leader.md](admin-menu-and-org-leader.md) (リーダー)。

@@ -1,4 +1,5 @@
 // Domain: site-data-transfer
+// @spec 拠点間のデータ移行 (data-export / data-import)
 #pragma once
 // 拠点の間のデータ移行の道具 (server/scripts/site-data/、spec/setup/site-data-transfer.md)。Linux だけで動く。
 //

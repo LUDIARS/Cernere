@@ -1,4 +1,6 @@
 // Domain: authentication
+// @implements SPEC-GOOGLE-OIDC-REQUEST
+// @implements SPEC-GOOGLE-OIDC-VERIFICATION
 #pragma once
 // Google の認可コードの流れ (auth/google-oidc-client.ts・google-oidc-request.ts・google-id-token.ts)。
 // アカウント連携で「この Google アカウントの本人」を確かめるためだけに使い、Google の token は保存しない。

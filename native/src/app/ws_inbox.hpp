@@ -1,4 +1,5 @@
 // Domain: websocket-transport
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 3. 外から届く受け口の一覧 (移植の単位) / 3.2 WS
 #pragma once
 // 接続 1 本ごとの処理待ち行列 (ws_server の WsChannel が使う)。
 // worker が 1 つずつ動かすための順番待ちと、受信メッセージの上限だけを受け持つ。ソケットには触らない。

@@ -1,4 +1,5 @@
 // Domain: websocket-transport
+// @spec Cernere セキュリティ設計書 / 3. 破壊的操作の防御フロー / 3.2 防御の多層構造
 #include "app/dispatch.hpp"
 
 #include "app/action_policy.hpp"

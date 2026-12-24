@@ -1,4 +1,5 @@
 // Domain: session-lifecycle
+// @spec Cernere セキュリティ設計書 / 2. 認証アーキテクチャ / 2.2 常時接続による継続的検証
 #pragma once
 // このプロセスで開いている /auth WS のセッション表 (server/src/ws/session-registry.ts)。
 // ソケットは SessionSink として持ち、送信・切断はソケット側 (ws_server) が自分の strand で行う。

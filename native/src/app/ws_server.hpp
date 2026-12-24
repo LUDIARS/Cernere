@@ -1,4 +1,5 @@
 // Domain: websocket-transport
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 3. 外から届く受け口の一覧 (移植の単位)
 #pragma once
 // HTTP と /auth・/ws/project WebSocket の受け口 (uWebSockets.js の app.ts / ws/handler.ts の置き換え)。
 // 読み書き・上限・keep-alive は Lapilli の Server (lapilli/http/server.hpp) が持ち、ここは経路と接続の中身を受け持つ。

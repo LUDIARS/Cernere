@@ -1,4 +1,5 @@
 // Domain: websocket-transport
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 4. 安全の対応表 (既存の防御 → C++)
 #include "core/guest_slots.hpp"
 
 namespace cr::core {

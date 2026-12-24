@@ -1,4 +1,5 @@
 // Domain: project-definition
+// @spec WebSocket プロトコル / 経路 2: `/ws/project` (プロジェクト WS)
 #pragma once
 #include "app/mfa.hpp"
 // /ws/project の要求の分配 (server/src/ws/project-dispatch.ts) と、project トークンの検証

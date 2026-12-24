@@ -153,7 +153,7 @@ signup の扱い:
 | Cernere | migration、§6 の API、signup の分岐、許可待ち一覧の表示、登録画面の会場確認 (LAN の Os への送信とポーリング)、MFA onsite 側の `registration` 拒否 |
 | Ostiarius | `POST /api/venue-registration/sessions` (LAN 送信元限定・CORS)、`purpose: "registration"` の署名と Cr への送信、出席・MFA 経路での `registration` 拒否、`OSTIARIUS_FACILITY_ID` を組織 UUID にする設定変更 |
 
-## 11. Cernere の実装 (SPEC-VENUE-REGISTRATION)
+## 11. Cernere の実装 (SPEC-VENUE-REGISTRATION) {#SPEC-VENUE-REGISTRATION}
 
 | 責務 | 置き場所 |
 |---|---|

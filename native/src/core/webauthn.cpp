@@ -1,4 +1,5 @@
 // Domain: authentication
+// @implements SPEC-PASSKEY-CONTINUE
 #include "core/webauthn.hpp"
 #include "core/openssl_bytes.hpp"
 #include "lapilli/crypto.hpp"

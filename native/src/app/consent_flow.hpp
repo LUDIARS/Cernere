@@ -1,4 +1,5 @@
 // Domain: authorization
+// @spec サービス初回ログイン時の権限確認 (同意) 設計 / 4. 判定の関門 / 4.2 経路ごとの扱い
 #pragma once
 #include "app/auth_http.hpp"
 #include "app/dispatch.hpp"

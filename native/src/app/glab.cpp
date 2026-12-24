@@ -1,4 +1,5 @@
 // Domain: glab-membership
+// @implements SPEC-GLAB-MEMBERSHIP-GITHUB
 #include "app/glab.hpp"
 
 #include <algorithm>

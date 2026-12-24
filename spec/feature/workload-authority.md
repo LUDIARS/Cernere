@@ -1,4 +1,4 @@
-# workload 認証局
+# workload 認証局 {#SPEC-WORKLOAD-AUTHORITY}
 
 - ID: SPEC-WORKLOAD-AUTHORITY
 - Cr task: actio:907da54c-c82e-4a3c-83e0-19d330192d52

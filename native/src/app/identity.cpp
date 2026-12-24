@@ -1,4 +1,5 @@
 // Domain: authentication
+// @spec 顔認証の同意記録と失効指示
 // Identity metadata only. No biometric material crosses these routes.
 #include "app/identity.hpp"
 #include "app/auth_code.hpp"

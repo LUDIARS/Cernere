@@ -1,4 +1,5 @@
 // Domain: authentication
+// @spec OAuth トークンの集中管理 (個人データ単一情報源) / 保存時暗号化 (encryption at rest)
 #include "core/secret_box.hpp"
 
 #include <memory>

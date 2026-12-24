@@ -1,4 +1,5 @@
 // Domain: websocket-transport
+// @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 3. 外から届く受け口の一覧 (移植の単位) / 3.1 HTTP
 #include "app/http_routes.hpp"
 
 #include <algorithm>

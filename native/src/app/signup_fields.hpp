@@ -1,4 +1,5 @@
 // Domain: signup-fields
+// @spec サービス経由ログイン時の「そのサービスで使うデータ」入力 設計 / 3. 判定 (Cernere 側)
 #pragma once
 #include "app/consent.hpp"
 #include "app/dispatch.hpp"

@@ -1,4 +1,5 @@
 // Domain: authentication
+// @implements SPEC-DEVICE-RECOVERY
 #pragma once
 #include "app/auth_http.hpp"
 #include "app/dispatch.hpp"
