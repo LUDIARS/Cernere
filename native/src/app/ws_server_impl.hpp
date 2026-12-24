@@ -1,4 +1,4 @@
-// Domain: session-lifecycle
+// Domain: websocket-transport
 #pragma once
 // WsServer の中で共有する状態 (HTTP の経路と WebSocket の接続が同じものを見る)。app/ の外からは使わない。
 // Thread-safety: thread-safe (channels / stopping は atomic、live の一覧は live_mu で守る。

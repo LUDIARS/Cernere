@@ -1,48 +1,39 @@
 {
   "name": "websocket-transport",
-  "description": "WebSocket upgrade, connection handling, ping/pong liveness (30s/10s), and the module_request/module_response/error message protocol dispatch.",
+  "description": "常駐サーバの受け口。HTTP の経路の振り分けと応答、WebSocket の upgrade・接続・ping/pong (30s/10s)・ゲストの上限、module_request / module_response / error の分配を持つ。各モジュールの中身と、セッションの状態 (session-lifecycle) は持たない。",
   "presetRules": [],
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "/server/src/ws/"
-    },
-    {
-      "pathPattern": "/server/src/commands"
-    },
-    {
-      "pathPattern": "/server/src/app"
-    },
-    {
-      "namePattern": "[Ww][Ss]|[Ww][Ee][Bb][Ss][Oo][Cc][Kk][Ee][Tt]"
-    },
-    {
-      "namePattern": "[Pp][Ii][Nn][Gg]|[Pp][Oo][Nn][Gg]"
-    },
-    {
-      "namePattern": "[Hh][Aa][Nn][Dd][Ll][Ee][Rr]|[Dd][Ii][Ss][Pp][Aa][Tt][Cc][Hh]|[Pp][Rr][Oo][Tt][Oo][Cc][Oo][Ll]"
-    },
-    {
-      "namePattern": "[Mm][Oo][Dd][Uu][Ll][Ee]_[Rr][Ee][Qq][Uu][Ee][Ss][Tt]|[Mm][Oo][Dd][Uu][Ll][Ee]_[Rr][Ee][Ss][Pp][Oo][Nn][Ss][Ee]"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/ws/(?:.*/)?[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)native/src/app/(?:command_util|dispatch)\\.[^/]+$"
+      "pathPattern": "(^|/)native/src/app/(?:command_util|dispatch|http_reply|http_routes|http_upgrade|ws_channel|ws_inbox|ws_server|ws_server_impl|ws_user_session)\\.[^/]+$"
     },
     {
       "pathPattern": "(^|/)native/src/core/(?:guest_slots|ws_protocol)\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)native/tests/(?:core_(?:guest_slots|ws_protocol)_tests|live_ws_tests)\\.[^/]+$"
+      "pathPattern": "(^|/)native/tests/(?:app_ws_inbox_tests|core_guest_slots_tests|core_ws_protocol_tests|live_ws_tests)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/(?:app|commands|error)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/http/listen-host\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/ws/(?:auth|events|guest|guest-limits|handler|protocol)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/http/(?:app-plain-listener|classify-error|listen-host)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/ws/guest-limits\\.[^/]+$"
     }
   ],
-  "cardTemplate": "Summarise the \"websocket-transport\" domain: WebSocket upgrade, connection handling, ping/pong liveness (30s/10s), and the module_request/module_response/error message protocol dispatch.",
+  "cardTemplate": "Summarise the \"websocket-transport\" domain: 常駐サーバの受け口。HTTP の経路の振り分けと応答、WebSocket の upgrade・接続・ping/pong (30s/10s)・ゲストの上限、module_request / module_response / error の分配を持つ。各モジュールの中身と、セッションの状態 (session-lifecycle) は持たない。",
   "specRefs": [
     "Step 2: Ping/Pong による常時接続の維持",
     "Step 3: メッセージプロトコルの実装",
     "WebSocket モジュール"
   ],
-  "rationale": "server/src/ws holds the connection/protocol machinery (handler, protocol, events) distinct from what individual modules do with it."
+  "rationale": "The listener, the per-connection machinery and the protocol dispatch (server/src/app.ts + ws, native ws_* / http_*) change together and are distinct from what individual modules do with a request."
 }

@@ -5,13 +5,13 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "(^|/)server/(?:src|tests)/mcp-oauth/(?:.*/)?[^/]+$"
+      "pathPattern": "(^|/)native/src/app/mcp\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)native/src/app/(?:mcp)\\.[^/]+$"
+      "pathPattern": "(^|/)native/src/core/mcp_challenge\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)native/src/core/(?:mcp_challenge)\\.[^/]+$"
+      "pathPattern": "(^|/)server/src/mcp-oauth/"
     }
   ],
   "cardTemplate": "Summarise the \"mcp-oauth\" domain: MCP の認可。connector・端末・grant・token の発行と失効、動的な client 登録の規則、refresh を端末の鍵に結び付ける暗号文を持つ。OIDC と共通の HTTP の受け口と scope の規則は oidc-provider が持つ。",

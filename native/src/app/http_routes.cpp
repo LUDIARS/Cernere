@@ -1,4 +1,4 @@
-// Domain: session-lifecycle
+// Domain: websocket-transport
 #include "app/http_routes.hpp"
 
 #include <algorithm>

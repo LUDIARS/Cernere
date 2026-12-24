@@ -5,13 +5,22 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "(^|/)server/(?:scripts|tests)/site-data/(?:.*/)?[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)native/src/app/(?:site_data)\\.[^/]+$"
+      "pathPattern": "(^|/)native/src/app/site_data\\.[^/]+$"
     },
     {
       "pathPattern": "(^|/)native/tests/(?:app_site_data_tests|live_site_data_tests)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)scripts/site/(?:export-data|import-data)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)scripts/site/lib/run-server-script\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/scripts/site-data/"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/site-data/"
     }
   ],
   "cardTemplate": "Summarise the \"site-data-transfer\" domain: 拠点の間のデータ移行の道具。止めたサービスの Postgres を 1 つの bundle にまとめ、検査し、別の拠点へ戻す。Linux だけで動く運用者向けの操作で、常駐サーバは使わない。",

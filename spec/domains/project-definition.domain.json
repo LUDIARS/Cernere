@@ -1,41 +1,38 @@
 {
   "name": "project-definition",
-  "description": "Project definitions and per-organization enablement: dataSchema/commands/pluginRepository definitions, org_project enable/disable, credentials and launch tokens.",
+  "description": "Project definitions and per-organization enablement: dataSchema/commands/pluginRepository definitions, org_project enable/disable, project credentials, launch tokens and service scopes, and the /ws/project session that a project opens with them.",
   "presetRules": [],
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "/server/src/project/"
+      "pathPattern": "(^|/)contracts/(?:admin-owned-schema|service-scopes|service-token-issuer)\\.[^/]+$"
     },
     {
-      "pathPattern": "/server/src/ws/project-"
+      "pathPattern": "(^|/)native/src/app/(?:commands_project|project_dispatch|project_registry|service_templates|ws_project_session)\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)native/src/app/ws_project_session\\.[^/]+$"
+      "pathPattern": "(^|/)native/tests/service_templates\\.[^/]+$"
     },
     {
-      "pathPattern": "/server/tests/project/"
+      "pathPattern": "(^|/)server/src/http/project-schema-handler\\.[^/]+$"
     },
     {
-      "namePattern": "[Pp][Rr][Oo][Jj][Ee][Cc][Tt].?[Dd][Ee][Ff]"
+      "pathPattern": "(^|/)server/src/project/(?:admin-owned-fields|composite-origin-policy|credential-delivery|credentials|launch-credentials|project-credential-state|registrations|schema|service|service-scopes|service-token-issuer)\\.[^/]+$"
     },
     {
-      "namePattern": "[Oo][Rr][Gg]_[Pp][Rr][Oo][Jj][Ee][Cc][Tt]|[Oo][Rr][Gg][Pp][Rr][Oo][Jj][Ee][Cc][Tt]"
+      "pathPattern": "(^|/)server/src/ws/(?:project-dispatch|project-errors|project-handler|project-registry)\\.[^/]+$"
     },
     {
-      "namePattern": "[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]|[Ll][Aa][Uu][Nn][Cc][Hh]"
+      "pathPattern": "(^|/)server/tests/http/project-schema-export\\.[^/]+$"
     },
     {
-      "namePattern": "[Ss][Cc][Hh][Ee][Mm][Aa].?[Mm][Ii][Gg][Rr][Aa][Tt]"
+      "pathPattern": "(^|/)server/tests/project/(?:composite-origin-policy|credentials|launch-credentials|project-credential-state|registrations|service-scopes|service-token-issuer|update-schema-partial-meta)\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)native/src/app/(?:commands_project|project_dispatch|project_registry|service_templates)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)native/tests/(?:service_templates)\\.[^/]+$"
+      "pathPattern": "(^|/)server/tests/ws/(?:project-dispatch|project-dispatch-passkey|project-errors|project-registry|volputas-project-dispatch)\\.[^/]+$"
     }
   ],
-  "cardTemplate": "Summarise the \"project-definition\" domain: Project definitions and per-organization enablement: dataSchema/commands/pluginRepository definitions, org_project enable/disable, credentials and launch tokens.",
+  "cardTemplate": "Summarise the \"project-definition\" domain: Project definitions and per-organization enablement: dataSchema/commands/pluginRepository definitions, org_project enable/disable, project credentials, launch tokens and service scopes, and the /ws/project session that a project opens with them.",
   "specRefs": [
     "ProjectDefinition (project_definition)",
     "OrganizationProject (org_project)",

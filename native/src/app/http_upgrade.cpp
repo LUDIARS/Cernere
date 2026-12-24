@@ -1,4 +1,4 @@
-// Domain: session-lifecycle
+// Domain: websocket-transport
 // WebSocket の upgrade: 資格情報を worker で確かめてから、接続を WebSocket として開く。
 #include "app/http_routes.hpp"
 

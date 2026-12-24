@@ -1,27 +1,24 @@
 {
   "name": "project-data",
-  "description": "プロジェクトの永続化と管理。ユーザ×プロジェクトの行確保、ユーザデータ設定、ピア要求、スキーマ migration、プロジェクト概要一覧などのデータリレー対象資源を扱う。",
+  "description": "プロジェクトごとの利用者データ。表の作成と列の追加、行の読み書きと検索、共有の判定、共通プロフィールと identity claim の開示、外部 token 列の暗号化、Volputas の回答を持つ。プロジェクトの定義と資格情報は project-definition が持つ。",
   "presetRules": [],
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "(^|/)server/src/project/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/db/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/project/(?:.*/)?[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/db/(?:.*/)?[^/]+$"
-    },
-    {
       "pathPattern": "(^|/)native/src/app/(?:project_data|project_profile|project_schema|project_survey|sharing)\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)native/tests/(?:schema_samples)\\.[^/]+$"
+      "pathPattern": "(^|/)native/tests/schema_samples\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/project/(?:column-default|data-sharing|data-sharing-grant|identifier|identity-claims|oauth-token-crypto|profile-access|profile-input|profile-service|schema-migrator|storage-resolver|storage-slug|user-data-cache|user-data-parameter|user-data-query|volputas-survey-response|volputas-survey-response-contract|volputas-survey-response-repository)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/project/(?:data-sharing|data-sharing-integration|identifier|identity-claims|module-optout|oauth-token-crypto|storage-slug|user-data-parameter|user-data-query|volputas-profile-schema-migration|volputas-survey-migration|volputas-survey-response|volputas-survey-response-repository)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/ws/profile-display-name-source\\.[^/]+$"
     }
   ],
-  "cardTemplate": "Summarise the \"project-data\" domain: プロジェクトの永続化と管理。ユーザ×プロジェクトの行確保、ユーザデータ設定、ピア要求、スキーマ migration、プロジェクト概要一覧などのデータリレー対象資源を扱う。"
+  "cardTemplate": "Summarise the \"project-data\" domain: プロジェクトごとの利用者データ。表の作成と列の追加、行の読み書きと検索、共有の判定、共通プロフィールと identity claim の開示、外部 token 列の暗号化、Volputas の回答を持つ。プロジェクトの定義と資格情報は project-definition が持つ。"
 }

@@ -1,35 +1,11 @@
 {
   "name": "platform-ops",
-  "description": "運用基盤。Infisical シークレット管理 CLI、環境設定、操作監査ログ (operation_logs)、認証イベント記録など、プラットフォームの設定・秘密・可観測性を担う。",
+  "description": "常駐サーバの起動と点検、運用者がサーバの上で使う 1 回限りの道具、入れ替えの稽古、外部のサービスへの HTTPS と裏の仕事の土台。設定と秘密は configuration-secrets、操作の記録は audit-logging、拠点の間のデータ移行は site-data-transfer が持つ。",
   "presetRules": [],
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "(^|/)packages/env-cli/src/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/logging/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)packages/id-service/src/migration/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/lib/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)scripts/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/scripts/[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/(?:[^/]+)\\.ts$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/(?:[^/]+)\\.ts$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/lib/(?:.*/)?[^/]+$"
+      "pathPattern": "(^|/)native/deploy/"
     },
     {
       "pathPattern": "(^|/)native/src/app/(?:admin_main|background|operator_tools|outbound|preflight|server_main)\\.[^/]+$"
@@ -39,7 +15,19 @@
     },
     {
       "pathPattern": "(^|/)native/tests/(?:app_operator_tests|live_operator_tests)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)scripts/site/public-hardening/"
+    },
+    {
+      "pathPattern": "(^|/)server/scripts/(?:bootstrap-admin|grant-project-data-sharing|project-credential-args|project-credential-cli|project-credential-command|register-oidc-client|register-project|rotate-project-secret)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/(?:bootstrap|index)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/auth/admin-bootstrap\\.[^/]+$"
     }
   ],
-  "cardTemplate": "Summarise the \"platform-ops\" domain: 運用基盤。Infisical シークレット管理 CLI、環境設定、操作監査ログ (operation_logs)、認証イベント記録など、プラットフォームの設定・秘密・可観測性を担う。"
+  "cardTemplate": "Summarise the \"platform-ops\" domain: 常駐サーバの起動と点検、運用者がサーバの上で使う 1 回限りの道具、入れ替えの稽古、外部のサービスへの HTTPS と裏の仕事の土台。設定と秘密は configuration-secrets、操作の記録は audit-logging、拠点の間のデータ移行は site-data-transfer が持つ。"
 }

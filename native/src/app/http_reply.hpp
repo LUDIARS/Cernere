@@ -1,4 +1,4 @@
-// Domain: session-lifecycle
+// Domain: websocket-transport
 #pragma once
 // HTTP の応答の組み立て (HTTP の経路と、upgrade を断るときに使う)。app/ の外からは使わない。
 

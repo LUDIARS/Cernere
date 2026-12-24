@@ -5,13 +5,16 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "(^|/)server/(?:src|tests)/notify/(?:.*/)?[^/]+$"
-    },
-    {
       "pathPattern": "(^|/)native/src/app/(?:notify|security_event)\\.[^/]+$"
     },
     {
       "pathPattern": "(^|/)native/tests/(?:app_notify_vob_tests|live_notify_vob_tests|notify_vob_samples)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)server/src/notify/"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/notify/"
     }
   ],
   "cardTemplate": "Summarise the \"login-notification\" domain: ログインなどの出来事を本人と管理者へ知らせる。security_events と notification_outbox への記録、文面、Discord とメールへの配送と再送を持つ。操作の監査ログ (operation_logs) は audit-logging が持つ。",

@@ -1,4 +1,4 @@
-// Domain: session-lifecycle
+// Domain: websocket-transport
 #include "app/ws_server.hpp"
 
 #include <chrono>

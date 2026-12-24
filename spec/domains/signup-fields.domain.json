@@ -5,13 +5,16 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "(^|/)server/(?:src|tests)/signup-fields/(?:.*/)?[^/]+$"
+      "pathPattern": "(^|/)native/src/app/signup_fields\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)native/src/app/(?:signup_fields)\\.[^/]+$"
+      "pathPattern": "(^|/)native/tests/signup_samples\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)native/tests/(?:signup_samples)\\.[^/]+$"
+      "pathPattern": "(^|/)server/src/signup-fields/"
+    },
+    {
+      "pathPattern": "(^|/)server/tests/signup-fields/"
     }
   ],
   "cardTemplate": "Summarise the \"signup-fields\" domain: サービスが利用開始時に求める入力項目。宣言の検査、足りない項目の判定、入力値の検査と保存、共有元の値の引き当て、入力後の戻り先を持つ。",

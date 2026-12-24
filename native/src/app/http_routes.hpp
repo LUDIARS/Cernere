@@ -1,4 +1,4 @@
-// Domain: session-lifecycle
+// Domain: websocket-transport
 #pragma once
 // HTTP の 1 要求。決まった経路へ渡し、WebSocket の upgrade は認証してから接続を開く。app/ の外からは使わない。
 // 受け口 (読み書き・上限・keep-alive) は Lapilli の Server が持つ。ここは I/O スレッドで呼ばれるので、
