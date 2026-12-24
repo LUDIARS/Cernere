@@ -5,6 +5,7 @@
 #include "app/project_dispatch.hpp"
 #include "app/project_schema.hpp"
 #include "core/bcrypt.hpp"
+#include "core/integer.hpp"
 // /auth WS の project_definition / org_project (server/src/commands.ts projectDefCmd / orgProjectCmd)。
 // 削除・無効化の action proof は Dispatcher で照合済み。
 
@@ -580,7 +581,7 @@ void register_project_commands(Dispatcher &d) {
 		Json out = Json::array();
 		for (auto &r : rows.rows)
 			out.push_back(Json{{"id", *r[0]},
-			                   {"version", std::stoi(*r[1])},
+			                   {"version", core::require_integer<int>(*r[1])},
 			                   {"definition", parse_jsonb(r[2])},
 			                   {"appliedBy", nullable(r[3])},
 			                   {"createdAt", *r[4]}});

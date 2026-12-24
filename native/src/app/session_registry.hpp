@@ -34,6 +34,7 @@ struct RelayGroup {
 	std::vector<std::string> account_ids;
 };
 
+// Thread-safety: thread-safe。送信と切断は lock の外で行うので、SessionSink の中から登録簿を呼んでよい。
 class SessionRegistry {
 public:
 	void register_session(const std::string& session_id, const std::string& user_id, std::shared_ptr<SessionSink> sink);

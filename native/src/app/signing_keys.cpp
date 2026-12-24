@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "app/user_session.hpp"
+#include "core/integer.hpp"
 #include "lapilli/text.hpp"
 
 namespace cr::app {
@@ -61,10 +62,10 @@ std::int64_t google_ttl_ms(const OutboundResponse& response) {
 	static const std::regex max_age("(?:^|,)\\s*max-age=(\\d{1,9})", std::regex::icase);
 	if (std::regex_search(control, no_store)) return 0;
 	std::smatch match;
-	const std::int64_t seconds = std::regex_search(control, match, max_age) ? std::stoll(match[1]) : 0;
+	const std::int64_t seconds = std::regex_search(control, match, max_age) ? core::require_integer<std::int64_t>(match[1].str()) : 0;
 	const std::string age = lapilli::text::js_trim(response.header("age"));
 	const bool numeric = !age.empty() && age.size() <= 9 && age.find_first_not_of("0123456789") == std::string::npos;
-	return std::clamp<std::int64_t>(seconds - (numeric ? std::stoll(age) : 0), 0, 3600) * 1000;
+	return std::clamp<std::int64_t>(seconds - (numeric ? core::require_integer<std::int64_t>(age) : 0), 0, 3600) * 1000;
 }
 
 /** 署名の検証に使えない鍵は飛ばし、残りを使う。 */

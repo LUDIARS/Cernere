@@ -2,6 +2,7 @@
 #include "app/command_util.hpp"
 #include "app/input_uuid.hpp"
 #include "app/project_dispatch.hpp"
+#include "core/integer.hpp"
 #include "core/time.hpp"
 #include "lapilli/text.hpp"
 #include <regex>
@@ -59,7 +60,7 @@ Json response(ProjectCommandContext &ctx, const Json &p) {
 		if (row[3])
 			answer["textValue"] = *row[3];
 		else
-			answer["intValue"] = std::stoi(*row[4]);
+			answer["intValue"] = core::require_integer<int>(*row[4]);
 		answers.push_back(answer);
 	}
 	return Json{{"surveyId", *rows.rows.front()[0]}, {"submittedAt", *rows.rows.front()[1]}, {"answers", answers}};

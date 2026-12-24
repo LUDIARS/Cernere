@@ -59,6 +59,7 @@ struct PgPoolOptions {
 	std::size_t max_result_bytes = 64 * 1024 * 1024;
 };
 
+// Thread-safety: thread-safe。1 回の呼び出しごとに接続を 1 本借りる。transaction の fn の中では、渡された tx を使う (pool を呼ぶと別の接続になる)。
 class PgPool final : public Database {
 public:
 	explicit PgPool(std::string conninfo, PgPoolOptions options = {});

@@ -34,6 +34,7 @@
 #include "app/user_session.hpp"
 #include "app/ws_server.hpp"
 #include "core/bcrypt.hpp"
+#include "core/integer.hpp"
 #include "core/secret_box.hpp"
 #include "core/paseto_keys.hpp"
 #include "core/jwt.hpp"
@@ -184,8 +185,8 @@ struct World {
 		Json s = Json::object();
 		s["sub"] = user;
 		s["role"] = *rows.at(0, "role");
-		s["authEpoch"] = std::stoll(*rows.at(0, "auth_epoch"));
-		s["mfaRevision"] = std::stoll(*rows.at(0, "mfa_revision"));
+		s["authEpoch"] = cr::core::require_integer<std::int64_t>(*rows.at(0, "auth_epoch"));
+		s["mfaRevision"] = cr::core::require_integer<std::int64_t>(*rows.at(0, "mfa_revision"));
 		return s;
 	}
 
@@ -782,8 +783,8 @@ std::string current_token(const std::string& user) {
 	Json c = Json::object();
 	c["sub"] = user;
 	c["role"] = *rows.at(0, "role");
-	c["authEpoch"] = std::stoll(*rows.at(0, "auth_epoch"));
-	c["mfaRevision"] = std::stoll(*rows.at(0, "mfa_revision"));
+	c["authEpoch"] = cr::core::require_integer<std::int64_t>(*rows.at(0, "auth_epoch"));
+	c["mfaRevision"] = cr::core::require_integer<std::int64_t>(*rows.at(0, "mfa_revision"));
 	c["tokenType"] = "user_access";
 	return "Bearer " + core::jwt::sign_hs256(c, w.config.jwt_secret, core::now_ms() / 1000, 900);
 }

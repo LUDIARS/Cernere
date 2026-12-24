@@ -3,7 +3,9 @@
 #include "app/device_proof.hpp"
 #include "app/input_uuid.hpp"
 #include "app/user_session.hpp"
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
+#include "core/openssl_bytes.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
 #include <algorithm>
@@ -30,8 +32,8 @@ Key public_key(const std::string &encoded) {
 	if (!bytes || base64url_encode(*bytes) != encoded || bytes->size() != 91 ||
 	    !to_hex(*bytes).starts_with("3059301306072a8648ce3d020106082a8648ce3d03010703420004"))
 		throw bad;
-	auto raw = reinterpret_cast<const unsigned char *>(bytes->data());
-	auto end = raw + bytes->size();
+	const auto* raw = core::openssl_bytes(std::string_view(*bytes));
+	const auto* end = raw + bytes->size();
 	Key key(d2i_PUBKEY(nullptr, &raw, static_cast<long>(bytes->size())), EVP_PKEY_free);
 	if (!key || raw != end || EVP_PKEY_is_a(key.get(), "EC") != 1)
 		throw bad;
@@ -46,7 +48,7 @@ void verify_signature(const std::string &encoded, const std::string &challenge, 
 	auto raw = base64url_decode(sig);
 	if (!raw || raw->size() != 64 || base64url_encode(*raw) != sig)
 		invalid();
-	auto data = reinterpret_cast<const unsigned char *>(raw->data());
+	const auto* data = core::openssl_bytes(std::string_view(*raw));
 	std::unique_ptr<ECDSA_SIG, decltype(&ECDSA_SIG_free)> pair(ECDSA_SIG_new(), ECDSA_SIG_free);
 	std::unique_ptr<BIGNUM, decltype(&BN_free)> r(BN_bin2bn(data, 32, nullptr), BN_free),
 	    s(BN_bin2bn(data + 32, 32, nullptr), BN_free);
@@ -60,7 +62,7 @@ void verify_signature(const std::string &encoded, const std::string &challenge, 
 	std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
 	if (size <= 0 || !ctx || EVP_DigestVerifyInit(ctx.get(), nullptr, EVP_sha256(), nullptr, key.get()) != 1 ||
 	    EVP_DigestVerify(ctx.get(), der, static_cast<std::size_t>(size),
-	                     reinterpret_cast<const unsigned char *>(challenge.data()), challenge.size()) != 1)
+	                     core::openssl_bytes(challenge), challenge.size()) != 1)
 		invalid();
 }
 } // namespace
@@ -131,6 +133,6 @@ Json verify(AuthDeps &d, const Json &p, const Json &binding, const std::string &
 	auto auth = lapilli::json::try_parse(*r[2]);
 	if (!auth || !core::jwt::is_authentication_evidence(*auth))
 		invalid();
-	return Json{{"userId", *r[0]}, {"deviceId", id}, {"authentication", *auth}, {"authEpoch", std::stoll(*r[3])}};
+	return Json{{"userId", *r[0]}, {"deviceId", id}, {"authentication", *auth}, {"authEpoch", core::require_integer<std::int64_t>(*r[3])}};
 }
 } // namespace cr::app::device_proof

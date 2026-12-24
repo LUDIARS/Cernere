@@ -1,12 +1,16 @@
 // Domain: configuration-secrets
 // core/env と app/config: config.ts / redis-db.ts の規則。
 
+#include <cstdint>
+#include <limits>
 #include <map>
+#include <stdexcept>
 
 #include "app/config.hpp"
 #include "session_key_sample.hpp"
 #include "lapilli/crypto.hpp"
 #include "core/env.hpp"
+#include "core/integer.hpp"
 #include "lapilli/test/check.hpp"
 
 using namespace cr;
@@ -105,6 +109,21 @@ LAPILLI_TEST("recovery key has no fallback and requires an explicit identifier a
 	auto c=app::load_config(env_of({{"JWT_SECRET","s"},{"CERNERE_RECOVERY_CODE_KEY_ID","fixture"},
 	                               {"CERNERE_RECOVERY_CODE_KEY",key}}));
 	LAPILLI_CHECK(c.recovery_key && c.recovery_key->id=="fixture" && c.recovery_key->key.size()==32);
+}
+
+LAPILLI_TEST("integer: only a whole decimal number in range is accepted") {
+	using cr::core::parse_integer;
+	LAPILLI_CHECK_EQ(parse_integer<std::int64_t>("-9223372036854775808").value(), std::numeric_limits<std::int64_t>::min());
+	LAPILLI_CHECK_EQ(parse_integer<int>("007").value(), 7);
+	for (const char* bad : {"", " 1", "1 ", "+1", "1.0", "0x1", "2147483648"}) LAPILLI_CHECK(!parse_integer<int>(bad));
+	LAPILLI_CHECK(!parse_integer<std::uint64_t>("-1"));
+	bool thrown = false;
+	try {
+		(void)cr::core::require_integer<int>("12a");
+	} catch (const std::runtime_error&) {
+		thrown = true;
+	}
+	LAPILLI_CHECK(thrown);
 }
 
 LAPILLI_TEST("config: the version comes from Excubitor first and is never made up") {

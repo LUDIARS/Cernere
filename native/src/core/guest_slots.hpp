@@ -18,6 +18,7 @@ struct GuestLimits {
 	std::size_t max_message_bytes = 16 * 1024;
 };
 
+// Thread-safety: thread-safe。
 class GuestSlots {
 public:
 	explicit GuestSlots(GuestLimits limits = {}) : limits_(limits) {}

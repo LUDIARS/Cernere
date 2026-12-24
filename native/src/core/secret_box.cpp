@@ -5,6 +5,7 @@
 
 #include <openssl/evp.h>
 
+#include "core/openssl_bytes.hpp"
 #include "lapilli/crypto.hpp"
 
 namespace cr::core::secret_box {
@@ -26,8 +27,6 @@ Ctx new_ctx() {
 	return c;
 }
 
-const unsigned char* u(std::string_view s) { return reinterpret_cast<const unsigned char*>(s.data()); }
-unsigned char* u(std::string& s) { return reinterpret_cast<unsigned char*>(s.data()); }
 
 bool is_hex64(std::string_view s) {
 	if (s.size() != 64) return false;
@@ -77,9 +76,9 @@ std::string encrypt(const Key& key, std::string_view plaintext) {
 	int fin = 0;
 	if (EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1 ||
 	    EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(iv_bytes), nullptr) != 1 ||
-	    EVP_EncryptInit_ex(ctx.get(), nullptr, nullptr, u(key.bytes), u(iv)) != 1 ||
-	    EVP_EncryptUpdate(ctx.get(), u(ct), &len, u(plaintext), static_cast<int>(plaintext.size())) != 1 ||
-	    EVP_EncryptFinal_ex(ctx.get(), u(ct) + len, &fin) != 1 ||
+	    EVP_EncryptInit_ex(ctx.get(), nullptr, nullptr, openssl_bytes(key.bytes), openssl_bytes(iv)) != 1 ||
+	    EVP_EncryptUpdate(ctx.get(), openssl_bytes(ct), &len, openssl_bytes(plaintext), openssl_length(plaintext)) != 1 ||
+	    EVP_EncryptFinal_ex(ctx.get(), openssl_bytes(ct) + len, &fin) != 1 ||
 	    EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG, static_cast<int>(tag_bytes), tag.data()) != 1) {
 		throw SecretBoxError("secret-box: encryption failed");
 	}
@@ -109,10 +108,10 @@ std::string decrypt(const Key& key, std::string_view stored) {
 	int fin = 0;
 	if (EVP_DecryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1 ||
 	    EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(iv_bytes), nullptr) != 1 ||
-	    EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr, u(key.bytes), u(*iv)) != 1 ||
-	    EVP_DecryptUpdate(ctx.get(), u(pt), &len, u(*ct), static_cast<int>(ct->size())) != 1 ||
+	    EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr, openssl_bytes(key.bytes), openssl_bytes(*iv)) != 1 ||
+	    EVP_DecryptUpdate(ctx.get(), openssl_bytes(pt), &len, openssl_bytes(*ct), openssl_length(*ct)) != 1 ||
 	    EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, static_cast<int>(tag_bytes), tag->data()) != 1 ||
-	    EVP_DecryptFinal_ex(ctx.get(), u(pt) + len, &fin) != 1) {
+	    EVP_DecryptFinal_ex(ctx.get(), openssl_bytes(pt) + len, &fin) != 1) {
 		lapilli::crypto::cleanse(pt);
 		throw SecretBoxError("secret-box: authentication failed");
 	}

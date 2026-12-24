@@ -1,6 +1,7 @@
 // Domain: authentication
 #include "app/enterprise_admin.hpp"
 #include "app/mcp.hpp"
+#include "core/integer.hpp"
 #include "lapilli/crypto.hpp"
 #include "app/device.hpp"
 #include "app/recovery.hpp"
@@ -363,7 +364,7 @@ Json user_access_decide(CommandContext &ctx, const Json &p) {
 			throw AppError(404, "User not found");
 		auto &row = target.rows.front();
 		auto before = get_access_status(tx, id);
-		auto rev = std::stoll(*row[0]);
+		auto rev = core::require_integer<std::int64_t>(*row[0]);
 		if (rev != revision->get<std::int64_t>())
 			throw AppError(409, "This account changed since you loaded it; reload and try again",
 			               "access_revision_conflict");
@@ -450,7 +451,7 @@ Json user_access_list(CommandContext& ctx, const Json& p) {
 	long long approval_window_days = 0;
 	if (any_requires_approval) {
 		const auto s = ctx.db.query("SELECT approval_window_days::text AS days FROM discord_bot_settings WHERE id = 1 LIMIT 1");
-		approval_window_days = s.empty() ? 7 : std::stoll(s.at(0, "days").value_or("7"));
+		approval_window_days = s.empty() ? 7 : core::require_integer<std::int64_t>(s.at(0, "days").value_or("7"));
 	}
 	Json items = Json::array();
 	for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -458,7 +459,7 @@ Json user_access_list(CommandContext& ctx, const Json& p) {
 		item["userId"] = rows.at(i, "user_id").value_or("");
 		item["displayName"] = rows.at(i, "display_name").value_or("");
 		item["status"] = parse_access_status(rows.at(i, "access_status"));
-		item["revision"] = std::stoll(rows.at(i, "revision").value_or("0"));
+		item["revision"] = core::require_integer<std::int64_t>(rows.at(i, "revision").value_or("0"));
 		item["createdAt"] = rows.at(i, "created_at").value_or("");
 		put_review_origin(item, rows.at(i, "registration_origin"));
 		item["registrationPlaceId"] = nullable(rows.at(i, "registration_place_id"));
@@ -580,7 +581,7 @@ Json alert_list(CommandContext &ctx, const Json &) {
 	auto rows = ctx.db.query("SELECT channel,verified_at,degraded_at FROM login_alert_targets "
 	                         "WHERE user_id=$1 AND channel='discord' AND removed_at IS NULL", {ctx.user_id});
 	for (const auto &r : rows.rows)
-		targets.push_back(Json{{"channel", *r[0]}, {"verified", bool(r[1])}, {"degraded", bool(r[2])}});
+		targets.push_back(Json{{"channel", *r[0]}, {"verified", r[1].has_value()}, {"degraded", r[2].has_value()}});
 	return Json{{"targets", targets}, {"linked", {{"discord", !u[0].value_or("").empty()}}}};
 }
 Json alert_change(CommandContext &ctx, const Json &p, bool remove) {

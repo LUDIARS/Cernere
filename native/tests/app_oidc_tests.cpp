@@ -1,6 +1,7 @@
 // Domain: oidc-provider
 // OIDC / MCP の、DB と Redis に触れない部分。正解は Node 版の値 (tests/oidc_samples.mjs)。
 
+#include <concepts>
 #include <memory>
 
 #include <openssl/core_names.h>
@@ -55,7 +56,7 @@ Pkey rfc_device_key() {
 	return {key, EVP_PKEY_free};
 }
 
-template <class Fn>
+template <std::invocable Fn>
 bool throws(Fn&& fn) {
 	try {
 		fn();

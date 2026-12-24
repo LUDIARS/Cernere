@@ -5,6 +5,7 @@
 
 #include <openssl/evp.h>
 
+#include "core/openssl_bytes.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
 
@@ -24,18 +25,17 @@ struct MdCtxFree {
 using Pkey = std::unique_ptr<EVP_PKEY, PkeyFree>;
 using MdCtx = std::unique_ptr<EVP_MD_CTX, MdCtxFree>;
 
-const unsigned char* bytes(std::string_view s) { return reinterpret_cast<const unsigned char*>(s.data()); }
 
 Pkey private_key(std::string_view seed) {
 	if (seed.size() != ed25519_key_bytes) throw PasetoError(PasetoErrorKind::key, "Ed25519 seed must be 32 bytes");
-	Pkey key(EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr, bytes(seed), seed.size()));
+	Pkey key(EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr, openssl_bytes(seed), seed.size()));
 	if (!key) throw PasetoError(PasetoErrorKind::key, "invalid Ed25519 seed");
 	return key;
 }
 
 Pkey public_key_of(std::string_view pub) {
 	if (pub.size() != ed25519_key_bytes) throw PasetoError(PasetoErrorKind::key, "Ed25519 public key must be 32 bytes");
-	Pkey key(EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, bytes(pub), pub.size()));
+	Pkey key(EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, openssl_bytes(pub), pub.size()));
 	if (!key) throw PasetoError(PasetoErrorKind::key, "invalid Ed25519 public key");
 	return key;
 }
@@ -93,7 +93,7 @@ std::string ed25519_public_from_seed(std::string_view seed) {
 	const auto key = private_key(seed);
 	std::string pub(ed25519_key_bytes, '\0');
 	std::size_t len = pub.size();
-	if (EVP_PKEY_get_raw_public_key(key.get(), reinterpret_cast<unsigned char*>(pub.data()), &len) != 1 || len != ed25519_key_bytes) {
+	if (EVP_PKEY_get_raw_public_key(key.get(), openssl_bytes(pub), &len) != 1 || len != ed25519_key_bytes) {
 		throw PasetoError(PasetoErrorKind::key, "cannot derive Ed25519 public key");
 	}
 	return pub;
@@ -107,7 +107,7 @@ std::string sign_v4_public(std::string_view message, std::string_view seed, std:
 	std::string sig(ed25519_sig_bytes, '\0');
 	std::size_t sig_len = sig.size();
 	if (!ctx || EVP_DigestSignInit(ctx.get(), nullptr, nullptr, nullptr, key.get()) != 1 ||
-	    EVP_DigestSign(ctx.get(), reinterpret_cast<unsigned char*>(sig.data()), &sig_len, bytes(m2), m2.size()) != 1 ||
+	    EVP_DigestSign(ctx.get(), openssl_bytes(sig), &sig_len, openssl_bytes(m2), m2.size()) != 1 ||
 	    sig_len != ed25519_sig_bytes) {
 		throw PasetoError(PasetoErrorKind::key, "Ed25519 signing failed");
 	}
@@ -138,7 +138,7 @@ Verified verify_v4_public(std::string_view token, std::string_view public_key, s
 	const std::string m2 = pae({v4_public_header, out.message, out.footer, implicit_assertion});
 	MdCtx ctx(EVP_MD_CTX_new());
 	if (!ctx || EVP_DigestVerifyInit(ctx.get(), nullptr, nullptr, nullptr, key.get()) != 1 ||
-	    EVP_DigestVerify(ctx.get(), bytes(sig), sig.size(), bytes(m2), m2.size()) != 1) {
+	    EVP_DigestVerify(ctx.get(), openssl_bytes(sig), sig.size(), openssl_bytes(m2), m2.size()) != 1) {
 		throw PasetoError(PasetoErrorKind::verification_failed, "invalid signature");
 	}
 	return out;

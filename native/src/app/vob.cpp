@@ -10,7 +10,9 @@
 
 #include "app/auth_code.hpp"
 #include "app/command_util.hpp"
+#include "core/integer.hpp"
 #include "core/log.hpp"
+#include "core/openssl_bytes.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
 #include "lapilli/text.hpp"
@@ -68,15 +70,14 @@ bool verify_signature(const std::string& public_key_hex, const std::string& sign
 	const auto signature = lapilli::crypto::from_hex(signature_hex);
 	if (signature_hex.size() != 128 || !signature) return false;
 	if (timestamp.empty() || timestamp.size() > 12 || timestamp.find_first_not_of("0123456789") != std::string::npos) return false;
-	if (std::llabs(now_seconds - std::stoll(timestamp)) > 300) return false;
+	if (std::llabs(now_seconds - core::require_integer<std::int64_t>(timestamp)) > 300) return false;
 	const auto raw = lapilli::crypto::from_hex(public_key_hex);
 	if (!raw || raw->size() != 32) return false;
-	const auto bytes = [](const std::string& s) { return reinterpret_cast<const unsigned char*>(s.data()); };
-	const std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, bytes(*raw), raw->size()), EVP_PKEY_free);
+	const std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, core::openssl_bytes(*raw), raw->size()), EVP_PKEY_free);
 	const std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
 	const std::string signed_text = timestamp + body;
 	return key && ctx && EVP_DigestVerifyInit(ctx.get(), nullptr, nullptr, nullptr, key.get()) == 1 &&
-	       EVP_DigestVerify(ctx.get(), bytes(*signature), signature->size(), bytes(signed_text), signed_text.size()) == 1;
+	       EVP_DigestVerify(ctx.get(), core::openssl_bytes(*signature), signature->size(), core::openssl_bytes(signed_text), signed_text.size()) == 1;
 }
 
 bool requires_approval(MaybeTime guild_joined_at, std::int64_t now, int window_days) {

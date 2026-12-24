@@ -7,6 +7,7 @@
 #include "app/security_event.hpp"
 #include "app/session_registry.hpp"
 #include "core/client_ip.hpp"
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "core/time.hpp"
 #include "core/webauthn.hpp"
@@ -117,7 +118,7 @@ Grant grant(io::Database &db, const std::string &hash, bool lock = false) {
 	if (rows.empty())
 		throw AppError(401, "Invalid or expired recovery token");
 	auto &r = rows.rows[0];
-	return {*r[0], *r[1], *r[2], std::stoll(*r[3]), cmd::parse_jsonb(r[4]), r[5] == "t"};
+	return {*r[0], *r[1], *r[2], core::require_integer<std::int64_t>(*r[3]), cmd::parse_jsonb(r[4]), r[5] == "t"};
 }
 void complete(AuthDeps &d, const Json &pending, const core::webauthn::Credential &cred, const Json &transports) {
 	auto hash = text(pending, "grantHash");

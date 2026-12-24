@@ -2,6 +2,7 @@
 #include "app/mfa.hpp"
 #include "app/onsite.hpp"
 #include "core/client_ip.hpp"
+#include "core/integer.hpp"
 #include "app/identity.hpp"
 #include <cctype>
 #include <map>
@@ -330,7 +331,7 @@ Destination destination(AuthDeps &d, const Context &src, const std::string &key,
 	auto level = risk({key, {}, src.user, def, src.identity, permissions, src.expires, {}, 0}, action, true);
 	if (risk(src, "delegate." + key + "." + action, true) != level)
 		throw AppError(403, "Delegation risk classification differs between services");
-	return {key,         registered_hub_url(def, key, d.config.is_development),         level, std::stoll(*r[1]),
+	return {key,         registered_hub_url(def, key, d.config.is_development),         level, core::require_integer<std::int64_t>(*r[1]),
 	        permissions, field(require_service_operation_policy(def, action), "upload")};
 }
 Json delegation_record(const Context &src, const Destination &dst, const Json &op, const std::string &binding,
@@ -668,7 +669,7 @@ HttpReply composite_onsite(AuthDeps &d, const std::string &action, const std::st
 		throw AppError(403, "Onsite login is unavailable for this service");
 	}
 	auto requirement = onsite_requirement(project.schema_definition);
-	if (action=="available") return reply(Json{{"available", bool(requirement)}});
+	if (action=="available") return reply(Json{{"available", requirement.has_value()}});
 	if (!requirement) throw AppError(403, "Onsite login is not enabled for this service");
 	auto audience = registered_hub_url(project.schema_definition, project.key, d.config.is_development);
 	auto user = str(claims,"sub");
@@ -689,7 +690,7 @@ HttpReply composite_onsite(AuthDeps &d, const std::string &action, const std::st
 	auto identity = load_service_identity(d.db,user);
 	if (!identity) throw AppError(401,"Cernere session expired");
 	Json binding{{"audience","service"},{"projectKey",project.key},{"origin",origin},{"codeChallenge",challenge},
-	             {"onsiteVerification",onsite_stamp(*requirement,std::stoll(*live.rows.front()[0]),audience,source)}};
+	             {"onsiteVerification",onsite_stamp(*requirement,core::require_integer<std::int64_t>(*live.rows.front()[0]),audience,source)}};
 	Json cont = mode=="redirect" ? Json{{"kind","redirect"},{"url",target}}
 	                             : Json{{"kind","post_message"},{"origin",origin},{"state",state}};
 	if (auto denied = service_consent_gate(d,actor(source,*identity),binding,"browser",cont)) return reply(*denied);

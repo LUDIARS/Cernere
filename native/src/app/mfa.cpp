@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <regex>
 
 #include <openssl/hmac.h>
@@ -18,8 +19,10 @@
 #include "app/user_session.hpp"
 #include "core/bcrypt.hpp"
 #include "core/client_ip.hpp"
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "core/log.hpp"
+#include "core/openssl_bytes.hpp"
 #include "core/secret_box.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
@@ -66,7 +69,7 @@ std::string code_at(const std::string& key, std::int64_t step) {
 	}
 	unsigned char digest[EVP_MAX_MD_SIZE];
 	unsigned int len = 0;
-	if (!HMAC(EVP_sha1(), key.data(), static_cast<int>(key.size()), counter.data(), counter.size(), digest, &len) || len < 20) {
+	if (!HMAC(EVP_sha1(), key.data(), core::openssl_length(key), counter.data(), counter.size(), digest, &len) || len < 20) {
 		throw std::runtime_error("HMAC-SHA1 failed");
 	}
 	const unsigned offset = digest[len - 1] & 15;
@@ -82,8 +85,9 @@ std::string random_six_digits() {
 	constexpr std::uint32_t range = 1000000;
 	constexpr std::uint32_t limit = 0xffffffffu - (0xffffffffu % range);
 	for (;;) {
-		std::uint32_t r = 0;
-		if (RAND_bytes(reinterpret_cast<unsigned char*>(&r), sizeof r) != 1) throw std::runtime_error("RAND_bytes failed");
+		std::array<unsigned char, sizeof(std::uint32_t)> random{};
+		if (RAND_bytes(random.data(), static_cast<int>(sizeof random)) != 1) throw std::runtime_error("RAND_bytes failed");
+		const auto r = std::bit_cast<std::uint32_t>(random);
 		if (r >= limit) continue;
 		std::string code = std::to_string(r % range);
 		return std::string(6 - code.size(), '0') + code;
@@ -238,9 +242,9 @@ MfaUser read_user(io::Database& db, const std::string& user_id, bool for_update)
 	u.mfa_methods = rows.at(0, "mfa_methods") ? lapilli::json::parse(*rows.at(0, "mfa_methods")) : Json(nullptr);
 	u.totp_enabled = rows.at(0, "totp_enabled") == std::optional<std::string>("t");
 	u.totp_secret = opt_str(rows.at(0, "totp_secret"));
-	if (const auto v = rows.at(0, "totp_last_step")) u.totp_last_step = std::stoll(*v);
-	u.mfa_revision = std::stoll(rows.at(0, "mfa_revision").value_or("0"));
-	u.auth_epoch = std::stoll(rows.at(0, "auth_epoch").value_or("0"));
+	if (const auto v = rows.at(0, "totp_last_step")) u.totp_last_step = core::require_integer<std::int64_t>(*v);
+	u.mfa_revision = core::require_integer<std::int64_t>(rows.at(0, "mfa_revision").value_or("0"));
+	u.auth_epoch = core::require_integer<std::int64_t>(rows.at(0, "auth_epoch").value_or("0"));
 	u.phone_number = opt_str(rows.at(0, "phone_number"));
 	u.phone_verified = rows.at(0, "phone_verified") == std::optional<std::string>("t");
 	return u;
@@ -548,7 +552,7 @@ void commit_onsite(io::Database &tx, io::Redis &redis, const Json &p, const std:
 		throw AppError(403, "place_not_allowed");
 	auto uid = r.at("userId").get<std::string>();
 	auto rows = tx.query("SELECT mfa_revision FROM users WHERE id=$1 FOR SHARE", {uid});
-	if (rows.empty() || !r.contains("mfaRevision") || r.at("mfaRevision") != std::stoll(*rows.rows.front()[0]))
+	if (rows.empty() || !r.contains("mfaRevision") || r.at("mfaRevision") != core::require_integer<std::int64_t>(*rows.rows.front()[0]))
 		throw AppError(409, "mfa_revision_changed");
 	Json evidence = {{"userId", uid},    {"method", p.at("method")}, {"assurance", p.at("assurance")},
 	                 {"placeId", place}, {"lanId", p.at("lanId")},   {"issuedAt", p.at("issuedAt")},

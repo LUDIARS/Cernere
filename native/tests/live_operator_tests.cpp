@@ -8,6 +8,7 @@
 #include "app/preflight.hpp"
 #include "io/migrate.hpp"
 #include "core/bcrypt.hpp"
+#include "core/integer.hpp"
 #include "live_world.hpp"
 
 using namespace cr;
@@ -77,13 +78,13 @@ World& test::world() {
 LAPILLI_TEST("grant-admin は権限と利用の許可を付け、発行済みの token を無効にする") {
 	auto& w = world();
 	w.db.query("UPDATE users SET access_status = 'pending' WHERE id = $1", {bob});
-	const auto epoch = std::stoi(w.column(bob, "auth_epoch")), revision = std::stoi(w.column(bob, "access_revision"));
+	const auto epoch = cr::core::require_integer<int>(w.column(bob, "auth_epoch")), revision = cr::core::require_integer<int>(w.column(bob, "access_revision"));
 	LAPILLI_CHECK_EQ(run({"grant-admin", bob}),
 	                 "granted admin to " + bob + " (active passkeys: 0)\nwarning: admin cannot use recovery QR; register a second passkey before relying on this account");
 	LAPILLI_CHECK(w.column(bob, "role") == "admin" && w.column(bob, "access_status") == "active");
-	LAPILLI_CHECK(std::stoi(w.column(bob, "auth_epoch")) == epoch + 1 && std::stoi(w.column(bob, "access_revision")) == revision + 1 && !w.column(bob, "access_changed_at").empty());
+	LAPILLI_CHECK(cr::core::require_integer<int>(w.column(bob, "auth_epoch")) == epoch + 1 && cr::core::require_integer<int>(w.column(bob, "access_revision")) == revision + 1 && !w.column(bob, "access_changed_at").empty());
 	LAPILLI_CHECK(run({"grant-admin", bob}).starts_with(bob + " is already admin (active passkeys: 0)"));
-	LAPILLI_CHECK_EQ(std::stoi(w.column(bob, "auth_epoch")), epoch + 1);
+	LAPILLI_CHECK_EQ(cr::core::require_integer<int>(w.column(bob, "auth_epoch")), epoch + 1);
 	LAPILLI_CHECK_EQ(run({"grant-admin", "10000000-0000-4000-8000-000000000001"}), std::string("failed: User 10000000-0000-4000-8000-000000000001 not found"));
 }
 

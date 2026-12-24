@@ -24,6 +24,7 @@
 #include "app/user_session.hpp"
 #include "core/bcrypt.hpp"
 #include "core/client_ip.hpp"
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "core/log.hpp"
 #include "core/time.hpp"
@@ -101,7 +102,7 @@ std::optional<Json> read_authentication_evidence(const io::PgValue& raw) {
 	return value;
 }
 
-std::int64_t to_int(const io::PgValue& v) { return v ? std::stoll(*v) : 0; }
+std::int64_t to_int(const io::PgValue& v) { return v ? core::require_integer<std::int64_t>(*v) : 0; }
 
 // ── credential-rate-limit.ts ─────────────────────────────────
 

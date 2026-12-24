@@ -2,6 +2,7 @@
 #include "app/device.hpp"
 #include "app/command_util.hpp"
 #include "core/client_ip.hpp"
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
@@ -114,7 +115,7 @@ HttpReply session(AuthDeps &d, const AuthRequestCtx &ctx, bool logout) {
 		const auto &row = rows.rows.front();
 		auto auth = cmd::parse_jsonb(row[1]);
 		if (row[14] != "t" || row[2] != u[3] || row[3] != keys.id || !core::jwt::is_authentication_evidence(auth) ||
-		    auth.at("revision") != std::stoll(*u[2]))
+		    auth.at("revision") != core::require_integer<std::int64_t>(*u[2]))
 			return reject("PASSKEY_REQUIRED", "Device authentication changed");
 		if (row[4])
 			return reject("DEVICE_CREDENTIAL_REVOKED");
@@ -129,7 +130,7 @@ HttpReply session(AuthDeps &d, const AuthRequestCtx &ctx, bool logout) {
 			tx.query("UPDATE device_credentials SET revoked_at=now(),revoked_reason='logout' WHERE id=$1", {device});
 			return;
 		}
-		const auto generation = std::stoull(*row[11]);
+		const auto generation = core::require_integer<std::uint64_t>(*row[11]);
 		if (!current) {
 			if (row[9] != ctx.rotation_id) {
 				result = {
@@ -150,10 +151,10 @@ HttpReply session(AuthDeps &d, const AuthRequestCtx &ctx, bool logout) {
 			         {device, ctx.rotation_id, hash(keys, device, secret)});
 		}
 		tx.query("UPDATE device_credentials SET last_used_at=now() WHERE id=$1", {device});
-		const auto access = generate_access_token(tx, d.config, *u[0], *u[1], auth, std::stoll(*u[3]), device);
+		const auto access = generate_access_token(tx, d.config, *u[0], *u[1], auth, core::require_integer<std::int64_t>(*u[3]), device);
 		result = {200,
 		          Json{{"accessToken", access}, {"deviceId", device}, {"expiresAt", *row[12]}},
-		          {cookie.build("cdt1." + device + "." + secret, std::stoll(*row[13]))},
+		          {cookie.build("cdt1." + device + "." + secret, core::require_integer<std::int64_t>(*row[13]))},
 		          {}};
 	});
 	return result;

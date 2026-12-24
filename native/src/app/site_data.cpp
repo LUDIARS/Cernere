@@ -22,12 +22,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "core/integer.hpp"
 #include "core/log.hpp"
 #include "core/time.hpp"
 #include "io/pg.hpp"
 #include "lapilli/text.hpp"
 
-extern char** environ; // NOLINT(readability-redundant-declaration)
+extern char** environ; // NOLINT(readability-redundant-declaration): 宣言が無い libc でも子プロセスへ環境を渡す (§C9.4)
 
 namespace cr::app::site_data {
 
@@ -178,7 +179,7 @@ void run_tool(const Invocation& call, int in, int out, std::chrono::steady_clock
 	for (const auto& [key, value] : call.env) environment.push_back(key + "=" + value);
 	const auto pointers = [](const std::vector<std::string>& values) {
 		std::vector<char*> list;
-		for (const auto& value : values) list.push_back(const_cast<char*>(value.c_str())); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+		for (const auto& value : values) list.push_back(const_cast<char*>(value.c_str())); // NOLINT(cppcoreguidelines-pro-type-const-cast): posix_spawn の argv は char* で受けるが書き換えない (§C9.4)
 		list.push_back(nullptr);
 		return list;
 	};
@@ -267,7 +268,7 @@ Target parse_target(const std::string& url) {
 		if (key == "user") out.user = value;
 		if (key == "password") out.password = value;
 		if (key == "dbname") out.database = value;
-		if (key == "port") out.port = value.size() <= 5 && matches(value, "[0-9]+") ? std::stoi(value) : 0;
+		if (key == "port") out.port = value.size() <= 5 && matches(value, "[0-9]+") ? core::require_integer<int>(value) : 0;
 		if (key == "sslmode") out.ssl_mode = value;
 		std::string escaped;
 		for (const char c : value) {
@@ -320,7 +321,7 @@ Tools read_tools(const core::EnvSource& env) {
 	out.container = checked("CERNERE_PG_CONTAINER", "container", "[A-Za-z0-9][A-Za-z0-9_.-]{0,127}").value_or("cernere-postgres");
 	out.host = checked("CERNERE_PG_CONTAINER_HOST", "host", "[A-Za-z0-9.:_-]{1,253}");
 	if (const auto port = checked("CERNERE_PG_CONTAINER_PORT", "port", "[0-9]{1,5}")) {
-		out.port = std::stoi(*port);
+		out.port = core::require_integer<int>(*port);
 		if (*out.port < 1 || *out.port > 65535) throw invalid("port");
 	}
 	return out;
@@ -512,7 +513,7 @@ Site make_site(const core::EnvSource& env) {
 		connected(database, [&](io::Database& db) {
 			const auto tables = db.query("SELECT table_schema || '.' || table_name, format('%I.%I', table_schema, table_name) FROM information_schema.tables "
 			                             "WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema') AND table_schema NOT LIKE 'pg_toast%'");
-			for (const auto& table : tables.rows) out[*table[0]] = std::stoll(*db.query("SELECT count(*)::text FROM " + *table[1]).rows[0][0]);
+			for (const auto& table : tables.rows) out[*table[0]] = core::require_integer<std::int64_t>(*db.query("SELECT count(*)::text FROM " + *table[1]).rows[0][0]);
 		});
 		return out;
 	};

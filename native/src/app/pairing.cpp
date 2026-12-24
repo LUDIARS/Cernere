@@ -6,6 +6,7 @@
 #include "app/passkey.hpp"
 #include "app/security_event.hpp"
 #include "core/client_ip.hpp"
+#include "core/integer.hpp"
 #include "core/time.hpp"
 #include "core/webauthn.hpp"
 #include "lapilli/crypto.hpp"
@@ -177,7 +178,7 @@ Json manage(AuthDeps &d, const std::string &op, const std::string &user, const s
 			conflict();
 		auto &r = locked.rows[0];
 		if (!r[0] || !constant_time_equal(*r[0], code)) {
-			attempts = std::stoi(*r[1]) + 1;
+			attempts = core::require_integer<int>(*r[1]) + 1;
 			tx.query("UPDATE device_pairings SET match_attempts=match_attempts+1 WHERE id=$1", {pair});
 			if (attempts >= 3)
 				revoke(tx, pair);

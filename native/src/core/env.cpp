@@ -8,7 +8,7 @@ namespace cr::core {
 EnvSource process_env() {
 	return [](const std::string& key) -> std::optional<std::string> {
 		// getenv は読むだけ。setenv と並行しない起動時にだけ呼ぶ。
-		const char* value = std::getenv(key.c_str()); // NOLINT(concurrency-mt-unsafe)
+		const char* value = std::getenv(key.c_str()); // NOLINT(concurrency-mt-unsafe): 環境変数を書き換える処理は無く、読むだけ (§C9.4)
 		if (value == nullptr) return std::nullopt;
 		return std::string(value);
 	};

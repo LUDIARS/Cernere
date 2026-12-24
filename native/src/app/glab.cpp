@@ -6,6 +6,7 @@
 
 #include "app/command_util.hpp"
 #include "app/dispatch.hpp"
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "core/rsa.hpp"
 #include "core/time.hpp"
@@ -65,7 +66,7 @@ std::vector<Member> list_members(io::Database& db, const std::string& organizati
 	                           params);
 	std::vector<Member> out;
 	for (const auto& r : rows.rows) {
-		Member m{*r[0], r[1].value_or(""), *r[2], r[3] ? std::optional(std::stoll(*r[3])) : std::nullopt, {}, r[7], r[8]};
+		Member m{*r[0], r[1].value_or(""), *r[2], r[3] ? std::optional(core::require_integer<std::int64_t>(*r[3])) : std::nullopt, {}, r[7], r[8]};
 		if (r[4]) m.membership = Membership{*r[4], *r[5], r[6]};
 		out.push_back(std::move(m));
 	}

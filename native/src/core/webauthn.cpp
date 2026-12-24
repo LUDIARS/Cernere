@@ -1,5 +1,6 @@
 // Domain: authentication
 #include "core/webauthn.hpp"
+#include "core/openssl_bytes.hpp"
 #include "lapilli/crypto.hpp"
 #include "lapilli/url.hpp"
 #include <algorithm>
@@ -98,12 +99,12 @@ struct PublicKey {
 		if (alg == -8) {
 			require(kty == 1 && Reader{m[-1]}.integer() == 6 && x.size() == 32);
 			key.reset(EVP_PKEY_new_raw_public_key_ex(nullptr, "ED25519", nullptr,
-			                                         reinterpret_cast<const unsigned char *>(x.data()), x.size()));
-			require(bool(key));
+			                                         openssl_bytes(x), x.size()));
+			require(key != nullptr);
 			return;
 		}
 		std::unique_ptr<OSSL_PARAM_BLD, decltype(&OSSL_PARAM_BLD_free)> b(OSSL_PARAM_BLD_new(), OSSL_PARAM_BLD_free);
-		require(bool(b));
+		require(b != nullptr);
 		std::string point;
 		using BN = std::unique_ptr<BIGNUM, decltype(&BN_free)>;
 		BN n(nullptr, BN_free), e(nullptr, BN_free);
@@ -120,8 +121,8 @@ struct PublicKey {
 			require(alg == -257 && kty == 3);
 			auto modulus = Reader{m[-1]}.bytes();
 			require(modulus.size() >= 256 && modulus.size() <= 1024 && !x.empty() && x.size() <= 8);
-			n.reset(BN_bin2bn(reinterpret_cast<const unsigned char *>(modulus.data()), modulus.size(), nullptr));
-			e.reset(BN_bin2bn(reinterpret_cast<const unsigned char *>(x.data()), x.size(), nullptr));
+			n.reset(BN_bin2bn(openssl_bytes(modulus), openssl_length(modulus), nullptr));
+			e.reset(BN_bin2bn(openssl_bytes(x), openssl_length(x), nullptr));
 			require(n && e && BN_num_bits(n.get()) >= 2048 &&
 			        OSSL_PARAM_BLD_push_BN(b.get(), OSSL_PKEY_PARAM_RSA_N, n.get()) == 1 &&
 			        OSSL_PARAM_BLD_push_BN(b.get(), OSSL_PKEY_PARAM_RSA_E, e.get()) == 1);
@@ -142,8 +143,8 @@ struct PublicKey {
 		require(ctx &&
 		            EVP_DigestVerifyInit(ctx.get(), nullptr, alg == -8 ? nullptr : EVP_sha256(), nullptr, key.get()) ==
 		                1 &&
-		            EVP_DigestVerify(ctx.get(), reinterpret_cast<const unsigned char *>(sig.data()), sig.size(),
-		                             reinterpret_cast<const unsigned char *>(data.data()), data.size()) == 1,
+		            EVP_DigestVerify(ctx.get(), openssl_bytes(sig), sig.size(),
+		                             openssl_bytes(data), data.size()) == 1,
 		        "Unauthorized: passkey signature failed");
 	}
 };
@@ -188,8 +189,8 @@ Credential auth_data(View data, const Context &c, bool create) {
 	Reader in{data};
 	require(in.take(32) == sha256_raw(c.rp));
 	auto flags = in.number(1);
-	require((flags & 5) == 5 && bool(flags & 64) == create && (!(flags & 16) || (flags & 8)));
-	Credential out{"", "", "", static_cast<std::uint32_t>(in.number(4)), bool(flags & 8), bool(flags & 16)};
+	require((flags & 5) == 5 && ((flags & 64) != 0) == create && (!(flags & 16) || (flags & 8)));
+	Credential out{"", "", "", static_cast<std::uint32_t>(in.number(4)), ((flags & 8) != 0), ((flags & 16) != 0)};
 	if (create) {
 		auto hex = to_hex(in.take(16));
 		for (auto pos : {20, 16, 12, 8})

@@ -8,6 +8,7 @@
 #include "app/security_event.hpp"
 #include "app/session_registry.hpp"
 #include "core/client_ip.hpp"
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "core/time.hpp"
 #include "core/webauthn.hpp"
@@ -149,8 +150,8 @@ Json begin(AuthDeps &d, const Json &p) {
 			label = "Cernere " + user.substr(0, 8);
 		record = Json{{"userId", user},
 		              {"recoveryCodeId", id},
-		              {"authEpoch", std::stoll(*r[1])},
-		              {"recoveryGeneration", std::stoll(*r[2])}};
+		              {"authEpoch", core::require_integer<std::int64_t>(*r[1])},
+		              {"recoveryGeneration", core::require_integer<std::int64_t>(*r[2])}};
 	});
 	if (conflict)
 		throw AppError(409,
@@ -244,7 +245,7 @@ Json confirm(AuthDeps &d, const Json &p) {
 	std::uint32_t count;
 	try {
 		count = core::webauthn::assertion(response, {*challenge, d.config.rp_id, d.config.webauthn_origins, {}, false},
-		                                  *cose, std::stoll(*r[3]));
+		                                  *cose, core::require_integer<std::int64_t>(*r[3]));
 	} catch (const core::webauthn::Invalid &) {
 		throw AppError(401, "Passkey signature failed");
 	}
@@ -301,9 +302,9 @@ Json confirm(AuthDeps &d, const Json &p) {
 		record_security_event(tx, user, "recovery.completed", detail);
 		Json auth{{"authTime", verified / 1000},
 		          {"authTimeMs", verified},
-		          {"revision", std::stoll(*u[4])},
+		          {"revision", core::require_integer<std::int64_t>(*u[4])},
 		          {"amr", Json::array({"pop", "mfa"})}};
-		auto pair = generate_token_pair(tx, d.config, user, *u[3], auth, std::stoll(*u[5]), std::nullopt);
+		auto pair = generate_token_pair(tx, d.config, user, *u[3], auth, core::require_integer<std::int64_t>(*u[5]), std::nullopt);
 		tx.query("INSERT INTO refresh_sessions(id,user_id,auth_epoch,authentication,refresh_token,expires_at) "
 		         "VALUES($1,$2,$3,$4::jsonb,$5,now()+interval '30 days')",
 		         {random_uuid(), user, u[5], auth.dump(), hash_refresh_token(pair.refresh_token)});

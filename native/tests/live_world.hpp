@@ -3,6 +3,7 @@
 // 実際の Postgres / Redis と 127.0.0.1 の C++ サーバで動かす live テストの土台。外の相手だけは決めた応答 (FakeNetwork)。
 // テストごとに、足りない行と設定を prepare で足す。1 つの実行ファイルに World は 1 つ。
 
+#include <concepts>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -15,6 +16,7 @@
 #include "app/auth_code.hpp"
 #include "app/passkey.hpp"
 #include "app/ws_server.hpp"
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "core/rsa.hpp"
 #include "core/time.hpp"
@@ -78,8 +80,8 @@ struct World {
 
 	std::string token_for(const std::string& user) {
 		const auto rows = db.query("SELECT role, auth_epoch, mfa_revision FROM users WHERE id = $1", {user});
-		const Json claims{{"sub", user}, {"role", *rows.at(0, "role")}, {"authEpoch", std::stoll(*rows.at(0, "auth_epoch"))},
-		                  {"mfaRevision", std::stoll(*rows.at(0, "mfa_revision"))}, {"tokenType", "user_access"}};
+		const Json claims{{"sub", user}, {"role", *rows.at(0, "role")}, {"authEpoch", cr::core::require_integer<std::int64_t>(*rows.at(0, "auth_epoch"))},
+		                  {"mfaRevision", cr::core::require_integer<std::int64_t>(*rows.at(0, "mfa_revision"))}, {"tokenType", "user_access"}};
 		return core::jwt::sign_hs256(claims, config.jwt_secret, core::now_ms() / 1000, 900);
 	}
 
@@ -116,7 +118,7 @@ struct World {
 World& world();
 
 /** 失敗の "status 文言"。成功なら "ok"。 */
-template <class Fn>
+template <std::invocable Fn>
 std::string refusal(Fn&& run) {
 	try {
 		run();
