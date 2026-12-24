@@ -1,3 +1,4 @@
+// Domain: authentication
 #include <atomic>
 #include "self_recovery_samples.hpp"
 #include "device_proof_samples.hpp"

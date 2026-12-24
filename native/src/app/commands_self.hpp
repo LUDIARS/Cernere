@@ -1,3 +1,4 @@
+// Domain: authentication
 #pragma once
 // /auth WS の本人向けモジュール (server/src/commands.ts の profile / user、
 // notify/security-event-command.ts、auth/user-access-command.ts、auth/device-command.ts)。

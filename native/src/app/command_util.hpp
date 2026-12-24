@@ -1,3 +1,4 @@
+// Domain: websocket-transport
 #pragma once
 // /auth モジュールの実装で共有する小さな補助 (commands.ts の requireStr / optStr など)。
 

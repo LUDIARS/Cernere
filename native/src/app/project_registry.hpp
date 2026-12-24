@@ -1,3 +1,4 @@
+// Domain: project-definition
 #pragma once
 // /ws/project の接続の登録簿 (server/src/ws/project-registry.ts)。プロセスの中だけ (複数インスタンスでは各自の接続だけ)。
 // 管理画面の「使用中」表示と、資格情報を入れ替えた直後に古い世代の接続を閉じるのに使う。

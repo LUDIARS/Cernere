@@ -1,3 +1,4 @@
+// Domain: session-lifecycle
 #pragma once
 // Redis の最小クライアント (RESP2、同期、接続プール)。Node 版 (ioredis) が使う命令だけ:
 // GET / SET (EX・PX・NX・KEEPTTL) / GETDEL / DEL / EVAL / SCAN、接続時の AUTH・SELECT。

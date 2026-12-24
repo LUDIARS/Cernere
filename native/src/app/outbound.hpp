@@ -1,3 +1,4 @@
+// Domain: platform-ops
 #pragma once
 // 決まった外部のサービスへの HTTPS (OAuth の事業者・JWKS・Cloudflare)。
 //

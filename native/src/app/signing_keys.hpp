@@ -1,3 +1,4 @@
+// Domain: authentication
 #pragma once
 // 外部の発行者の署名鍵 (JWKS) の取得とキャッシュ (auth/google-signing-keys.ts・auth/edge-jwks.ts)。
 //

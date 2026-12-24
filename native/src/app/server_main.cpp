@@ -1,3 +1,4 @@
+// Domain: platform-ops
 // cernere-server: C++ 版の常駐サーバ (段階 1 の範囲は PORTING.md §5)。
 // 起動順は index.ts に合わせる: 設定 (足りなければ拒否) → Postgres / Redis の疎通 → 待受。
 // migration は起動時には流さない (cernere-migrate を先に。Node 版との並行稼働中に二重に適用しないため)。

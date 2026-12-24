@@ -1,3 +1,4 @@
+// Domain: enterprise-authentication
 #pragma once
 // 企業認証のセッション (enterprise/cloudflare-assertion.ts・session-store.ts・sessions.ts)。
 //

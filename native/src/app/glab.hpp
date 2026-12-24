@@ -1,3 +1,4 @@
+// Domain: glab-membership
 #pragma once
 // GLab の在籍 (在校生 / OB) の記録と、GitHub 組織のチームへの反映 (server/src/glab/、spec/feature/glab-membership-github.md)。
 //

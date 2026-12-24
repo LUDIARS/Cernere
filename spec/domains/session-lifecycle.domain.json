@@ -36,6 +36,12 @@
     },
     {
       "namePattern": "[Rr][Ee][Cc][Oo][Nn][Nn][Ee][Cc][Tt]"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/(?:session_registry|session_store)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/(?:app_session_registry_tests|live_redis_tests)\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"session-lifecycle\" domain: Always-connected session state machine: Redis user-state (ustate) tracking, TTL (7d), None→LoggedIn→SessionExpired transitions, session store, and reconnection by session ID.",

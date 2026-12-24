@@ -21,6 +21,15 @@
     },
     {
       "pathPattern": "(^|/)server/tests/logging/(?:.*/)?[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/(?:logging)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/core/(?:log)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/(?:app_logging_tests)\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"audit-logging\" domain: Automatic operation logging of every WS command (success and failure) to operation_logs, plus auth/dev loggers.",

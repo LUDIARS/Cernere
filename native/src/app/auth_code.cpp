@@ -1,3 +1,4 @@
+// Domain: authentication
 #include "app/auth_code.hpp"
 
 #include <algorithm>

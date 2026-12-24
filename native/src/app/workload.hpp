@@ -1,3 +1,4 @@
+// Domain: workload-authority
 #pragma once
 // workload (利用者でなく、動いているサービスそのもの) の権限 (server/src/workload/、http/workload-*.ts、SPEC-WORKLOAD-AUTHORITY)。
 //

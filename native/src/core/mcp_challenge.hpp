@@ -1,3 +1,4 @@
+// Domain: mcp-oauth
 #pragma once
 // MCP の refresh を端末の鍵に結び付ける暗号文 (mcp-oauth/challenge-crypto.ts)。
 // ECDH P-256 + HKDF-SHA256 + AES-256-GCM。端末の秘密鍵を持つ側だけが平文を読める。

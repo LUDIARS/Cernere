@@ -1,3 +1,4 @@
+// Domain: authentication
 // core/paseto: v4.public の署名・検証と主張の検査 (auth/paseto.ts が使う npm `paseto` 3.x)。
 // golden は Node 22 + paseto 3.1 で作ったトークン (seed = 0x01..0x20、kid = "v1"、iat: false)。
 // Ed25519 は決定的なので 1 バイトも違わない。

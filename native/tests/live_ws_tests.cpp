@@ -1,3 +1,4 @@
+// Domain: websocket-transport
 #include <atomic>
 #include "app/auth_code.hpp"
 #include "lapilli/crypto.hpp"

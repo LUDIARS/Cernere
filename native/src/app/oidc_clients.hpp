@@ -1,3 +1,4 @@
+// Domain: oidc-provider
 #pragma once
 // OIDC の RP (Cernere を IdP として使うアプリ) の登録 (oidc/clients.ts) と、管理用の /auth モジュール
 // oidc_client・oidc_keys (commands.ts)。client_secret は bcrypt のハッシュだけを保存し、平文は発行時に 1 度だけ返す。

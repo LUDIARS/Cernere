@@ -1,0 +1,19 @@
+{
+  "name": "login-notification",
+  "description": "ログインなどの出来事を本人と管理者へ知らせる。security_events と notification_outbox への記録、文面、Discord とメールへの配送と再送を持つ。操作の監査ログ (operation_logs) は audit-logging が持つ。",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "(^|/)server/(?:src|tests)/notify/(?:.*/)?[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/(?:notify|security_event)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/(?:app_notify_vob_tests|live_notify_vob_tests|notify_vob_samples)\\.[^/]+$"
+    }
+  ],
+  "cardTemplate": "Summarise the \"login-notification\" domain: ログインなどの出来事を本人と管理者へ知らせる。security_events と notification_outbox への記録、文面、Discord とメールへの配送と再送を持つ。操作の監査ログ (operation_logs) は audit-logging が持つ。",
+  "rationale": "知らせる相手・文面・配送の都合で変わり、記録のための audit-logging とは責務が違う。C++ のテストは V.O.B の登録も同じファイルで確かめる。"
+}

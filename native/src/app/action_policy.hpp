@@ -1,3 +1,4 @@
+// Domain: authorization
 #pragma once
 // /auth WS の破壊的な操作と、要求する action proof の対象 (auth/action-policy.ts の resolveWsActionTarget)。
 

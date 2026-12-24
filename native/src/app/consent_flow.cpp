@@ -1,3 +1,4 @@
+// Domain: authorization
 #include "app/consent_flow.hpp"
 #include "app/auth_code.hpp"
 #include "app/command_util.hpp"

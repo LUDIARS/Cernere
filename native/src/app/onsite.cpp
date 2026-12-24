@@ -1,3 +1,4 @@
+// Domain: authentication
 #include <set>
 // Administrative registry and independent venue-registration challenges.
 #include "app/auth_code.hpp"

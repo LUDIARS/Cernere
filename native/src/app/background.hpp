@@ -1,3 +1,4 @@
+// Domain: platform-ops
 #pragma once
 // 要求の外で動かす仕事: 決まった間隔の仕事 (Periodic) と、応答を待たせない送信 (Background)。
 

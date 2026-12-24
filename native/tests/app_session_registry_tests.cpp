@@ -1,3 +1,4 @@
+// Domain: session-lifecycle
 // app/session_registry: relay の範囲 (同じ利用者・連携アカウントだけ) と送り主の除外。
 
 #include <mutex>

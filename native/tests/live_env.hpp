@@ -1,3 +1,4 @@
+// Domain: native-live-verification
 #pragma once
 // 実際の Redis / Postgres を使うテストの共通部品。必要な環境変数が無ければ 77 で終わる (ctest の skip)。
 //   CR_TEST_REDIS_URL     例: redis://127.0.0.1:6379/15 (このテストは使う DB を書き換える)

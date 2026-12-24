@@ -1,3 +1,4 @@
+// Domain: websocket-transport
 // core/ws_protocol: サブプロトコルの資格情報 (app.ts parseWsAuthProtocol) とメッセージの形。
 
 #include "core/ws_protocol.hpp"

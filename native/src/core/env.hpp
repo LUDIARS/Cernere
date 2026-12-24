@@ -1,3 +1,4 @@
+// Domain: configuration-secrets
 #pragma once
 // 環境変数の読み出し (server/src/config.ts の env / envBool と同じ規則)。
 // テストから差し替えられるよう、読み出し元を EnvSource として渡す。

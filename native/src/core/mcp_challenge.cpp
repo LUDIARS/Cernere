@@ -1,3 +1,4 @@
+// Domain: mcp-oauth
 #include "core/mcp_challenge.hpp"
 
 #include <memory>

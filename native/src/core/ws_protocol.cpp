@@ -1,3 +1,4 @@
+// Domain: websocket-transport
 #include "core/ws_protocol.hpp"
 
 #include "lapilli/text.hpp"

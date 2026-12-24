@@ -1,3 +1,4 @@
+// Domain: authentication
 #pragma once
 #include "lapilli/json.hpp"
 #include <cstdint>

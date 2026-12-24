@@ -1,3 +1,4 @@
+// Domain: authorization
 #pragma once
 #include "app/auth_http.hpp"
 #include "app/dispatch.hpp"

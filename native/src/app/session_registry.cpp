@@ -1,3 +1,4 @@
+// Domain: session-lifecycle
 #include "app/session_registry.hpp"
 
 namespace cr::app {

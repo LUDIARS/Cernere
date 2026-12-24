@@ -105,7 +105,7 @@ const sharing = [
   return { key, declaration, source: from && { user_data: { columns: from.columns }, data_sharing: from.dataSharing }, errors: result.ok ? [] : result.errors };
 });
 
-print("parity_samples", "parity_samples.mjs", {
+print("parity_samples", "parity_samples.mjs", "native-live-verification", {
   definitions, policies,
   allowed, targets: targets.map((target) => ({ target, ok: isOriginAllowed(target, allowed) })),
   origins: origins.map((value) => ({ value, ok: isCompositeOrigin(value, "svc"), test: isCompositeOrigin(value, "cernere-test", true), other: isCompositeOrigin(value, "svc", true) })),

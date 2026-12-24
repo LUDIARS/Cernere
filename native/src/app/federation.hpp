@@ -1,3 +1,4 @@
+// Domain: account-federation
 #pragma once
 // アカウント連携の参照 (server/src/federation/subject.ts と policy.ts の pickServiceSubject)。
 

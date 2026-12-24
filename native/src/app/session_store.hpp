@@ -1,3 +1,4 @@
+// Domain: session-lifecycle
 #pragma once
 // Redis 上のセッションと利用者の状態 (server/src/redis.ts)。JSON の形は Node 版と同じなので、
 // 並行稼働中は Node 版と C++ 版が互いのセッションを読める。

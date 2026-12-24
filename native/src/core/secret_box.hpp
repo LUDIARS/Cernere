@@ -1,3 +1,4 @@
+// Domain: authentication
 #pragma once
 // secret-box (server/src/lib/crypto/secret-box.ts) — DB に置く機密値 (TOTP 秘密鍵・旧 launch credential 等) の
 // 保存時暗号化。AES-256-GCM、形は Node 版と同じ "v1:<iv_b64url>:<tag_b64url>:<ct_b64url>" (iv 12 バイト・tag 16 バイト)。

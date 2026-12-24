@@ -1,3 +1,4 @@
+// Domain: workload-authority
 // workload の権限を端から端まで (実際の Postgres / Redis、127.0.0.1 の TLS の待受)。
 // server/tests/workload/ の admin・authority・http・listener の振る舞いを移した。
 

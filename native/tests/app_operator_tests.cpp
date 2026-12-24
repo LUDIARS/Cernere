@@ -1,3 +1,4 @@
+// Domain: platform-ops
 // 運用の道具の、DB に触れない部分。server/tests/scripts/・server/tests/project/vault-*.test.ts の振る舞いを移した。
 
 #include <cstdlib>

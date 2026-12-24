@@ -1,3 +1,4 @@
+// Domain: authentication
 // app/mfa の外部に繋がない部分: TOTP (RFC 6238 の SHA-1 の値)、provisioning URI・mfaSnapshot (Node 22 の結果と一致)、
 // 要素の一覧、parseMfaInput。
 

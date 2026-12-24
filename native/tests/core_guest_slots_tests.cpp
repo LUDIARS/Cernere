@@ -1,3 +1,4 @@
+// Domain: websocket-transport
 // core/guest_slots: ws/guest-limits.ts と同じ上限。
 
 #include "core/guest_slots.hpp"

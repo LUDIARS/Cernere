@@ -1,3 +1,4 @@
+// Domain: authentication
 #include "app/service.hpp"
 #include "app/auth_code.hpp"
 #include "app/federation.hpp"

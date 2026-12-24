@@ -65,4 +65,4 @@ for (const [event, payload, status = null] of [["ping", {}], ["push", created], 
 
 const pair = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwt = app.createAppJwt("123", pair.privateKey.export({ format: "pem", type: "pkcs8" }), 1000).split(".").slice(0, 2).join(".");
-print("glab_samples", "glab_samples.mjs", { now: NOW, configs, transitions, reconciles, operations, secret, body, signatures, webhooks, jwt });
+print("glab_samples", "glab_samples.mjs", "glab-membership", { now: NOW, configs, transitions, reconciles, operations, secret, body, signatures, webhooks, jwt });

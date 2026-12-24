@@ -18,6 +18,9 @@
     },
     {
       "namePattern": "[Rr][Ee][Ll][Aa][Yy][Ee][Dd]"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/(?:managed_relay)\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"message-relay\" domain: Cross-session/cross-device message relay: broadcast, per-user, and per-session targets, restricted to same-user sessions by default.",

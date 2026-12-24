@@ -1,3 +1,4 @@
+// Domain: organization-management
 #pragma once
 inline constexpr char org_samples[] = R"org(
 [{"actor":"owner","additions":[{"role":"owner","error":""},{"role":"admin","error":""},{"role":"maintainer","error":""},{"role":"leader","error":""},{"role":"member","error":""},{"role":"unknown","error":"Unknown organization role: unknown"}]}

@@ -1,3 +1,4 @@
+// Domain: websocket-transport
 #include "core/guest_slots.hpp"
 
 namespace cr::core {

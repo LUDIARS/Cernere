@@ -1,3 +1,4 @@
+// Domain: session-lifecycle
 #include "app/http_routes.hpp"
 
 #include <algorithm>

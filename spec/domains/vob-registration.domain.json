@@ -1,0 +1,19 @@
+{
+  "name": "vob-registration",
+  "description": "V.O.B の Discord からの登録。slash command の受け口と署名の検査、本人確認の登録リンク、承認の期間、管理者への知らせ、Discord Bot の設定を持つ。",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "(^|/)server/(?:src|tests)/vob/(?:.*/)?[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/(?:vob|vob_settings)\\.[^/]+$"
+    }
+  ],
+  "cardTemplate": "Summarise the \"vob-registration\" domain: V.O.B の Discord からの登録。slash command の受け口と署名の検査、本人確認の登録リンク、承認の期間、管理者への知らせ、Discord Bot の設定を持つ。",
+  "specRefs": [
+    "spec/feature/vob-discord-registration.md"
+  ],
+  "rationale": "V.O.B に固有の入口で、一般の登録 (authentication) から分けて扱う。"
+}

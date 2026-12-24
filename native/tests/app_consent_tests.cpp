@@ -1,3 +1,4 @@
+// Domain: authorization
 #include "schema_samples.hpp"
 #include "app/project_schema.hpp"
 #include "app/signup_fields.hpp"

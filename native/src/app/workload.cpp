@@ -1,3 +1,4 @@
+// Domain: workload-authority
 #include "app/workload.hpp"
 
 #include <algorithm>

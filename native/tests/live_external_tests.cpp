@@ -1,3 +1,4 @@
+// Domain: authentication
 // 外部の本人確認を端から端まで (実際の Postgres / Redis、127.0.0.1 の C++ サーバ、外の相手だけは決めた応答):
 // アカウント連携の開始と callback、企業接続の管理とセッション。
 // server/tests/auth/{oauth-link,oauth-state} の振る舞いを移した。Cloudflare Access の assertion だけのログインは無い (PORTING.md §4)。

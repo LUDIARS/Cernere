@@ -27,6 +27,18 @@
     },
     {
       "namePattern": "[Ii][Dd][Ee][Mm][Pp][Oo][Tt][Ee][Nn][Tt]"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/(?:migrate_main)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/io/migrate\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/core/(?:sql_split)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/(?:core_sql_split_tests|live_pg_tests)\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"persistence-migration\" domain: Drizzle ORM schema, DB connection, and numbered idempotent SQL migrations with the no-DROP / logical-delete rules.",

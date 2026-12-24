@@ -1,3 +1,4 @@
+// Domain: authentication
 #pragma once
 // 外部の本人確認のテストで共有するもの: Node 版の値と、決めた応答だけを返す通信の代わり。
 

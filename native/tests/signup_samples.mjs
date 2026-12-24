@@ -43,5 +43,5 @@ const records = [
 const data = {definition:{signup_fields: declaration, user_data:{columns}}, seen,
   fields:requirement.fields, missing:requirement.missingRequired, optional:requirement.optionalUnfilled, records};
 writeFileSync(new URL('signup_samples.hpp', import.meta.url),
-  '// Generated with signup_samples.mjs\n#pragma once\ninline constexpr char signup_samples[] = R"signup(' +
+  '// Domain: signup-fields\n// Generated with signup_samples.mjs\n#pragma once\ninline constexpr char signup_samples[] = R"signup(' +
   JSON.stringify(data, null, 2) + ')signup";\n');

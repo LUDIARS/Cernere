@@ -1,3 +1,4 @@
+// Domain: mcp-oauth
 #pragma once
 // MCP の認可 (server/src/mcp-oauth/): connector・端末・grant・token と、その /auth モジュール。
 //

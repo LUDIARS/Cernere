@@ -1,3 +1,4 @@
+// Domain: persistence-migration
 #pragma once
 // migration の SQL の分割と冪等スキップ判定 (server/src/db/migration-files.ts の移植。規則は同じ)。
 

@@ -1,3 +1,4 @@
+// Domain: authorization
 #include "app/consent.hpp"
 #include "app/command_util.hpp"
 #include "lapilli/text.hpp"

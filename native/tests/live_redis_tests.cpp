@@ -1,3 +1,4 @@
+// Domain: session-lifecycle
 // io/redis を実際の Redis で: RESP の往復・SET EX / NX / GETDEL / EVAL・レート制限の Lua・URL。
 
 #include <chrono>

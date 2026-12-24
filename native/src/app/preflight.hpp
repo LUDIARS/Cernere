@@ -1,3 +1,4 @@
+// Domain: platform-ops
 #pragma once
 // 起動の前の点検 (cernere-server --check)。DB も Redis も読むだけで、待ち受けもしない。
 // 動いている Node 版の隣で、同じ設定のまま何度でも流せる。値は出さず、使えるかどうかだけを出す。

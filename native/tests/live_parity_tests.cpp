@@ -1,3 +1,4 @@
+// Domain: native-live-verification
 // Node 版の vitest のうち、ほかのテストに対応の無かった振る舞い。判定は parity_samples (Node の答え) と照合し、
 // 委任・upload・顔の同意・連携の権限は実際の Postgres / Redis とソケット越しに確かめる。
 

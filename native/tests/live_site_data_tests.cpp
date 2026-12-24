@@ -1,3 +1,4 @@
+// Domain: site-data-transfer
 // 拠点の間のデータ移行の道具を、実際の Postgres と pg_dump / pg_restore で動かす。試験用に作った DB だけを使う。
 
 #include <cstdlib>

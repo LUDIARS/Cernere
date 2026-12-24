@@ -1,3 +1,4 @@
+// Domain: authentication
 // core/jwt: HS256 の発行・検証と、用途ごとの形の検査 (auth/jwt.ts)。
 // golden は Node 22 + jsonwebtoken 9 で作ったトークン (iat を固定) と一致すること。
 

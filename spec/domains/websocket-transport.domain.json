@@ -27,6 +27,15 @@
     },
     {
       "pathPattern": "(^|/)server/tests/ws/(?:.*/)?[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/(?:command_util|dispatch)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/core/(?:guest_slots|ws_protocol)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/(?:core_(?:guest_slots|ws_protocol)_tests|live_ws_tests)\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"websocket-transport\" domain: WebSocket upgrade, connection handling, ping/pong liveness (30s/10s), and the module_request/module_response/error message protocol dispatch.",

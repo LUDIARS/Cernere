@@ -1,3 +1,4 @@
+// Domain: enterprise-authentication
 #include "app/enterprise_policy.hpp"
 
 #include <algorithm>

@@ -1,3 +1,4 @@
+// Domain: authentication
 // Identity metadata only. No biometric material crosses these routes.
 #include "app/identity.hpp"
 #include "app/auth_code.hpp"

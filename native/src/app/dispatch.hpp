@@ -1,3 +1,4 @@
+// Domain: websocket-transport
 #pragma once
 // /auth WS の module_request の分配 (server/src/commands.ts dispatch)。
 //

@@ -1,3 +1,4 @@
+// Domain: authorization
 #include "app/action_policy.hpp"
 
 #include <array>

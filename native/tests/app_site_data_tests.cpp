@@ -1,3 +1,4 @@
+// Domain: site-data-transfer
 // 拠点の間のデータ移行の道具。DB と pg_dump は差し替える。server/tests/site-data/ の振る舞いを移した。
 
 #include <cstdlib>

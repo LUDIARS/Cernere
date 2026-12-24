@@ -30,6 +30,15 @@
     },
     {
       "namePattern": "[Oo][Ii][Dd][Cc]|[Jj][Ww][Kk][Ss]|[Ss][Ii][Gg][Nn][Ii][Nn][Gg][Kk][Ee][Yy]"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/(?:oidc|oidc_clients|oidc_http|oidc_keys|oidc_scopes)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/core/(?:rsa)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/(?:app_oidc_tests|live_oidc_tests|oidc_samples)\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"oidc-provider\" domain: Cernere を IdP とする OpenID Connect プロバイダ。認可コード発行、トークン交換、approve/deny、userinfo、外部 RP 向けエンドポイントと OIDC クライアント管理。"

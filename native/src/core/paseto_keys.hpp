@@ -1,3 +1,4 @@
+// Domain: authentication
 #pragma once
 // PASETO の鍵 (auth/paseto.ts の loadKeys / getPublicKeys / signPasetoClaims / signProjectToken / verifyPasetoClaims)。
 //

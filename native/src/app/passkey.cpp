@@ -1,3 +1,4 @@
+// Domain: authentication
 #include "app/federation_http.hpp"
 #include "app/device_proof.hpp"
 #include "app/onsite.hpp"

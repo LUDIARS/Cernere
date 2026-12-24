@@ -1,3 +1,4 @@
+// Domain: authentication
 #pragma once
 // bcrypt — server が使う bcryptjs 3.x の hash / compare と同じ結果 (oidc/clients.ts・auth/mfa-settings.ts・
 // http/auth-handler.ts。コストは 12)。

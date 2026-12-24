@@ -1,3 +1,4 @@
+// Domain: authentication
 #pragma once
 #include "app/mfa.hpp"
 // HTTP の認証 API (server/src/http/auth-handler.ts の handleAuthRoute と app.ts の classifyError / jsonResponse)。

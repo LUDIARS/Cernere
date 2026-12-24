@@ -1,3 +1,4 @@
+// Domain: authentication
 #pragma once
 #include "app/user_session.hpp"
 
