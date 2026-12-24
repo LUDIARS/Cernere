@@ -20,6 +20,7 @@ import { resolveWsActionTarget } from "../auth/action-policy.js";
 import { actionProofStore, wsActionBinding } from "../auth/action-proof.js";
 import { GUEST_LIMITS, guestSlots } from "./guest-limits.js";
 import { config } from "../config.js";
+import { isDatabaseError } from "../error.js";
 
 const PING_INTERVAL_MS = 30_000;
 
@@ -232,7 +233,8 @@ export async function handleWsMessage(
       })}`);
     } catch (err) {
       const message = (err as Error).message;
-      send(ws, { type: "error", code: "command_error", message });
+      // DB の例外は文言を出さない。業務エラーの文言はそのまま返す。
+      send(ws, { type: "error", code: "command_error", message: isDatabaseError(err) ? "Command failed" : message });
       console.log(`[action] ${JSON.stringify({
         ts: new Date().toISOString(),
         userId: data.userId, sessionId: data.sessionId,

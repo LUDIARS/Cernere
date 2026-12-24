@@ -211,7 +211,8 @@ void WsSession::handle_module_request(const core::ws::ClientMessage& msg) {
 		send(core::ws::module_response(msg.module, msg.action, std::move(result)));
 		action_log("ok", std::nullopt);
 	} catch (const std::exception& e) {
-		send(core::ws::error_message("command_error", e.what()));
+		// DB / Redis の例外は文言を出さない。業務エラーの文言はそのまま返す。
+		send(core::ws::error_message("command_error", is_storage_failure(e) ? "Command failed" : e.what()));
 		action_log("error", std::string(e.what()));
 	}
 }

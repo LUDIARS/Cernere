@@ -557,6 +557,14 @@ LAPILLI_TEST("ces_ token は期限を延ばさずに入れ替わり、古いほ�
 	const auto ttl = w.redis.command({"TTL", key}).integer;
 	LAPILLI_CHECK(ttl <= expires - now + 1 && ttl >= expires - now - 1);
 	LAPILLI_CHECK(project_command("verify", with_token(first)) == first.at("session"));
+	{
+		// 保存先に届かないときは、資格の誤りと違う答えにする。
+		auto& w = world();
+		cr::io::Redis unreachable(cr::io::parse_redis_url("redis://127.0.0.1:1", std::nullopt));
+		app::ProjectCommandContext ctx{hub, w.db, w.config, w.projects, unreachable, &w.external};
+		LAPILLI_CHECK_EQ(refusal([&] { w.project_dispatcher.dispatch(ctx, "enterprise", "verify", with_token(first)); }),
+		                 std::string("503 Enterprise session is temporarily unavailable"));
+	}
 	std::string keys;
 	for (const auto& [name, value] : first.at("session").items()) keys += name + " ";
 	LAPILLI_CHECK_EQ(keys, std::string("userId projectKey organizationId organizationRole authTime amr expiresAt "));

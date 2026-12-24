@@ -58,6 +58,8 @@ struct ClassifiedError {
 	std::string code;
 };
 
+/** DB か Redis の例外か。文言に SQL や利用者の入力を含みうるので、利用者へは返さない。 */
+bool is_storage_failure(const std::exception& err);
 /** classifyError: AppError は自分の status (表に無い status は 500)、DB の例外は 500 + 固定文言、それ以外は文言で分ける。 */
 ClassifiedError classify_error(const std::exception& err, bool is_development);
 

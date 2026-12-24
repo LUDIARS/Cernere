@@ -36,3 +36,12 @@ export class AppError extends Error {
   /** 依存する鍵 / 外部サービスが未設定・到達不能で fail closed するとき。 */
   static serviceUnavailable(msg: string) { return new AppError(503, msg); }
 }
+
+/** drizzle のクエリ失敗 (DrizzleQueryError) か、pg の SQLSTATE を持つ例外か。 */
+export function isDatabaseError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === "DrizzleQueryError" || err.message.startsWith("Failed query")) return true;
+  const sqlState = (value: unknown) =>
+    typeof (value as { code?: unknown })?.code === "string" && /^[0-9A-Z]{5}$/.test((value as { code: string }).code);
+  return sqlState(err) || sqlState((err as { cause?: unknown }).cause);
+}

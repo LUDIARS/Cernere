@@ -268,7 +268,14 @@ void register_project_commands(ProjectDispatcher& d) {
 			} catch (const AppError&) {
 				rejected();
 				throw;
-			} catch (const std::exception&) {
+			} catch (const std::exception& e) {
+				// 障害は資格の誤りと分ける。呼ぶ側は、手元のセッションを捨てずにやり直せる。
+				if (is_storage_failure(e)) {
+					Json failed = record;
+					failed["error"] = "enterprise session storage is unavailable";
+					log_auth_event("enterprise.session.failed", failed);
+					throw AppError(503, "Enterprise session is temporarily unavailable", "enterprise_unavailable");
+				}
 				rejected();
 				throw AppError(401, "Enterprise authorization could not be verified");
 			}

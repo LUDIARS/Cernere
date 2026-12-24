@@ -17,4 +17,9 @@ describe("project command public errors", () => {
     expect(publicProjectCommandError("profile", new Error("missing user")))
       .toBe("missing user");
   });
+
+  it("does not reflect the text of a database error", () => {
+    const error = Object.assign(new Error("detail from the database"), { code: "23505" });
+    expect(publicProjectCommandError("profile", error)).toBe("Project command failed");
+  });
 });

@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("uWebSockets.js", () => ({ default: { App: vi.fn(), SSLApp: vi.fn() } }));
 
-const { classifyError, isDatabaseError } = await import("../../src/app.js");
-const { AppError } = await import("../../src/error.js");
+const { classifyError } = await import("../../src/app.js");
+const { AppError, isDatabaseError } = await import("../../src/error.js");
 
 describe("classifyError", () => {
   it("never returns a database error's message, even when the input smuggles a 4xx keyword", () => {
@@ -26,5 +26,13 @@ describe("classifyError", () => {
     expect(classifyError(new Error("Unauthorized: passkey not registered")).status).toBe("401 Unauthorized");
     expect(isDatabaseError(new Error("Unauthorized"))).toBe(false);
     expect(isDatabaseError(Object.assign(new Error("x"), { code: "ENOENT" }))).toBe(false);
+  });
+
+  it("returns the status that the error carries", () => {
+    expect(classifyError(AppError.withCode(410, "login_method_retired", "retired")))
+      .toEqual({ status: "410 Gone", message: "retired", code: "login_method_retired" });
+    expect(classifyError(new AppError(413, "Request body too large"))).toEqual({ status: "413 Payload Too Large", message: "Request body too large" });
+    expect(classifyError(new AppError(502, "upstream detail"))).toMatchObject({ status: "502 Bad Gateway", message: "Internal server error" });
+    expect(classifyError(new AppError(418, "teapot")).status).toBe("500 Internal Server Error");
   });
 });
