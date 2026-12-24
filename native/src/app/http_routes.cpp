@@ -54,6 +54,11 @@ Response handle_http(const Config& config, const Request& request) {
 		body["timestamp"] = core::to_iso8601(core::now_ms());
 		return json_response(config, 200, body);
 	}
+	// サービスをまたいで同じ形の生存の確認 (AIFormat RULE_SRE §2)。service は起動定義の code。/health は今までの呼び出し元のために残す。
+	// 公開面 (frontend の中継) には出さない。
+	if (request.method == "GET" && request.path == "/api/health") {
+		return json_response(config, 200, Json{{"ok", true}, {"service", "cernere"}, {"version", config.version}});
+	}
 	return json_response(config, 404, Json{{"error", "Not found"}});
 }
 
