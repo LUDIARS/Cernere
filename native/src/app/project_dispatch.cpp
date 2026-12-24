@@ -23,7 +23,7 @@ Json ProjectDispatcher::dispatch(ProjectCommandContext& ctx, const std::string& 
                                  const Json& payload) const {
 	const std::string name = module + "." + action;
 	if (const auto it = handlers_.find(name); it != handlers_.end()) return it->second(ctx, payload);
-	throw AppError(400, "Unknown command: " + name + " (project: " + ctx.project_key + ")");
+	throw AppError(400, "Unknown command: " + name + " (project: " + ctx.project_key + ")", "unknown_command");
 }
 
 bool is_current_project_credential(io::Database& db, const std::string& client_id, const std::string& project_key,
@@ -69,6 +69,21 @@ std::optional<ProjectClaims> resolve_project_auth(io::Database& db, const Config
 	auto c = verify_project_token_claims(config, *token, now_secs);
 	if (!c || !is_current_project_credential(db, c->client_id, c->project_key, c->credential_generation)) return std::nullopt;
 	return c;
+}
+
+ProjectCommandFailure classify_project_failure(const std::exception& error) {
+	if (is_storage_failure(error)) return {"unavailable", true};
+	const auto* app = dynamic_cast<const AppError*>(&error);
+	if (app == nullptr) return {"internal", false};
+	const int status = app->status();
+	const bool retryable = status == 429 || status == 502 || status == 503;
+	if (!app->code().empty()) return {app->code(), retryable};
+	static const std::map<int, std::string> names{{400, "invalid_request"}, {401, "unauthenticated"}, {403, "forbidden"},
+	                                              {404, "not_found"}, {409, "conflict"}, {410, "gone"},
+	                                              {413, "too_large"}, {422, "unprocessable"}, {429, "rate_limited"},
+	                                              {501, "not_implemented"}, {502, "upstream_failed"}, {503, "unavailable"}};
+	const auto name = names.find(status);
+	return {name == names.end() ? "internal" : name->second, retryable};
 }
 
 std::string public_project_command_error(const std::string& module, const std::exception& error) {

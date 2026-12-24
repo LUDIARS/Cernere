@@ -10,14 +10,14 @@
  * プロトコル:
  *   C→S: { type: "module_request", module, action, payload }
  *   S→C: { type: "module_response", module, action, payload }
- *   S→C: { type: "error", code, message }
+ *   S→C: { type: "error", code, message, error: { code, retryable } }
  */
 
 import type uWS from "uWebSockets.js";
 import { isCurrentProjectCredential } from "../project/project-credential-state.js";
 import { verifyProjectToken, type ProjectJwtClaims } from "../auth/jwt.js";
 import { logProjectWsConnect, logProjectWsDisconnect } from "../logging/auth-logger.js";
-import { publicProjectCommandError } from "./project-errors.js";
+import { classifyProjectFailure, publicProjectCommandError } from "./project-errors.js";
 import { addConnection, removeConnection } from "./project-registry.js";
 
 export interface ProjectWsUserData {
@@ -192,6 +192,7 @@ export async function handleProjectWsMessage(
         request_id: msg.request_id,
         code: "command_error",
         message: publicProjectCommandError(msg.module, err),
+        error: classifyProjectFailure(err),
         module: msg.module,
         action: msg.action,
       });

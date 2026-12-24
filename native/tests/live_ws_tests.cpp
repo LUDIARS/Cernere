@@ -1000,9 +1000,12 @@ LAPILLI_TEST("/ws/project: token checks, connected, request_id, verify_token, er
 	LAPILLI_CHECK(r["request_id"] == 7);
 	LAPILLI_CHECK_EQ(r["code"].get<std::string>(), std::string("command_error"));
 	LAPILLI_CHECK_EQ(r["message"].get<std::string>(), std::string("Missing or invalid field: token"));
+	LAPILLI_CHECK((r["error"] == Json{{"code", "invalid_request"}, {"retryable", false}}));
 	LAPILLI_CHECK_EQ(r["module"].get<std::string>(), std::string("managed_project"));
 	p.send(Json{{"type", "module_request"}, {"module", "nope"}, {"action", "x"}});
-	LAPILLI_CHECK_EQ(p.read_skip_ping()["message"].get<std::string>(), std::string("Unknown command: nope.x (project: livews-proj)"));
+	r = p.read_skip_ping();
+	LAPILLI_CHECK_EQ(r["message"].get<std::string>(), std::string("Unknown command: nope.x (project: livews-proj)"));
+	LAPILLI_CHECK((r["error"] == Json{{"code", "unknown_command"}, {"retryable", false}}));
 	p.send(Json{{"type", "module_request"}, {"module", "voluptas_survey"}, {"action", "get_response"}});
 	LAPILLI_CHECK_EQ(p.read_skip_ping()["message"].get<std::string>(), std::string("Voluptas survey command failed"));
 	LAPILLI_CHECK(request(p,"managed_project","update_schema",Json{{"key","other"}}).at("message")=="project key mismatch");

@@ -225,6 +225,18 @@ EducationLabのproject credential自体は固定配布せず、Excubitorがspawn
 REST はステータスコードを `400 / 401 / 403 / 404 / 429 / 500` で返す ([server/src/app.ts](../../server/src/app.ts) の `classifyError`)。
 WS は `{ type:"error", code, message, request_id? }` で返し、致命的エラーは `ws.end(4xxx, reason)` で切断する。
 
+`/ws/project` の失敗には `error: { code, retryable }` も載せる。呼ぶ側は `message` ではなくこれで分ける。外側の `code` は `command_error` のまま。
+
+| `error.code` | `retryable` | 条件 |
+|---|---|---|
+| `unknown_command` | `false` | 知らない操作 |
+| `invalid_request`、`unauthenticated`、`forbidden`、`not_found`、`conflict`、`gone`、`too_large`、`unprocessable`、`not_implemented` | `false` | 要求か資格を直さないと通らない |
+| `rate_limited`、`upstream_failed`、`unavailable` | `true` | 時間を置けば通りうる。DB か Redis の障害は `unavailable` |
+| `internal` | `false` | 上のどれでもない |
+
+操作が決めた番号 (`enterprise_unavailable` など) があれば、それを `error.code` に入れる。
+`retryable` は、副作用が起きていないことを保証しない。書き込みは、読み直してから送り直す。
+
 ## ping/pong タイムアウト
 
 | 経路 | 間隔 | timeout 動作 |

@@ -109,6 +109,8 @@ void ProjectWsSession::handle_text(const std::string& text) {
 		add_request_id(reply);
 		reply["code"] = "command_error";
 		reply["message"] = public_project_command_error(module, e);
+		const auto failure = classify_project_failure(e);
+		reply["error"] = Json{{"code", failure.code}, {"retryable", failure.retryable}};
 		reply["module"] = module;
 		reply["action"] = action;
 		send(reply);
