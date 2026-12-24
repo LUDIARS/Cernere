@@ -9,6 +9,7 @@
 #include "lapilli/text.hpp"
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <regex>
 
 namespace cr::app {
@@ -222,29 +223,51 @@ Json list(const Storage &s, io::Database &db, const Json &p) {
 			throw AppError(400, "Column \"" + k + "\" is not declared by project \"" + s.key + "\"");
 		return "d." + column(k, true);
 	};
+	io::PgParams args;
+	// 拒否はサービスに見せている利用者の番号で見る。主のアカウントでは見ない。
+	auto is_refused = [&](const std::string &category) {
+		args.push_back(s.key);
+		auto service = "$" + std::to_string(args.size());
+		args.push_back(category);
+		return "EXISTS(SELECT 1 FROM user_data_optouts o WHERE o.user_id=d.user_id AND o.service_id=" + service +
+		       " AND o.category_key=$" + std::to_string(args.size()) + ")";
+	};
+	// 列の module を利用者が断っているか。module の無い列は空。
+	std::map<std::string, std::string> refused_modules;
+	auto module_refused = [&](const std::string &k) -> std::string {
+		auto module = str(s.columns.at(k), "module");
+		if (module.empty())
+			return {};
+		auto known = refused_modules.find(module);
+		if (known == refused_modules.end())
+			known = refused_modules.emplace(module, is_refused("module:" + module)).first;
+		return known->second;
+	};
 	Names projection{"d.user_id", "u.display_name"};
 	for (auto &k : cols) {
 		declared(k);
 		if (k == "userId" || k == "displayName")
 			throw AppError(400, "Invalid column name: " + k);
-		projection.push_back(project(s, k, true));
+		auto refused = module_refused(k);
+		auto value = project(s, k, true);
+		projection.push_back(refused.empty() ? value : "CASE WHEN " + refused + " THEN NULL ELSE " + value + " END");
 	}
-	io::PgParams args;
 	for (auto &c : claims) {
 		if ((c != "discord_id" && c != "discord_username") || !contains(s.claims, c))
 			throw AppError(403, "Identity claim \"" + c + "\" is not declared by project \"" + s.key + "\"");
-		// Always apply the opt-out to the service-facing subject, not to its primary account.
-		args.push_back(s.key);
-		auto project_param = "$" + std::to_string(args.size());
-		args.push_back("consent:identity_claim." + c);
-		projection.push_back(
-		    "CASE WHEN EXISTS(SELECT 1 FROM user_data_optouts o WHERE o.user_id=d.user_id AND o.service_id=" +
-		    project_param + " AND o.category_key=$" + std::to_string(args.size()) + ") THEN NULL ELSE u." +
-		    column(c, true) + " END");
+		projection.push_back("CASE WHEN " + is_refused("consent:identity_claim." + c) + " THEN NULL ELSE u." +
+		                     column(c, true) + " END");
 	}
 	std::string filter;
+	// 断った module の列で絞ったときは、その人を結果に入れない (値の有無が条件から分からないように)。
+	auto skip_refused = [&](const std::string &k) {
+		if (auto refused = module_refused(k); !refused.empty())
+			filter += " AND NOT " + refused;
+	};
 	for (auto &[k, v] : where.items()) {
-		filter += " AND " + declared(k);
+		auto name = declared(k);
+		skip_refused(k);
+		filter += " AND " + name;
 		if (v.is_null())
 			filter += " IS NULL";
 		else {
@@ -256,6 +279,7 @@ Json list(const Storage &s, io::Database &db, const Json &p) {
 		auto k = str(at, "column"), name = declared(k);
 		if (str(s.columns.at(k), "type") != "timestamp")
 			throw AppError(400, "activeAt requires a timestamp column, got \"" + k + "\"");
+		skip_refused(k);
 		std::string stamp = "now()";
 		if (at.contains("at")) {
 			args.push_back(str(at, "at"));

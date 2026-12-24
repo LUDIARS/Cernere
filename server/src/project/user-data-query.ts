@@ -42,7 +42,7 @@ export interface ListUserDataInput {
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 1000;
 
-type ActiveColumns = Record<string, { type: string; _deleted?: boolean }>;
+type ActiveColumns = Record<string, { type: string; module?: string; _deleted?: boolean }>;
 
 /**
  * managed_projects を 1 回だけ引き、宣言済みの有効列と storage 表名を返す。
@@ -106,8 +106,28 @@ export async function listUserData(
   const params: Array<string | number | boolean> = [];
   const conditions: string[] = [];
 
+  // 列の module を利用者が断っているか (native/src/app/project_data.cpp の list と同じ)。module の無い列は null。
+  const refusedModules = new Map<string, string>();
+  const moduleRefused = (column: string): string | null => {
+    const module = active[column].module;
+    if (!module) return null;
+    let sql = refusedModules.get(module);
+    if (!sql) {
+      params.push(projectKey, `module:${module}`);
+      sql = `EXISTS(SELECT 1 FROM user_data_optouts o WHERE o.user_id = d.user_id AND o.service_id = $${params.length - 1} AND o.category_key = $${params.length})`;
+      refusedModules.set(module, sql);
+    }
+    return sql;
+  };
+  // 断った module の列で絞ったときは、その人を結果に入れない (値の有無が条件から分からないように)。
+  const skipRefused = (column: string): void => {
+    const refused = moduleRefused(column);
+    if (refused) conditions.push(`NOT ${refused}`);
+  };
+
   for (const [column, value] of Object.entries(input.where ?? {})) {
     assertDeclared(column, active, projectKey);
+    skipRefused(column);
     if (value === null) {
       conditions.push(`d."${column}" IS NULL`);
     } else {
@@ -122,6 +142,7 @@ export async function listUserData(
     if (active[column].type !== "timestamp") {
       throw AppError.badRequest(`activeAt requires a timestamp column, got "${column}"`);
     }
+    skipRefused(column);
     if (at) {
       params.push(at);
       conditions.push(`(d."${column}" IS NULL OR d."${column}" > $${params.length}::timestamptz)`);
@@ -135,7 +156,10 @@ export async function listUserData(
   const projected = [
     `d.user_id AS "userId"`,
     `u.display_name AS "displayName"`,
-    ...selectCols.map((c) => `d."${c}"`),
+    ...selectCols.map((c) => {
+      const refused = moduleRefused(c);
+      return refused ? `CASE WHEN ${refused} THEN NULL ELSE d."${c}" END AS "${c}"` : `d."${c}"`;
+    }),
     ...claims.map((c) => `u."${c}"`),
   ].join(", ");
 
