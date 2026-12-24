@@ -14,6 +14,7 @@
 #include "app/enterprise_policy.hpp"
 #include "app/oidc_scopes.hpp"
 #include "core/mcp_challenge.hpp"
+#include "core/openssl_bytes.hpp"
 #include "core/rsa.hpp"
 #include "lapilli/crypto.hpp"
 #include "lapilli/test/check.hpp"
@@ -43,7 +44,7 @@ Pkey rfc_device_key() {
 	const std::string point = *lapilli::crypto::from_hex("04dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c37725811805271a0461cdb8252d61f"
 	                                                     "1c456fa3e59ab1f45b33accf5f58389e0577b8990bb3");
 	std::unique_ptr<OSSL_PARAM_BLD, decltype(&OSSL_PARAM_BLD_free)> build(OSSL_PARAM_BLD_new(), OSSL_PARAM_BLD_free);
-	std::unique_ptr<BIGNUM, decltype(&BN_free)> scalar(BN_bin2bn(reinterpret_cast<const unsigned char*>(d.data()), 32, nullptr), BN_free);
+	std::unique_ptr<BIGNUM, decltype(&BN_free)> scalar(BN_bin2bn(core::openssl_bytes(std::string_view(d)), 32, nullptr), BN_free);
 	OSSL_PARAM_BLD_push_utf8_string(build.get(), OSSL_PKEY_PARAM_GROUP_NAME, "P-256", 0);
 	OSSL_PARAM_BLD_push_BN(build.get(), OSSL_PKEY_PARAM_PRIV_KEY, scalar.get());
 	OSSL_PARAM_BLD_push_octet_string(build.get(), OSSL_PKEY_PARAM_PUB_KEY, point.data(), point.size());
@@ -109,7 +110,7 @@ LAPILLI_TEST("RSA keys: PEM round trip, public half only, short and malformed ke
 	BIGNUM* n = nullptr;
 	LAPILLI_CHECK(EVP_PKEY_get_bn_param(small.get(), OSSL_PKEY_PARAM_RSA_N, &n) == 1);
 	std::string raw(static_cast<std::size_t>(BN_num_bytes(n)), '\0');
-	BN_bn2bin(n, reinterpret_cast<unsigned char*>(raw.data()));
+	BN_bn2bin(n, core::openssl_bytes(raw));
 	BN_free(n);
 	jwk["n"] = lapilli::crypto::base64url_encode(raw);
 	LAPILLI_CHECK(throws([&] { return core::rsa::Key::public_from_jwk(jwk); }));

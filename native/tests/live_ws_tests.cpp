@@ -278,7 +278,7 @@ LAPILLI_TEST("health and 404") {
 	LAPILLI_CHECK_EQ(h["service"].get<std::string>(), std::string("cernere"));
 	LAPILLI_CHECK_EQ(http_status(w.port, "/api/health", &body), 200);
 	const Json identity = lapilli::json::parse(body);
-	LAPILLI_CHECK_EQ(identity.size(), std::size_t(3));
+	LAPILLI_CHECK_EQ(identity.size(), std::size_t{3});
 	LAPILLI_CHECK(identity["ok"].get<bool>());
 	LAPILLI_CHECK_EQ(identity["service"].get<std::string>(), std::string("cernere"));
 	LAPILLI_CHECK_EQ(identity["version"].get<std::string>(), h["version"].get<std::string>());
@@ -602,7 +602,7 @@ LAPILLI_TEST("profile: update creates then patches, type checks, privacy, public
 	LAPILLI_CHECK(r["payload"]["ok"] == true);
 	request(c, "profile", "optout", Json{{"serviceId", "core"}, {"categoryKey", "personality"}}); // 2 回目も ok
 	r = request(c, "profile", "list_optouts");
-	LAPILLI_CHECK_EQ(r["payload"].size(), std::size_t(1));
+	LAPILLI_CHECK_EQ(r["payload"].size(), std::size_t{1});
 	LAPILLI_CHECK_EQ(r["payload"][0]["serviceId"].get<std::string>(), std::string("core"));
 	LAPILLI_CHECK(r["payload"][0]["optedOutAt"].get<std::string>().size() == 24);
 	r = request(c, "profile", "get");
@@ -639,7 +639,7 @@ LAPILLI_TEST("user: get shows role only to self and admins; email is never shown
 	LAPILLI_CHECK_EQ(error_of(request(b, "user", "get", Json::object())), std::string("userId is required"));
 
 	r = request(b, "user", "search", Json{{"query", "bo"}});
-	LAPILLI_CHECK_EQ(r["payload"].size(), std::size_t(1));
+	LAPILLI_CHECK_EQ(r["payload"].size(), std::size_t{1});
 	LAPILLI_CHECK_EQ(r["payload"][0]["id"].get<std::string>(), user_b);
 	LAPILLI_CHECK(!r["payload"][0].contains("email"));
 	LAPILLI_CHECK(request(b, "user", "search", Json{{"query", "%%"}})["payload"] == Json::array());
@@ -683,7 +683,7 @@ LAPILLI_TEST("user_access: pending user applies and withdraws; admins list reque
 	LAPILLI_CHECK_EQ(error_of(request(b, "user_access", "list", nullptr)), std::string("An active administrator is required"));
 	LAPILLI_CHECK_EQ(error_of(request(b, "user_access", "apply", Json{{"purpose", "x"}})), std::string("Only accounts waiting for approval can apply"));
 	r = request(root, "user_access", "list", nullptr);
-	LAPILLI_CHECK_EQ(r["payload"]["items"].size(), std::size_t(1));
+	LAPILLI_CHECK_EQ(r["payload"]["items"].size(), std::size_t{1});
 	const Json item = r["payload"]["items"][0];
 	LAPILLI_CHECK_EQ(item["userId"].get<std::string>(), user_pending);
 	LAPILLI_CHECK_EQ(item["status"].get<std::string>(), std::string("pending"));
@@ -775,7 +775,7 @@ LAPILLI_TEST("security_event.list and device_session.list") {
 	c.connect(w.port, "/auth?token=" + w.live_token(user_c));
 	c.read();
 	Json r = request(c, "security_event", "list");
-	LAPILLI_CHECK_EQ(r["payload"]["events"].size(), std::size_t(2));
+	LAPILLI_CHECK_EQ(r["payload"]["events"].size(), std::size_t{2});
 	LAPILLI_CHECK_EQ(r["payload"]["events"][0]["kind"].get<std::string>(), std::string("access.approved"));
 	LAPILLI_CHECK_EQ(r["payload"]["events"][1]["detail"]["ip"].get<std::string>(), std::string("x"));
 	LAPILLI_CHECK_EQ(error_of(request(c, "security_event", "zzz")), std::string("Unknown security_event action"));
@@ -783,7 +783,7 @@ LAPILLI_TEST("security_event.list and device_session.list") {
 	r = request(c, "device_session", "list");
 	LAPILLI_CHECK(r["payload"]["enabled"] == false);
 	LAPILLI_CHECK(!r["payload"].contains("currentDeviceId"));
-	LAPILLI_CHECK_EQ(r["payload"]["devices"].size(), std::size_t(1)); // 期限切れは出ない
+	LAPILLI_CHECK_EQ(r["payload"]["devices"].size(), std::size_t{1}); // 期限切れは出ない
 	LAPILLI_CHECK_EQ(r["payload"]["devices"][0]["clientKind"].get<std::string>(), std::string("browser"));
 	LAPILLI_CHECK(error_of(request(c, "device_session", "revoke_all")) == "Action authentication required");
 	LAPILLI_CHECK_EQ(error_of(request(c, "device_session", "zzz")), std::string("Unknown device session action"));
@@ -839,9 +839,9 @@ LAPILLI_TEST("project_definition and org_project: admin writes, member visibilit
 	LAPILLI_CHECK_EQ(error_of(request(c, "org_project", "enable", Json{{"organizationId", org}, {"projectDefinitionId", "44444444-0000-4000-8000-0000000000ff"}})),
 	                 std::string("Organization or project definition not found"));
 	r = request(d, "org_project", "list", Json{{"organizationId", org}});
-	LAPILLI_CHECK_EQ(r["payload"].size(), std::size_t(1));
+	LAPILLI_CHECK_EQ(r["payload"].size(), std::size_t{1});
 	LAPILLI_CHECK_EQ(r["payload"][0]["name"].get<std::string>(), std::string("Ars 3"));
-	LAPILLI_CHECK_EQ(request(root, "org_project", "list", Json{{"organizationId", org}})["payload"].size(), std::size_t(1));
+	LAPILLI_CHECK_EQ(request(root, "org_project", "list", Json{{"organizationId", org}})["payload"].size(), std::size_t{1});
 	LAPILLI_CHECK_EQ(error_of(request(b, "org_project", "list", Json{{"organizationId", org}})), std::string("Organization not found"));
 	LAPILLI_CHECK_EQ(error_of(request(b, "org_project", "list", Json{{"organizationId", "nope"}})), std::string("Organization not found"));
 	const Json target{{"organizationId", org}, {"projectDefinitionId", def}};
@@ -1305,7 +1305,7 @@ LAPILLI_TEST("/ws/project: rotation and revocation close with 4001; token expiry
 	LAPILLI_CHECK(e.ws.reason().reason == "project token expired");
 	// 閉じた接続は登録簿から消える。
 	std::this_thread::sleep_for(std::chrono::milliseconds(100));
-	LAPILLI_CHECK_EQ(w.projects.status("livews-proj").connection_count, std::size_t(0));
+	LAPILLI_CHECK_EQ(w.projects.status("livews-proj").connection_count, std::size_t{0});
 	LAPILLI_CHECK(w.projects.status("livews-proj").last_disconnected_at_ms.has_value());
 }
 

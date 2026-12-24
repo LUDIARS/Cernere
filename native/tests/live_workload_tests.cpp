@@ -11,6 +11,7 @@
 
 #include "app/auth_http.hpp"
 #include "app/workload.hpp"
+#include "core/openssl_bytes.hpp"
 #include "live_world.hpp"
 #include "sample_data.hpp"
 
@@ -31,7 +32,7 @@ struct Certificate {
 		dir = name;
 		cert = (dir / "cert.pem").string();
 		key = (dir / "key.pem").string();
-		const std::unique_ptr<BIO, decltype(&BIO_free_all)> in(BIO_new_mem_buf(private_pem.data(), static_cast<int>(private_pem.size())), &BIO_free_all);
+		const std::unique_ptr<BIO, decltype(&BIO_free_all)> in(BIO_new_mem_buf(private_pem.data(), core::openssl_length(private_pem)), &BIO_free_all);
 		const std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> pkey(PEM_read_bio_PrivateKey(in.get(), nullptr, nullptr, nullptr), &EVP_PKEY_free);
 		const std::unique_ptr<X509, decltype(&X509_free)> x509(X509_new(), &X509_free);
 		X509_set_version(x509.get(), 2);
@@ -40,7 +41,7 @@ struct Certificate {
 		X509_gmtime_adj(X509_getm_notAfter(x509.get()), 3600);
 		X509_set_pubkey(x509.get(), pkey.get());
 		auto* subject = X509_get_subject_name(x509.get());
-		X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("localhost"), -1, -1, 0);
+		X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, core::openssl_bytes(std::string_view("localhost")), -1, -1, 0);
 		X509_set_issuer_name(x509.get(), subject);
 		if (X509_sign(x509.get(), pkey.get(), EVP_sha256()) == 0) throw std::runtime_error("self-signed certificate failed");
 		const std::unique_ptr<FILE, int (*)(FILE*)> cert_file(std::fopen(cert.c_str(), "w"), &std::fclose), key_file(std::fopen(key.c_str(), "w"), &std::fclose);
