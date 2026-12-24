@@ -11,6 +11,7 @@
 #include "app/dispatch.hpp"
 #include "app/security_event.hpp"
 #include "app/session_registry.hpp"
+#include "core/integer.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
 #include "lapilli/text.hpp"
@@ -132,7 +133,7 @@ constexpr int max_attempts = 10;
 
 void deliver_leased(const Notifier& n, const io::PgRows& rows, std::size_t i) {
 	const auto id = *rows.at(i, "id"), channel = *rows.at(i, "channel"), target = *rows.at(i, "target_ref");
-	const int attempts = std::stoi(*rows.at(i, "attempts"));
+	const int attempts = core::require_integer<int>(*rows.at(i, "attempts"));
 	std::string error;
 	bool permanent = false;
 	std::int64_t wait = 0;
@@ -277,7 +278,7 @@ std::size_t send_access_request_digest(io::Database& db, std::int64_t since_ms) 
 	const auto counts = db.query("SELECT count(*) FILTER (WHERE created_at > $1::timestamptz)::text AS fresh, count(*)::text AS open "
 	                             "FROM registration_requests WHERE state = 'open'", {core::to_iso8601(since_ms)});
 	if (counts.at(0, "fresh") == "0") return 0;
-	const Json detail{{"count", std::stoll(*counts.at(0, "open"))}};
+	const Json detail{{"count", core::require_integer<std::int64_t>(*counts.at(0, "open"))}};
 	const auto admins = db.query("SELECT id FROM users WHERE role = 'admin' AND access_status = 'active'");
 	for (const auto& admin : admins.rows) {
 		db.transaction([&](io::Database& tx) { record_security_event(tx, *admin[0], "access.requests_pending", detail); });

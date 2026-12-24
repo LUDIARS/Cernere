@@ -12,6 +12,7 @@
 #include "app/input_uuid.hpp"
 #include "app/oidc_clients.hpp"
 #include "app/site_data.hpp"
+#include "core/integer.hpp"
 #include "io/pg.hpp"
 #include "io/redis.hpp"
 #include "lapilli/text.hpp"
@@ -342,7 +343,7 @@ AdminGrant grant_admin(io::Database& db, const std::string& user_id) {
 	db.transaction([&](io::Database& tx) {
 		const auto user = tx.query("SELECT role = 'admin' AND access_status = 'active' FROM users WHERE id = $1 FOR UPDATE", {user_id});
 		if (user.empty()) throw ToolError("User " + user_id + " not found");
-		out.active_passkeys = std::stoi(*tx.query("SELECT count(*)::text FROM passkeys WHERE user_id = $1 AND revoked_at IS NULL", {user_id}).rows[0][0]);
+		out.active_passkeys = core::require_integer<int>(*tx.query("SELECT count(*)::text FROM passkeys WHERE user_id = $1 AND revoked_at IS NULL", {user_id}).rows[0][0]);
 		if (user.rows[0][0] == "t") return;
 		tx.query("UPDATE users SET role = 'admin', access_status = 'active', access_revision = access_revision + 1, access_changed_at = now(), "
 		         "auth_epoch = auth_epoch + 1, updated_at = now() WHERE id = $1",

@@ -29,6 +29,7 @@ public:
 };
 
 /** GitHub 組織への操作。App の JWT → installation token の順に認証し、token は期限の 1 分前まで使い回す。thread-safe。 */
+// Thread-safety: thread-safe。token の取り直しは 1 つずつ行う。
 class GithubOrg {
 public:
 	GithubOrg(GlabConfig::Github config, Outbound fetch) : config_(std::move(config)), fetch_(std::move(fetch)) {}

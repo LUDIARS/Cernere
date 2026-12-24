@@ -16,6 +16,7 @@
 #include "app/auth_code.hpp"
 #include "app/command_util.hpp"
 #include "core/client_ip.hpp"
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "core/time.hpp"
 #include "core/webauthn.hpp"
@@ -430,7 +431,7 @@ Verified verify(AuthDeps &d, const Json &r, const std::string &challenge, const 
 		                                                ? std::vector<std::string>{}
 		                                                : intent.at("embeddingOrigins").get<std::vector<std::string>>(),
 		                                            d.config.legacy_frame_policy};
-		auto count = core::webauthn::assertion(r, policy, *cose, std::stoll(*fields[2]));
+		auto count = core::webauthn::assertion(r, policy, *cose, core::require_integer<std::int64_t>(*fields[2]));
 		return {*fields[0], *fields[1], *fields[2], count, core::now_ms()};
 	} catch (const core::webauthn::Invalid &) {
 		if (!actor_id.empty())
@@ -473,7 +474,7 @@ Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const J
 		const auto &u = user.rows[0];
 		Json auth{{"authTime", v.time / 1000},
 		          {"authTimeMs", v.time},
-		          {"revision", std::stoll(*u[4])},
+		          {"revision", core::require_integer<std::int64_t>(*u[4])},
 		          {"amr", Json::array({"pop", "mfa"})}};
 		if (!intent.is_null()) {
 			out = Json{{"userId", v.user}, {"rootPasskeyId",v.id},
@@ -481,16 +482,16 @@ Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const J
 			           {"email", nullptr},
 			           {"role", *u[3]},
 			           {"authentication", auth},
-			           {"authEpoch", std::stoll(*u[5])}};
+			           {"authEpoch", core::require_integer<std::int64_t>(*u[5])}};
 			return;
 		}
 		TokenPair pair;
 		const bool persistent =
 		    cookies && d.config.device_sessions_enabled && p.contains("deviceSession") && p.at("deviceSession") == true;
 		if (persistent) {
-			pair = browser_device::issue(tx, d.config, ctx, v.user, v.id, auth, std::stoll(*u[5]), *cookies);
+			pair = browser_device::issue(tx, d.config, ctx, v.user, v.id, auth, core::require_integer<std::int64_t>(*u[5]), *cookies);
 		} else {
-			pair = generate_token_pair(tx, d.config, v.user, *u[3], auth, std::stoll(*u[5]), std::nullopt);
+			pair = generate_token_pair(tx, d.config, v.user, *u[3], auth, core::require_integer<std::int64_t>(*u[5]), std::nullopt);
 			tx.query("INSERT INTO refresh_sessions(auth_epoch,id,user_id,refresh_token,expires_at,authentication) "
 			         "VALUES($1,$2,$3,$4,$5,$6::jsonb)",
 			         {std::to_string(pair.auth_epoch), random_uuid(), v.user, hash_refresh_token(pair.refresh_token),

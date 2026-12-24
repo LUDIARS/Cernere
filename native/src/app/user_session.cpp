@@ -1,6 +1,7 @@
 // Domain: authentication
 #include "app/user_session.hpp"
 
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include <algorithm>
 
@@ -8,7 +9,7 @@ namespace cr::app {
 
 namespace {
 
-std::int64_t to_int(const io::PgValue& v) { return v ? std::stoll(*v) : 0; }
+std::int64_t to_int(const io::PgValue& v) { return v ? core::require_integer<std::int64_t>(*v) : 0; }
 
 std::string parse_access_status(const io::PgValue& v) {
 	if (v && (*v == "pending" || *v == "active")) return *v;

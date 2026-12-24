@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
@@ -174,14 +175,7 @@ void SessionStore::check_rate_limit(const std::string& key, std::int64_t max_req
 
 bool SessionStore::is_rate_limited(const std::string& key, std::int64_t max_requests) {
 	const auto raw = redis_.get("ratelimit:" + key);
-	std::int64_t count = 0;
-	if (raw) {
-		try {
-			count = std::stoll(*raw);
-		} catch (const std::exception&) {
-			count = 0;
-		}
-	}
+	const std::int64_t count = raw ? core::parse_integer<std::int64_t>(*raw).value_or(0) : 0;
 	return count >= max_requests;
 }
 

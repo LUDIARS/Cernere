@@ -21,6 +21,7 @@ inline const Json& external_data() {
 }
 
 /** URL ごとに決めた応答を返す。決めていない宛先は通信の失敗。送った要求を残す。 */
+// Thread-safety: thread-safe。決めた応答の関数は lock の外で呼ぶ。
 class FakeNetwork {
 public:
 	using Handler = std::function<app::OutboundResponse(const app::OutboundRequest&)>;

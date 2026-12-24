@@ -2,6 +2,7 @@
 // 外部の本人確認の、DB と Redis に触れない部分。正解は Node 版の値 (tests/external_samples.mjs)。
 
 #include <atomic>
+#include <concepts>
 #include <thread>
 
 #include "app/enterprise_session.hpp"
@@ -30,7 +31,7 @@ app::OutboundResponse respond(const Json& sample) {
 }
 
 /** Node 版の結果 ({value} か {status, error}) と同じ形にする。 */
-template <class Fn>
+template <std::invocable Fn>
 Json outcome(Fn&& run) {
 	try {
 		return Json{{"value", run()}};

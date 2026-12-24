@@ -1,6 +1,7 @@
 // Domain: platform-ops
 // 運用の道具の、DB に触れない部分。server/tests/scripts/・server/tests/project/vault-*.test.ts の振る舞いを移した。
 
+#include <concepts>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -23,7 +24,7 @@ core::EnvSource env_of(Values values) {
 		return it == values.end() ? std::nullopt : std::optional(it->second);
 	};
 }
-template <class Fn>
+template <std::invocable Fn>
 std::string failure(Fn&& run) {
 	try {
 		run();

@@ -10,6 +10,7 @@
 #include "app/federation.hpp"
 #include "app/input_uuid.hpp"
 #include "core/bcrypt.hpp"
+#include "core/integer.hpp"
 #include "core/log.hpp"
 #include "core/mcp_challenge.hpp"
 #include "core/time.hpp"
@@ -46,8 +47,8 @@ Connector connector_from(const io::PgRows& rows, std::size_t row) {
 	c.allowed_permissions = oidc::string_list(cmd::parse_jsonb(rows.at(row, "allowed_permissions")));
 	c.require_device_challenge = text("require_device_challenge") == "t";
 	c.active = text("is_active") == "t";
-	c.access_ttl = std::stoll(text("access_token_ttl_sec"));
-	c.refresh_ttl = std::stoll(text("refresh_token_ttl_sec"));
+	c.access_ttl = core::require_integer<std::int64_t>(text("access_token_ttl_sec"));
+	c.refresh_ttl = core::require_integer<std::int64_t>(text("refresh_token_ttl_sec"));
 	return c;
 }
 
@@ -94,10 +95,10 @@ std::optional<Grant> grant_from(const io::PgRows& rows) {
 	g.access_hash = text("access_token_hash");
 	g.binding = {text("connector_id"), text("project_key"), text("resource")};
 	g.permissions = oidc::string_list(cmd::parse_jsonb(rows.at(0, "permissions")));
-	g.auth_epoch = std::stoll(text("auth_epoch"));
+	g.auth_epoch = core::require_integer<std::int64_t>(text("auth_epoch"));
 	g.device_id = rows.at(0, "device_id");
 	g.require_device_challenge = text("require_device_challenge") == "t";
-	g.expires_at = std::stoll(text("expires_at"));
+	g.expires_at = core::require_integer<std::int64_t>(text("expires_at"));
 	g.revoked = text("revoked") == "t";
 	return g;
 }
@@ -110,7 +111,7 @@ struct RefreshToken {
 std::optional<RefreshToken> read_refresh(io::Database& db, const std::string& hash) {
 	const auto rows = db.query("SELECT " + epoch_ms("expires_at") + ", used_at IS NOT NULL FROM mcp_refresh_tokens WHERE token_hash = $1", {hash});
 	if (rows.empty()) return std::nullopt;
-	return RefreshToken{std::stoll(rows.rows[0][0].value()), rows.rows[0][1] == io::PgValue("t")};
+	return RefreshToken{core::require_integer<std::int64_t>(rows.rows[0][0].value()), rows.rows[0][1] == io::PgValue("t")};
 }
 
 /** findRefresh の grant の側。別の client の token なら nullopt。 */
@@ -524,7 +525,7 @@ std::optional<std::string> read_device(io::Database& db, const Config& config, c
 	const auto rows = db.query("SELECT proof_public_key, authentication, auth_epoch FROM device_credentials "
 	                           "WHERE id = $1 AND user_id = $2 AND proof_project = $3 AND revoked_at IS NULL",
 	                           {device_id, user_id, project_key});
-	if (rows.empty() || !rows.rows[0][0] || std::stoll(rows.rows[0][2].value()) != auth_epoch) return std::nullopt;
+	if (rows.empty() || !rows.rows[0][0] || core::require_integer<std::int64_t>(rows.rows[0][2].value()) != auth_epoch) return std::nullopt;
 	const Json authentication = cmd::parse_jsonb(rows.rows[0][1]);
 	if (authentication.is_null()) return std::nullopt;
 	try {

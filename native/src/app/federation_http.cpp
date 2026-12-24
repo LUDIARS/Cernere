@@ -10,6 +10,7 @@
 #include "app/project_dispatch.hpp"
 #include "app/security_event.hpp"
 #include "core/client_ip.hpp"
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
@@ -66,7 +67,7 @@ Json describe(io::Database &db, const std::string &user) {
 	out["federationId"] = *f[0];
 	out["subjectId"] = *f[1];
 	out["primaryUserId"] = *f[2];
-	out["revision"] = std::stoll(*f[3]);
+	out["revision"] = core::require_integer<std::int64_t>(*f[3]);
 	for (auto &r : rows.rows)
 		out["members"].push_back(Json{{"userId", *r[4]},
 		                              {"displayName", cmd::nullable(r[5])},
@@ -75,7 +76,7 @@ Json describe(io::Database &db, const std::string &user) {
 		                              {"isPrimary", r[4] == r[2]},
 		                              {"isSelf", r[4] == user},
 		                              {"isFounder", r[4] == r[1]},
-		                              {"passkeyCount", std::stoll(*r[8])}});
+		                              {"passkeyCount", core::require_integer<std::int64_t>(*r[8])}});
 	return out;
 }
 Json usage(io::Database &db, const std::string &user) {
@@ -158,7 +159,7 @@ Json change(AuthDeps &d, const Actor &actor, const AuthRequestCtx &ctx, const Js
 			throw AppError(400, "The account is not part of this federation", "federation_not_member");
 		if (!primary && target != actor.id && r[0] != actor.id)
 			throw AppError(403, "Only the primary account can remove another account", "federation_not_allowed");
-		if (p.at("expectedRevision") != std::stoll(*r[1]))
+		if (p.at("expectedRevision") != core::require_integer<std::int64_t>(*r[1]))
 			conflict();
 		if (primary) {
 			if (target == r[0])

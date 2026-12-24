@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "app/command_util.hpp"
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "core/time.hpp"
 
@@ -31,8 +32,8 @@ std::optional<Connection> read_connection(io::Database& db, const std::string& w
 	c.revision = text("revision");
 	c.require_mfa = text("require_mfa") == "t";
 	c.active = text("is_active") == "t";
-	c.max_authentication_age = std::stoll(text("max_authentication_age"));
-	c.max_session_seconds = std::stoll(text("max_session_seconds"));
+	c.max_authentication_age = core::require_integer<std::int64_t>(text("max_authentication_age"));
+	c.max_session_seconds = core::require_integer<std::int64_t>(text("max_session_seconds"));
 	return c;
 }
 
@@ -66,7 +67,7 @@ Membership require_membership(io::Database& db, const Connection& connection, co
 	                           {connection.organization_id, user_id});
 	if (rows.empty()) throw AppError(403, "Organization membership is required");
 	const auto& row = rows.rows[0];
-	return {row[0].value(), row[1].value(), std::stoll(row[2].value())};
+	return {row[0].value(), row[1].value(), core::require_integer<std::int64_t>(row[2].value())};
 }
 
 bool is_authentication_current(const Json& evidence, std::int64_t revision, const Requirement* requirement, std::int64_t now_ms) {
@@ -89,7 +90,7 @@ Json check_oidc_authentication(io::Database& db, const std::string& client_id, c
 	const std::int64_t now = core::now_ms();
 	if (authenticated) {
 		const auto rows = db.query("SELECT mfa_revision FROM users WHERE id = $1 LIMIT 1", {user_id});
-		if (rows.empty() || !is_authentication_current(evidence, std::stoll(rows.rows[0][0].value()), requirement, now)) {
+		if (rows.empty() || !is_authentication_current(evidence, core::require_integer<std::int64_t>(rows.rows[0][0].value()), requirement, now)) {
 			throw AppError(401, "認証が古くなりました。再度ログインしてください。");
 		}
 	}

@@ -4,6 +4,7 @@
 #include <regex>
 
 #include "core/client_ip.hpp"
+#include "core/integer.hpp"
 #include "lapilli/text.hpp"
 #include "lapilli/crypto.hpp"
 #include "lapilli/url.hpp"
@@ -105,10 +106,9 @@ std::optional<int> read_redis_db(const core::EnvSource& env) {
 	if (!raw) return std::nullopt;
 	const std::string value = lapilli::text::js_trim(*raw);
 	if (value.empty()) return std::nullopt;
-	if (value.size() > 2 || value.find_first_not_of("0123456789") != std::string::npos || std::stoi(value) > 15) {
-		throw core::ConfigError("REDIS_DB must be an integer between 0 and 15");
-	}
-	return std::stoi(value);
+	const auto db = core::parse_integer<int>(value);
+	if (value.size() > 2 || !db || *db < 0 || *db > 15) throw core::ConfigError("REDIS_DB must be an integer between 0 and 15");
+	return db;
 }
 
 bool read_is_development(const core::EnvSource& env) {
@@ -201,7 +201,7 @@ std::optional<WorkloadTls> read_workload_tls(const core::EnvSource& env, int lis
 		                        lapilli::text::js_join(missing, ", ") + ")");
 	}
 	const auto& raw = values[2];
-	const int port = raw.size() <= 5 && raw.find_first_not_of("0123456789") == std::string::npos ? std::stoi(raw) : 0;
+	const int port = raw.size() <= 5 && raw.find_first_not_of("0123456789") == std::string::npos ? core::require_integer<int>(raw) : 0;
 	if (port < 1 || port > 65535) throw core::ConfigError("CERNERE_WORKLOAD_TLS_PORT must be an integer port between 1 and 65535");
 	if (port == listen_port) throw core::ConfigError("CERNERE_WORKLOAD_TLS_PORT must differ from LISTEN_PORT (the general listener stays plain HTTP)");
 	return WorkloadTls{values[0], values[1], port};
@@ -211,7 +211,7 @@ std::optional<GlabConfig> read_glab_config(const core::EnvSource& env) {
 	const auto value = [&env](const char* key, const char* fallback = "") { return lapilli::text::js_trim(env(key).value_or(fallback)); };
 	static const std::regex uuid("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", std::regex::icase);
 	static const std::regex slug("[A-Za-z0-9][A-Za-z0-9._-]{0,99}");
-	GlabConfig out{value("CERNERE_GLAB_ORGANIZATION_ID"), {}};
+	GlabConfig out{.organization_id = value("CERNERE_GLAB_ORGANIZATION_ID"), .github = {}};
 	if (!std::regex_match(out.organization_id, uuid)) return std::nullopt;
 	// Vault や環境変数では、改行を \n の 2 文字で渡すことがある。
 	std::string pem = env("CERNERE_GLAB_GITHUB_APP_PRIVATE_KEY").value_or("");

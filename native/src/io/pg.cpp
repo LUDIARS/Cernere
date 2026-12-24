@@ -3,6 +3,8 @@
 
 #include <libpq-fe.h>
 
+#include <utility>
+
 namespace cr::io {
 
 struct PgPool::Conn {
@@ -73,6 +75,8 @@ PgRows read_rows(PGresult* res, const PgPoolOptions& options) {
 PgRows run(PGconn* pg, std::string_view sql, const PgParams& params, const PgPoolOptions& options) {
 	std::vector<const char*> values;
 	std::vector<int> lengths;
+	// 引数の数の上限は PostgreSQL の通信の形で決まっている (16 ビット)。
+	if (params.size() > 65535) throw DbError("too many parameters", "54023");
 	values.reserve(params.size());
 	for (const auto& p : params) {
 		// テキスト形式の引数は NUL で終わるので、途中に NUL があると手前までしか PostgreSQL へ届かず、
@@ -80,6 +84,7 @@ PgRows run(PGconn* pg, std::string_view sql, const PgParams& params, const PgPoo
 		if (p && p->find('\0') != std::string::npos) {
 			throw DbError("invalid byte sequence for encoding \"UTF8\": 0x00", "22021");
 		}
+		if (p && !std::in_range<int>(p->size())) throw DbError("parameter is too long", "54000");
 		values.push_back(p ? p->c_str() : nullptr);
 		lengths.push_back(p ? static_cast<int>(p->size()) : 0);
 	}

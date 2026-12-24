@@ -17,6 +17,7 @@
 namespace cr::app {
 
 /** 前の回が終わってから interval 待って次を動かす (同時に 2 回は動かない)。失敗は種類だけを記録して次の回へ進む。 */
+// Thread-safety: thread-compatible。run は専用のスレッドで 1 回ずつ動き、破棄は動いている回が終わるまで待つ (run の中から破棄しない)。
 class Periodic {
 public:
 	Periodic(std::string name, std::chrono::milliseconds interval, std::function<void()> run)
@@ -43,6 +44,7 @@ private:
  * 1 本のスレッドで順に送る。待ち行列には上限があり、あふれた分と終了時に残った分は捨てる
  * (無くてもよい知らせだけに使う。必ず届けるものは notification_outbox に積む)。
  */
+// Thread-safety: thread-safe。post はどのスレッドからも、仕事の中からも呼べる。仕事は専用のスレッドで 1 つずつ動く。
 class Background {
 public:
 	Background() : thread_([this](const std::stop_token& stop) { work(stop); }) {}

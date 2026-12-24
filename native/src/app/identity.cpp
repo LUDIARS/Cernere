@@ -6,6 +6,7 @@
 #include "app/face_policy.hpp"
 #include "app/input_uuid.hpp"
 #include "app/project_dispatch.hpp"
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "core/time.hpp"
 #include "lapilli/text.hpp"
@@ -264,7 +265,7 @@ HttpReply route(AuthDeps &d, const std::string &op, const std::string &body, con
 			credentials.push_back(Json{{"userId", *r[0]},
 			                           {"credentialId", *r[1]},
 			                           {"publicKey", *r[2]},
-			                           {"counter", std::stoll(*r[3])},
+			                           {"counter", core::require_integer<std::int64_t>(*r[3])},
 			                           {"transports", transports.is_array() ? std::move(transports) : Json::array()},
 			                           {"roles", Json::array({*r[5]})},
 			                           {"facilityIds", Json::array({*r[6]})}});

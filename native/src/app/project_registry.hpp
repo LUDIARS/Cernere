@@ -26,6 +26,7 @@ struct ProjectConnectionInfo {
 	std::int64_t credential_generation = 0;
 };
 
+// Thread-safety: thread-safe。close は lock の外で呼ぶので、その中から登録簿を呼んでよい。
 class ProjectRegistry {
 public:
 	void add(const std::string& project_key, const std::string& connection_id, const std::string& client_id,

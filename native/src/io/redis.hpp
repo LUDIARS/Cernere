@@ -48,6 +48,7 @@ struct RedisOptions {
 	std::size_t max_array_elements = 1'000'000;
 };
 
+// Thread-safety: thread-safe。1 回の呼び出しごとに接続を 1 本借りる。
 class Redis {
 public:
 	Redis(RedisUrl url, RedisOptions options = {});

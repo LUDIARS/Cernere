@@ -10,6 +10,7 @@
 #include "app/user_session.hpp"
 #include "core/client_ip.hpp"
 #include "core/jwt.hpp"
+#include "core/openssl_bytes.hpp"
 #include "core/time.hpp"
 #include "lapilli/crypto.hpp"
 #include "lapilli/text.hpp"
@@ -121,7 +122,7 @@ std::string normalize_ed25519_public_key(const std::string &pem) {
 	    text.find("-----END PUBLIC KEY-----") != text.size() - 24 || text.find('\0') != text.npos)
 		throw invalid;
 	using Buffer = std::unique_ptr<BIO, decltype(&BIO_free)>;
-	Buffer input(BIO_new_mem_buf(text.data(), static_cast<int>(text.size())), BIO_free);
+	Buffer input(BIO_new_mem_buf(text.data(), core::openssl_length(text)), BIO_free);
 	if (!input)
 		throw std::bad_alloc();
 	std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(PEM_read_bio_PUBKEY(input.get(), nullptr, nullptr, nullptr),
@@ -248,7 +249,7 @@ SignedStatement parse_statement(const Json &input) {
 	return {body, signature, p};
 }
 bool verifies(const SignedStatement &s, const std::string &pem) {
-	std::unique_ptr<BIO, decltype(&BIO_free)> input(BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size())),
+	std::unique_ptr<BIO, decltype(&BIO_free)> input(BIO_new_mem_buf(pem.data(), core::openssl_length(pem)),
 	                                                BIO_free);
 	if (!input)
 		throw std::bad_alloc();
@@ -257,8 +258,8 @@ bool verifies(const SignedStatement &s, const std::string &pem) {
 	std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
 	return key && EVP_PKEY_base_id(key.get()) == EVP_PKEY_ED25519 && ctx &&
 	       EVP_DigestVerifyInit(ctx.get(), nullptr, nullptr, nullptr, key.get()) == 1 &&
-	       EVP_DigestVerify(ctx.get(), reinterpret_cast<const unsigned char *>(s.signature.data()), s.signature.size(),
-	                        reinterpret_cast<const unsigned char *>(s.body.data()), s.body.size()) == 1;
+	       EVP_DigestVerify(ctx.get(), core::openssl_bytes(s.signature), s.signature.size(),
+	                        core::openssl_bytes(s.body), s.body.size()) == 1;
 }
 Json start_venue(AuthDeps &d, const AuthRequestCtx &ctx) {
 	d.sessions.check_rate_limit("venue-registration-start:" + core::rate_limit_subject(ctx.ip), 20, 600);

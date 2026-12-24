@@ -5,6 +5,7 @@
 #include "app/federation.hpp"
 #include "app/project_dispatch.hpp"
 #include "app/sharing.hpp"
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "lapilli/text.hpp"
 #include "lapilli/url.hpp"
@@ -392,7 +393,7 @@ Form load(io::Database &db, const std::string &user, const std::string &project,
 	                       {user, project});
 	Json seen_version = nullptr;
 	if (!record.empty() && record.rows[0][0]) {
-		seen_version = std::stoi(*record.rows[0][0]);
+		seen_version = core::require_integer<int>(*record.rows[0][0]);
 		auto seen = cmd::parse_jsonb(record.rows[0][1]);
 		if (seen.is_array())
 			for (auto &k : seen)

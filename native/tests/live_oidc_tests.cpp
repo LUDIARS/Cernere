@@ -22,6 +22,7 @@
 #include "app/passkey.hpp"
 #include "app/ws_server.hpp"
 #include "core/bcrypt.hpp"
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "core/mcp_challenge.hpp"
 #include "core/rsa.hpp"
@@ -115,11 +116,11 @@ struct World {
 	/** いまの世代の利用者 token。at_ms があれば、その時刻に MFA まで済ませた証拠を載せる。 */
 	std::string token_for(const std::string& user, std::optional<std::int64_t> at_ms = std::nullopt, const Json& amr = Json::array({"pop", "mfa"})) {
 		const auto rows = db.query("SELECT role, auth_epoch, mfa_revision FROM users WHERE id = $1", {user});
-		const std::int64_t revision = std::stoll(*rows.at(0, "mfa_revision"));
+		const std::int64_t revision = cr::core::require_integer<std::int64_t>(*rows.at(0, "mfa_revision"));
 		Json c = Json::object();
 		c["sub"] = user;
 		c["role"] = *rows.at(0, "role");
-		c["authEpoch"] = std::stoll(*rows.at(0, "auth_epoch"));
+		c["authEpoch"] = cr::core::require_integer<std::int64_t>(*rows.at(0, "auth_epoch"));
 		c["mfaRevision"] = revision;
 		c["tokenType"] = "user_access";
 		if (at_ms) c["authentication"] = Json{{"authTime", *at_ms / 1000}, {"authTimeMs", *at_ms}, {"amr", amr}, {"revision", revision}};

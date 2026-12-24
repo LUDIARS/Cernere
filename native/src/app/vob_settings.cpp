@@ -7,6 +7,7 @@
 #include "app/command_util.hpp"
 #include "app/dispatch.hpp"
 #include "app/vob.hpp"
+#include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "core/log.hpp"
 #include "lapilli/crypto.hpp"
@@ -184,7 +185,14 @@ Json register_slash_commands(CommandContext& ctx, const Outbound& fetch) {
 
 std::optional<VobConfig> parse_config(const Settings& s, const std::string& frontend_url) {
 	if (!s.enabled) return std::nullopt;
-	VobConfig out{trimmed(s.application_id), trimmed(s.public_key_hex), trimmed(s.bot_token), trimmed(s.guild_id), trimmed(s.organization_id), {}, 0, {}};
+	VobConfig out{.application_id = trimmed(s.application_id),
+	              .public_key_hex = trimmed(s.public_key_hex),
+	              .bot_token = trimmed(s.bot_token),
+	              .guild_id = trimmed(s.guild_id),
+	              .organization_id = trimmed(s.organization_id),
+	              .admin_channel_id = {},
+	              .approval_window_days = 0,
+	              .frontend_url = {}};
 	const auto channel = trimmed(s.admin_channel_id);
 	if (!is_snowflake(out.application_id) || !is_public_key(out.public_key_hex) || out.bot_token.empty()) return std::nullopt;
 	if (!is_snowflake(out.guild_id) || !is_uuid(out.organization_id)) return std::nullopt;
@@ -220,7 +228,7 @@ Settings load_settings(io::Database& db, const Config& config) {
 	s.guild_id = row[4];
 	s.organization_id = row[5];
 	s.admin_channel_id = row[6];
-	s.approval_window_days = std::stoi(*row[7]);
+	s.approval_window_days = core::require_integer<int>(*row[7]);
 	s.updated_at = row[8];
 	return s;
 }

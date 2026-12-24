@@ -7,6 +7,7 @@
 
 #include "app/enterprise_session.hpp"
 #include "app/google_oidc.hpp"
+#include "core/integer.hpp"
 #include "lapilli/text.hpp"
 #include "lapilli/url.hpp"
 #include "live_world.hpp"
@@ -428,7 +429,7 @@ std::string project_refusal(const std::string& action, const Json& payload, cons
 /** Access が alice のログインを中継した assertion。 */
 std::string sso_assertion(const std::string& revision, const Json& patch = Json::object()) {
 	auto& w = world();
-	Json facts{{"amr", Json::array({"pop", "mfa"})}, {"auth_time", core::now_ms() / 1000 - 5}, {"cr_auth_revision", std::stoll(w.column(alice, "mfa_revision"))},
+	Json facts{{"amr", Json::array({"pop", "mfa"})}, {"auth_time", core::now_ms() / 1000 - 5}, {"cr_auth_revision", cr::core::require_integer<std::int64_t>(w.column(alice, "mfa_revision"))},
 	           {"cr_user_id", alice}, {"cr_connection_revision", revision}};
 	facts.update(patch);
 	return w.sign(Json{{"iss", "https://" + team}, {"aud", Json::array({std::string(64, 'a')})}, {"sub", cf_subject}, {"type", "app"}, {"custom", facts}});

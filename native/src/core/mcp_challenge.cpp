@@ -10,6 +10,7 @@
 #include <openssl/params.h>
 #include <openssl/x509.h>
 
+#include "core/openssl_bytes.hpp"
 #include "lapilli/crypto.hpp"
 
 namespace cr::core::mcp_challenge {
@@ -36,17 +37,15 @@ constexpr int tag_bytes = 16;
 
 [[noreturn]] void fail() { throw std::runtime_error("MCP refresh challenge failed"); }
 
-unsigned char* u(std::string& s) { return reinterpret_cast<unsigned char*>(s.data()); }
-const unsigned char* u(std::string_view s) { return reinterpret_cast<const unsigned char*>(s.data()); }
 
 Pkey read_public_key(const std::string& encoded) {
 	const auto der = base64url_decode(encoded);
 	if (!der || der->size() > 512) fail();
-	const unsigned char* p = u(*der);
+	const unsigned char* p = openssl_bytes(*der);
 	Pkey key(d2i_PUBKEY(nullptr, &p, static_cast<long>(der->size())));
 	char group[32] = {};
 	std::size_t size = 0;
-	if (!key || p != u(*der) + der->size() || EVP_PKEY_is_a(key.get(), "EC") != 1 ||
+	if (!key || p != openssl_bytes(*der) + der->size() || EVP_PKEY_is_a(key.get(), "EC") != 1 ||
 	    EVP_PKEY_get_group_name(key.get(), group, sizeof(group), &size) != 1 || std::string_view(group, size) != "prime256v1") {
 		fail();
 	}
@@ -57,7 +56,7 @@ std::string write_public_key(EVP_PKEY* key) {
 	const int size = i2d_PUBKEY(key, nullptr);
 	if (size <= 0) fail();
 	std::string der(static_cast<std::size_t>(size), '\0');
-	unsigned char* p = u(der);
+	unsigned char* p = openssl_bytes(der);
 	if (i2d_PUBKEY(key, &p) != size) fail();
 	return base64url_encode(der);
 }
@@ -70,7 +69,7 @@ std::string shared_secret(EVP_PKEY* private_key, EVP_PKEY* peer) {
 		fail();
 	}
 	std::string secret(size, '\0');
-	if (EVP_PKEY_derive(ctx.get(), u(secret), &size) != 1) fail();
+	if (EVP_PKEY_derive(ctx.get(), openssl_bytes(secret), &size) != 1) fail();
 	secret.resize(size);
 	return secret;
 }
@@ -83,10 +82,10 @@ std::string derive_key(EVP_PKEY* private_key, EVP_PKEY* peer, const std::string&
 	const PkeyCtx ctx(EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, nullptr));
 	std::size_t size = key.size();
 	const bool ok = ctx && EVP_PKEY_derive_init(ctx.get()) == 1 && EVP_PKEY_CTX_set_hkdf_md(ctx.get(), EVP_sha256()) == 1 &&
-	                EVP_PKEY_CTX_set1_hkdf_salt(ctx.get(), u(challenge_id), static_cast<int>(challenge_id.size())) == 1 &&
-	                EVP_PKEY_CTX_set1_hkdf_key(ctx.get(), u(secret), static_cast<int>(secret.size())) == 1 &&
-	                EVP_PKEY_CTX_add1_hkdf_info(ctx.get(), u(info), static_cast<int>(info.size())) == 1 &&
-	                EVP_PKEY_derive(ctx.get(), u(key), &size) == 1 && size == key.size();
+	                EVP_PKEY_CTX_set1_hkdf_salt(ctx.get(), openssl_bytes(challenge_id), openssl_length(challenge_id)) == 1 &&
+	                EVP_PKEY_CTX_set1_hkdf_key(ctx.get(), openssl_bytes(secret), openssl_length(secret)) == 1 &&
+	                EVP_PKEY_CTX_add1_hkdf_info(ctx.get(), openssl_bytes(info), openssl_length(info)) == 1 &&
+	                EVP_PKEY_derive(ctx.get(), openssl_bytes(key), &size) == 1 && size == key.size();
 	lapilli::crypto::cleanse(secret);
 	if (!ok) fail();
 	return key;
@@ -111,10 +110,10 @@ Json encrypt(std::string_view plaintext, const std::string& challenge_id, const 
 	std::string tag(tag_bytes, '\0');
 	int size = 0;
 	int rest = 0;
-	const bool ok = ctx && EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, u(key), u(iv)) == 1 &&
-	                EVP_EncryptUpdate(ctx.get(), nullptr, &size, u(extra), static_cast<int>(extra.size())) == 1 &&
-	                EVP_EncryptUpdate(ctx.get(), u(text), &size, u(plaintext), static_cast<int>(plaintext.size())) == 1 &&
-	                EVP_EncryptFinal_ex(ctx.get(), u(text) + size, &rest) == 1 &&
+	const bool ok = ctx && EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, openssl_bytes(key), openssl_bytes(iv)) == 1 &&
+	                EVP_EncryptUpdate(ctx.get(), nullptr, &size, openssl_bytes(extra), openssl_length(extra)) == 1 &&
+	                EVP_EncryptUpdate(ctx.get(), openssl_bytes(text), &size, openssl_bytes(plaintext), openssl_length(plaintext)) == 1 &&
+	                EVP_EncryptFinal_ex(ctx.get(), openssl_bytes(text) + size, &rest) == 1 &&
 	                EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG, tag_bytes, tag.data()) == 1;
 	lapilli::crypto::cleanse(key);
 	if (!ok) fail();
@@ -145,11 +144,11 @@ std::string decrypt(const Json& challenge, const std::string& client_id, EVP_PKE
 	std::string text(cipher->size(), '\0');
 	int size = 0;
 	int rest = 0;
-	const bool ok = ctx && EVP_DecryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, u(key), u(*iv)) == 1 &&
-	                EVP_DecryptUpdate(ctx.get(), nullptr, &size, u(extra), static_cast<int>(extra.size())) == 1 &&
-	                EVP_DecryptUpdate(ctx.get(), u(text), &size, u(*cipher), static_cast<int>(cipher->size())) == 1 &&
+	const bool ok = ctx && EVP_DecryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, openssl_bytes(key), openssl_bytes(*iv)) == 1 &&
+	                EVP_DecryptUpdate(ctx.get(), nullptr, &size, openssl_bytes(extra), openssl_length(extra)) == 1 &&
+	                EVP_DecryptUpdate(ctx.get(), openssl_bytes(text), &size, openssl_bytes(*cipher), openssl_length(*cipher)) == 1 &&
 	                EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, tag_bytes, tag->data()) == 1 &&
-	                EVP_DecryptFinal_ex(ctx.get(), u(text) + size, &rest) == 1;
+	                EVP_DecryptFinal_ex(ctx.get(), openssl_bytes(text) + size, &rest) == 1;
 	lapilli::crypto::cleanse(key);
 	if (!ok) fail();
 	text.resize(static_cast<std::size_t>(size + rest));

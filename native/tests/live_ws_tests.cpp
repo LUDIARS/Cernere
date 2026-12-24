@@ -4,6 +4,7 @@
 #include "lapilli/crypto.hpp"
 #include "schema_samples.hpp"
 #include "core/bcrypt.hpp"
+#include "core/integer.hpp"
 #include "app/passkey.hpp"
 // /auth WebSocket を端から端まで (実際の Postgres / Redis、127.0.0.1 の C++ サーバ、Beast のクライアント):
 // JWT で接続 → connected、ping/pong、module_request (profile)、operation_logs、relay の範囲、session_id での再接続、
@@ -150,7 +151,7 @@ struct World {
 	/** 今の auth_epoch でのトークン (前のテストが失効させた利用者でも入れる)。 */
 	std::string live_token(const std::string& user, const std::string& role = "general") {
 		const auto rows = db.query("SELECT auth_epoch::text AS e FROM users WHERE id = $1", {user});
-		return token_for(user, std::stoll(rows.at(0, "e").value_or("0")), role);
+		return token_for(user, cr::core::require_integer<std::int64_t>(rows.at(0, "e").value_or("0")), role);
 	}
 };
 
