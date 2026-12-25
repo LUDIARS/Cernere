@@ -69,6 +69,14 @@ std::optional<ProjectClaims> resolve_project_auth(io::Database& db, const Config
 /** publicProjectCommandError: voluptas_survey は固定文言、DB / Redis の障害は文言を出さない、それ以外は例外の文言。 */
 std::string public_project_command_error(const std::string& module, const std::exception& error);
 
+/** 失敗の種類。呼ぶ側は文言ではなくこれで分ける。 */
+struct ProjectCommandFailure {
+	std::string code;
+	/** 要求を変えずに、時間を置いて送り直せば通りうるか。副作用が起きていないことの保証ではない。 */
+	bool retryable = false;
+};
+ProjectCommandFailure classify_project_failure(const std::exception& error);
+
 /** 移植済みの project コマンドを登録する。 */
 std::string project_table(const std::string& slug);
 /** ensureUserProjectRow: user_data の列がある project なら、利用者 (サービスへ渡す番号) の行を用意する。 */

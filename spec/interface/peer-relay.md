@@ -41,7 +41,7 @@ sequenceDiagram
 
     Note over A,B: A が B を呼びたい
 
-    A->>CS: managed_relay.request_peer { target:"projB" }
+    A->>CS: managed_relay.request_peer { target:"projB", userId }
     CS->>CS: relay_pair (A↔B) 許可確認 + endpoint 取得
     CS-->>A: { saWsUrl: "wss://b.internal:8002",<br/>  challenge: "<random>", expiresAt: t+60s }
 
@@ -93,8 +93,7 @@ CREATE UNIQUE INDEX uq_relay_pairs_from_to ON relay_pairs (from_project_key, to_
 ### user opt-out の反映 (個人データ単一情報源)
 
 relay 許可はプロジェクト対だが、relay 経路で流れるのは個々のユーザのデータである。
-`request_peer` は任意で `userId` を受け取れる。**特定ユーザのデータを relay で扱う呼び出しでは
-そのユーザの `userId` を渡すこと。** Cernere は `user_data_optouts` を参照し、そのユーザが端点
+`request_peer` は `userId` を必ず受け取る。**relay で扱うデータの持ち主の `userId` を渡すこと。** Cernere は `user_data_optouts` を参照し、そのユーザが端点
 プロジェクト (issuer / target いずれか) を opt-out していれば relay を拒否する
 (`RelayError("user_opted_out")`)。
 
@@ -103,7 +102,7 @@ relay 許可はプロジェクト対だが、relay 経路で流れるのは個�
   "payload": { "target":"projB", "userId":"<uuid>" } }
 ```
 
-`userId` 省略時は従来通りプロジェクト対の許可のみで判定する (後方互換)。opt-out / アカウント削除で
+`userId` の無い要求は断る (`Missing or invalid field: userId`)。opt-out / アカウント削除で
 ユーザのデータが下流に流れ続けないための control-plane ゲート。
 
 ## 認証 / 認可の 3 層

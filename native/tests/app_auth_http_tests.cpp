@@ -2,8 +2,10 @@
 // app/auth_http の classify_error (app.ts classifyError と同じ分け方) と hash_refresh_token。
 
 #include "app/auth_http.hpp"
+#include "app/project_dispatch.hpp"
 #include "app/user_session.hpp"
 #include "io/pg.hpp"
+#include "io/redis.hpp"
 #include "lapilli/test/check.hpp"
 
 using cr::app::AppError;
@@ -52,6 +54,21 @@ LAPILLI_TEST("plain errors are classified by their text") {
 	LAPILLI_CHECK_EQ(status("boom"), 500);
 	LAPILLI_CHECK_EQ(classify_error(std::runtime_error("boom"), false).message, std::string("Internal server error"));
 	LAPILLI_CHECK_EQ(classify_error(std::runtime_error("boom"), true).message, std::string("boom"));
+}
+
+LAPILLI_TEST("project command failures carry a kind and whether to retry") {
+	const auto kind = [](const std::exception& e) {
+		const auto failure = cr::app::classify_project_failure(e);
+		return failure.code + (failure.retryable ? " retry" : "");
+	};
+	LAPILLI_CHECK_EQ(kind(cr::io::DbError("x", "57P01")), std::string("unavailable retry"));
+	LAPILLI_CHECK_EQ(kind(cr::io::RedisError("x")), std::string("unavailable retry"));
+	LAPILLI_CHECK_EQ(kind(AppError(400, "x", "unknown_command")), std::string("unknown_command"));
+	LAPILLI_CHECK_EQ(kind(AppError(403, "x")), std::string("forbidden"));
+	LAPILLI_CHECK_EQ(kind(AppError(503, "x", "enterprise_unavailable")), std::string("enterprise_unavailable retry"));
+	LAPILLI_CHECK_EQ(kind(AppError(429, "x")), std::string("rate_limited retry"));
+	LAPILLI_CHECK_EQ(kind(AppError(418, "x")), std::string("internal"));
+	LAPILLI_CHECK_EQ(kind(std::runtime_error("x")), std::string("internal"));
 }
 
 LAPILLI_TEST("hash_refresh_token is sha256 hex") {

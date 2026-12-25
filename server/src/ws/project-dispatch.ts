@@ -325,7 +325,7 @@ export async function dispatchProjectCommand(
       return verifyChallenge(challenge, claimedIssuer, projectKey);
     }
     default:
-      throw new Error(`Unknown command: ${module}.${action} (project: ${projectKey})`);
+      throw AppError.withCode(400, "unknown_command", `Unknown command: ${module}.${action} (project: ${projectKey})`);
   }
 }
 
