@@ -183,18 +183,18 @@ std::set<std::string> skipped_migrations_from(const fs::path& dir, std::string_v
 	return resolve_skipped_migrations(raw, versions, manifest);
 }
 
-MigrateResult run_migrations(Database& db, const fs::path& dir, const MigrateLog& log, const std::set<std::string>& skip) {
-	MigrateResult result;
+namespace {
+
+struct PendingFile {
+	std::string file, version;
+};
+
+/** 適用済みの記録を整え、まだ適用していないファイルを順に返す。 */
+std::vector<PendingFile> prepare_migrations(Database& db, const fs::path& dir, const MigrateLog& log, const std::set<std::string>& skip, MigrateResult& result) {
 	db.query("CREATE TABLE IF NOT EXISTS _migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())");
 	result.imported_from_sqlx = import_from_sqlx(db);
 	if (result.imported_from_sqlx > 0) log("[migrate] Imported " + std::to_string(result.imported_from_sqlx) + " version(s) from _sqlx_migrations");
-
-	std::error_code ec;
-	if (!fs::exists(dir, ec)) {
-		log("[migrate] Migrations directory not found: " + lapilli::fs::to_utf8(dir));
-		log("[migrate] Skipping migrations");
-		return result;
-	}
+	if (std::error_code ec; !fs::exists(dir, ec)) return {};
 	// 番号の重複を解くために改名した migration は、適用済みの記録も新しい version へ移す (何度流しても同じ結果)。
 	for (const auto& [from, to] : renamed_migrations_in(dir)) {
 		bool moved = false;
@@ -214,35 +214,102 @@ MigrateResult run_migrations(Database& db, const fs::path& dir, const MigrateLog
 	std::set<std::string> applied;
 	const auto rows = db.query("SELECT version FROM _migrations ORDER BY version");
 	for (std::size_t i = 0; i < rows.size(); ++i) applied.insert(rows.at(i, "version").value_or(""));
-
+	std::vector<PendingFile> pending;
 	const auto files = list_migration_files(dir);
 	result.total_files = files.size();
 	for (const auto& file : files) {
-		const std::string version = core::sql::migration_version(file);
-		if (applied.count(version) != 0) continue;
-		if (skip.count(version) != 0) {
+		auto version = core::sql::migration_version(file);
+		if (applied.contains(version)) continue;
+		if (skip.contains(version)) {
 			log("[migrate] Skipped by CERNERE_MIGRATIONS_SKIP: " + file);
 			++result.skipped_migrations;
 			continue;
 		}
-		const auto text = lapilli::fs::read_file_or_throw(dir / file, max_migration_bytes);
-		log("[migrate] Applying: " + file);
-		for (const auto& stmt : core::sql::split_statements(text)) {
-			try {
-				db.query(stmt);
-			} catch (const DbError& e) {
-				if (core::sql::is_ignorable_migration_error(e.sqlstate())) {
-					const std::string note = e.sqlstate() + ": " + head80(stmt);
-					log("[migrate]   Skipped (" + e.sqlstate() + "): " + head80(stmt) + "...");
-					result.skipped_statements.push_back(note);
-					continue;
-				}
-				log("[migrate] Failed to apply " + file + ": " + e.what());
-				throw;
+		pending.push_back({file, std::move(version)});
+	}
+	return pending;
+}
+
+/** 1 つのファイルを適用して記録する。飛ばした文の数を返す。 */
+std::size_t apply_migration(Database& db, const fs::path& dir, const PendingFile& next, const MigrateLog& log, const core::Steps& steps, MigrateResult& result) {
+	const auto skipped_before = result.skipped_statements.size();
+	const auto text = lapilli::fs::read_file_or_throw(dir / next.file, max_migration_bytes);
+	log("[migrate] Applying: " + next.file);
+	for (const auto& stmt : core::sql::split_statements(text)) {
+		if (steps.stopping()) throw core::StepStopped();
+		try {
+			db.query(stmt);
+		} catch (const DbError& e) {
+			if (core::sql::is_ignorable_migration_error(e.sqlstate())) {
+				const std::string note = e.sqlstate() + ": " + head80(stmt);
+				log("[migrate]   Skipped (" + e.sqlstate() + "): " + head80(stmt) + "...");
+				result.skipped_statements.push_back(note);
+				continue;
 			}
+			log("[migrate] Failed to apply " + next.file + ": " + e.what());
+			throw;
 		}
-		db.query("INSERT INTO _migrations (version) VALUES ($1)", {version});
-		++result.applied;
+	}
+	db.query("INSERT INTO _migrations (version) VALUES ($1)", {next.version});
+	return result.skipped_statements.size() - skipped_before;
+}
+
+/** 名前の順に一つずつ適用する。途中で失敗しても、先に適用した分は残る。 */
+void apply_migrations(Database& db, const fs::path& dir, const std::vector<PendingFile>& pending, const MigrateLog& log, core::Steps& steps, const std::string& parent, MigrateResult& result) {
+	std::vector<std::string> units;
+	for (const auto& next : pending) {
+		units.push_back(steps.add(parent, {.name = "migration", .after = units.empty() ? std::string() : units.back(), .key = next.version}));
+	}
+	for (std::size_t i = 0; i < pending.size(); ++i) {
+		steps.begin(units[i]);
+		try {
+			const auto skipped = apply_migration(db, dir, pending[i], log, steps, result);
+			steps.done(units[i], lapilli::json::Json{{"skippedStatements", skipped}}, core::StepEffect::committed);
+			++result.applied;
+		} catch (const core::StepStopped&) {
+			steps.stopped(units[i], core::StepEffect::partial);
+			throw;
+		} catch (const std::exception&) {
+			// 1 つのファイルは 1 つの取引ではないので、前の文が残っていることがある。
+			steps.failed(units[i], {"statement-failed", true, core::StepEffect::partial});
+			throw;
+		}
+	}
+}
+
+} // namespace
+
+MigrateResult run_migrations(Database& db, const fs::path& dir, const MigrateLog& log, const std::set<std::string>& skip, core::Steps& steps, std::size_t limit) {
+	MigrateResult result;
+	core::StepSequence stages(steps, steps.root(), {"prepare", "apply"});
+	std::vector<PendingFile> pending;
+	stages.next();
+	try {
+		pending = prepare_migrations(db, dir, log, skip, result);
+	} catch (const DbError&) {
+		stages.fail({"database-failed", true, core::StepEffect::unknown});
+		throw;
+	} catch (const std::exception&) {
+		stages.fail({"manifest-invalid", false, core::StepEffect::none});
+		throw;
+	}
+	if (pending.size() > limit) {
+		result.remaining = pending.size() - limit;
+		pending.resize(limit);
+	}
+	stages.next(lapilli::json::Json{{"pending", pending.size() + result.remaining}, {"renamed", result.renamed_records}}, core::StepEffect::committed);
+	try {
+		apply_migrations(db, dir, pending, log, steps, stages.unit(), result);
+	} catch (const std::exception&) {
+		stages.finish(); // 理由は、失敗した migration の段が持つ
+		throw;
+	}
+	stages.finish(lapilli::json::Json{{"applied", result.applied}, {"skipped", result.skipped_migrations}}, core::StepEffect::committed);
+
+	if (std::error_code ec; !fs::exists(dir, ec)) {
+		log("[migrate] Migrations directory not found: " + lapilli::fs::to_utf8(dir));
+		log("[migrate] Skipping migrations");
+		return result;
 	}
 	if (result.applied > 0) {
 		log("[migrate] Applied " + std::to_string(result.applied) + " migration(s)");
@@ -250,7 +317,7 @@ MigrateResult run_migrations(Database& db, const fs::path& dir, const MigrateLog
 		const std::string note = result.skipped_migrations > 0
 		                             ? " (" + std::to_string(result.skipped_migrations) + " skipped by CERNERE_MIGRATIONS_SKIP)"
 		                             : std::string();
-		log("[migrate] All " + std::to_string(files.size() - result.skipped_migrations) + " migrations already applied" + note);
+		log("[migrate] All " + std::to_string(result.total_files - result.skipped_migrations) + " migrations already applied" + note);
 	}
 	return result;
 }

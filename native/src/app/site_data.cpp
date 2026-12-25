@@ -2,6 +2,7 @@
 // @spec 拠点間のデータ移行 (data-export / data-import)
 #include "app/site_data.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -112,23 +113,38 @@ struct Digest {
 	std::string sha256;
 	std::int64_t bytes = 0;
 };
-Digest digest_file(const std::string& path, std::int64_t offset = 0) {
-	const std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> hash(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
-	if (!hash || EVP_DigestInit_ex(hash.get(), EVP_sha256(), nullptr) != 1) throw std::runtime_error("sha256 is not available");
-	Digest out;
-	read_file(path, offset, [&](std::string_view bytes) {
-		EVP_DigestUpdate(hash.get(), bytes.data(), bytes.size());
-		out.bytes += static_cast<std::int64_t>(bytes.size());
-	});
-	std::array<unsigned char, EVP_MAX_MD_SIZE> raw{};
-	unsigned length = 0;
-	EVP_DigestFinal_ex(hash.get(), raw.data(), &length);
-	for (unsigned i = 0; i < length; ++i) {
-		constexpr std::string_view digits = "0123456789abcdef";
-		out.sha256 += digits[raw.at(i) >> 4U];
-		out.sha256 += digits[raw.at(i) & 15U];
+/** 順に渡された中身の sha256 と長さ。 */
+class Hasher {
+public:
+	Hasher() {
+		if (!hash_ || EVP_DigestInit_ex(hash_.get(), EVP_sha256(), nullptr) != 1) throw std::runtime_error("sha256 is not available");
 	}
-	return out;
+	void add(std::string_view bytes) {
+		EVP_DigestUpdate(hash_.get(), bytes.data(), bytes.size());
+		bytes_ += static_cast<std::int64_t>(bytes.size());
+	}
+	Digest finish() {
+		std::array<unsigned char, EVP_MAX_MD_SIZE> raw{};
+		unsigned length = 0;
+		EVP_DigestFinal_ex(hash_.get(), raw.data(), &length);
+		Digest out;
+		out.bytes = bytes_;
+		for (unsigned i = 0; i < length; ++i) {
+			constexpr std::string_view digits = "0123456789abcdef";
+			out.sha256 += digits[raw.at(i) >> 4U];
+			out.sha256 += digits[raw.at(i) & 15U];
+		}
+		return out;
+	}
+
+private:
+	std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> hash_{EVP_MD_CTX_new(), &EVP_MD_CTX_free};
+	std::int64_t bytes_ = 0;
+};
+Digest digest_file(const std::string& path, std::int64_t offset = 0) {
+	Hasher hasher;
+	read_file(path, offset, [&hasher](std::string_view bytes) { hasher.add(bytes); });
+	return hasher.finish();
 }
 
 /** 見出しと、dump の始まる位置。 */
@@ -266,6 +282,33 @@ void run_tool(const Invocation& call, int in, int out, std::chrono::steady_clock
 }
 
 } // namespace
+
+namespace {
+
+/** 失敗した段に、外へ見せる理由の名前を付ける。 */
+std::string failure_kind(const std::string& code) {
+	if (code == "sha256_mismatch" || code == "dump_sha256_mismatch") return "checksum-mismatch";
+	if (code == "service_mismatch" || code == "format_unsupported") return "bundle-invalid";
+	std::string kind = code;
+	std::replace(kind.begin(), kind.end(), '_', '-');
+	return kind;
+}
+
+/** 今の段を、止められたか失敗したかで終える。 */
+void end_stage(core::StepSequence& stages, const core::Steps& steps, const std::exception& error, core::StepEffect effect = core::StepEffect::none) {
+	if (steps.stopping()) {
+		stages.stop(effect);
+		return;
+	}
+	auto failure = operators::step_failure(error, stages.current());
+	failure.effect = effect;
+	stages.fail(failure);
+}
+
+} // namespace
+
+SiteDataError::SiteDataError(const std::string& code, const std::string& detail)
+    : ToolError("site-data: " + code + (detail.empty() ? "" : " (" + detail + ")"), failure_kind(code)) {}
 
 // ── 接続先と設定 ────────────────────────────────────────────
 
@@ -440,74 +483,134 @@ Header validate_header(const Json& value) {
 
 // ── 手順 ────────────────────────────────────────────────────
 
-Exported export_data(const std::string& output, const Site& site) {
+Exported export_data(const std::string& output, const Site& site, core::Steps& steps) {
+	core::StepSequence stages(steps, steps.root(), {"check-output", "count-before", "dump", "count-after", "write-bundle"});
 	const auto work = output + ".pgdump.partial";
-	require_absent(output);
-	require_absent(work);
-	const Undoable guard;
-	struct Cleanup {
-		const std::string& path;
-		bool armed = true;
-		~Cleanup() {
-			if (armed) ::unlink(path.c_str());
-		}
-	};
-	const Cleanup partial{work};
-	Header header{site.now(), {}, site.database, site.row_counts(site.database), {}, 0};
-	header.server_version = site.server_version();
-	site.dump_to(work);
-	stop_if_interrupted();
-	// 前後で行数が違えば、まだ誰かが書いている。
-	if (const auto changed = differences(header.tables, site.row_counts(site.database)); !changed.empty()) throw SiteDataError("database_changed", changed);
-	const auto digest = digest_file(work);
-	header.dump_sha256 = digest.sha256;
-	header.dump_bytes = digest.bytes;
-	const auto line = magic + lapilli::json::stringify(build_header(header)) + "\n";
-	const Descriptor file(create_file(output));
-	Cleanup broken{output};
-	write_all(file.fd, line);
-	read_file(work, 0, [&file](std::string_view bytes) { write_all(file.fd, bytes); });
-	if (::fsync(file.fd) != 0) broken_file();
-	stop_if_interrupted();
-	broken.armed = false;
-	return {header.tables.size(), digest.bytes};
+	try {
+		stages.next();
+		require_absent(output);
+		require_absent(work);
+		const Undoable guard;
+		struct Cleanup {
+			const std::string& path;
+			bool armed = true;
+			~Cleanup() {
+				if (armed) ::unlink(path.c_str());
+			}
+		};
+		const Cleanup partial{work};
+		stages.next();
+		Header header{site.now(), {}, site.database, site.row_counts(site.database), {}, 0};
+		header.server_version = site.server_version();
+		stages.next(Json{{"tables", header.tables.size()}});
+		site.dump_to(work);
+		stop_if_interrupted();
+		stages.next();
+		// 前後で行数が違えば、まだ誰かが書いている。
+		if (const auto changed = differences(header.tables, site.row_counts(site.database)); !changed.empty()) throw SiteDataError("database_changed", changed);
+		stages.next();
+		const auto digest = digest_file(work);
+		header.dump_sha256 = digest.sha256;
+		header.dump_bytes = digest.bytes;
+		const auto line = magic + lapilli::json::stringify(build_header(header)) + "\n";
+		const Descriptor file(create_file(output));
+		Cleanup broken{output};
+		Hasher whole;
+		const auto append = [&](std::string_view bytes) {
+			write_all(file.fd, bytes);
+			whole.add(bytes);
+		};
+		append(line);
+		read_file(work, 0, append);
+		if (::fsync(file.fd) != 0) broken_file();
+		stop_if_interrupted();
+		broken.armed = false;
+		const auto bundle = whole.finish();
+		stages.finish(Json{{"bytes", bundle.bytes}, {"sha256", bundle.sha256}}, core::StepEffect::committed);
+		return {header.tables.size(), digest.bytes, bundle.bytes, bundle.sha256};
+	} catch (const std::exception& error) {
+		end_stage(stages, steps, error);
+		throw;
+	}
 }
 
-Imported import_data(const std::string& input, const std::string& sha256, const Site& site) {
-	// 中身の確かめを全部済ませてから、DB に触れる。
+namespace {
+
+struct Bundle {
+	Header header;
+	std::int64_t dump_offset = 0;
+};
+Bundle verify_bundle(const std::string& input, const std::string& sha256) {
 	struct stat info {};
 	if (::lstat(input.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) throw SiteDataError("input_invalid", "input must be an existing regular file");
 	if (digest_file(input).sha256 != sha256) throw SiteDataError("sha256_mismatch");
 	const auto [raw, offset] = read_preamble(input);
-	const auto header = validate_header(raw);
+	Bundle out{validate_header(raw), offset};
 	const auto dump = digest_file(input, offset);
-	if (dump.sha256 != header.dump_sha256 || dump.bytes != header.dump_bytes) throw SiteDataError("dump_sha256_mismatch");
+	if (dump.sha256 != out.header.dump_sha256 || dump.bytes != out.header.dump_bytes) throw SiteDataError("dump_sha256_mismatch");
+	return out;
+}
 
+/** 今の DB を残して、同じ名前の DB に復元する。失敗したら元に戻し、戻せなければ rollback_failed。 */
+Imported replace_database(const std::string& input, const Bundle& bundle, const Site& site, core::Steps& steps, const std::string& parent) {
 	const auto& name = site.database;
+	core::StepSequence stages(steps, parent, {"set-aside", "restore", "count"});
 	const Undoable guard;
 	Imported out;
-	out.tables = header.tables.size();
-	if (site.exists(name)) {
-		out.backup = backup_name(name, site.now());
-		if (site.exists(*out.backup)) throw SiteDataError("restore_failed", "backup name already in use");
-		site.rename(name, *out.backup);
-	}
-	bool created = false;
+	out.tables = bundle.header.tables.size();
+	bool renamed = false, created = false;
+	// 残ったものは親の段 (replace) が知らせる。失敗したら元に戻すので、中の段は none とする。
 	try {
+		stages.next();
+		if (site.exists(name)) {
+			out.backup = backup_name(name, site.now());
+			if (site.exists(*out.backup)) throw SiteDataError("restore_failed", "backup name already in use");
+			site.rename(name, *out.backup);
+			renamed = true;
+		}
 		stop_if_interrupted();
+		stages.next(Json{{"backup", out.backup ? Json(*out.backup) : Json(nullptr)}});
 		site.create(name);
 		created = true;
 		stop_if_interrupted();
-		site.restore_from(name, input, offset);
+		site.restore_from(name, input, bundle.dump_offset);
 		stop_if_interrupted();
-		if (const auto wrong = differences(header.tables, site.row_counts(name)); !wrong.empty()) throw SiteDataError("row_count_mismatch", wrong);
+		stages.next();
+		if (const auto wrong = differences(bundle.header.tables, site.row_counts(name)); !wrong.empty()) throw SiteDataError("row_count_mismatch", wrong);
+		stages.finish(Json{{"tables", out.tables}});
 		return out;
-	} catch (const std::exception&) {
+	} catch (const std::exception& error) {
+		end_stage(stages, steps, error);
 		try {
 			if (created) site.drop(name);
-			if (out.backup) site.rename(*out.backup, name);
+			if (renamed) site.rename(*out.backup, name);
 		} catch (const std::exception&) {
 			throw SiteDataError("rollback_failed", out.backup ? "previous data is preserved as " + *out.backup : "restored database left in place");
+		}
+		throw;
+	}
+}
+
+} // namespace
+
+Imported import_data(const std::string& input, const std::string& sha256, const Site& site, core::Steps& steps) {
+	core::StepSequence stages(steps, steps.root(), {"verify-input", "replace"});
+	try {
+		stages.next();
+		// 中身の確かめを全部済ませてから、DB に触れる。
+		const auto bundle = verify_bundle(input, sha256);
+		stages.next(Json{{"tables", bundle.header.tables.size()}, {"bytes", bundle.header.dump_bytes}});
+		auto out = replace_database(input, bundle, site, steps, stages.unit());
+		stages.finish(Json{{"backup", out.backup ? Json(*out.backup) : Json(nullptr)}}, core::StepEffect::committed);
+		return out;
+	} catch (const std::exception& error) {
+		const auto* known = dynamic_cast<const SiteDataError*>(&error);
+		if (known != nullptr && known->kind() == "rollback-failed") {
+			end_stage(stages, steps, error, core::StepEffect::partial);
+		} else if (stages.current() == "replace") {
+			stages.finish(); // 理由は中の段が持つ。元に戻したので、残ったものは無い
+		} else {
+			end_stage(stages, steps, error);
 		}
 		throw;
 	}
@@ -565,6 +668,12 @@ Site make_site(const core::EnvSource& env) {
 	};
 	site.now = core::now_ms;
 	return site;
+}
+
+void request_stop() {
+	if (!undoable) return; // まだ始めていないか、もう終わった
+	interrupted = true;
+	if (const pid_t pid = running; pid > 0) ::kill(pid, SIGKILL);
 }
 
 void stop_tools_on_signal() {

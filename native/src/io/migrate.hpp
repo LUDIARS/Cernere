@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -12,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/steps.hpp"
 #include "io/pg.hpp"
 
 namespace cr::io {
@@ -24,6 +26,7 @@ struct MigrateResult {
 	std::size_t imported_from_sqlx = 0;
 	std::size_t skipped_migrations = 0;
 	std::size_t renamed_records = 0;  // renamed-migrations.json で新しい version へ移した適用済みの記録  // CERNERE_MIGRATIONS_SKIP で飛ばした (記録しない) ファイル
+	std::size_t remaining = 0;  // limit を超えたので、次の実行に残したファイル
 	std::vector<std::string> skipped_statements;  // "<SQLSTATE>: <文の先頭 80 字>"
 };
 
@@ -56,10 +59,13 @@ std::set<std::string> skipped_migrations_from(const std::filesystem::path& dir, 
 /**
  * 適用する。ディレクトリが無ければ何もしない (Node 版と同じ)。失敗は DbError / std::runtime_error。
  * skip にある version は適用せず _migrations にも記録しない。
+ * steps で段 (prepare と、apply の下の migration ごと) を知らせ、止めるように言われたら文と文の間でやめる (StepStopped)。
+ * 1 回に適用するのは limit 件まで。
  * 適用の前に、renamed-migrations.json の旧 version の記録を新 version へ書き換える (流し直さない)。
  */
 MigrateResult run_migrations(Database& db, const std::filesystem::path& dir, const MigrateLog& log,
-                             const std::set<std::string>& skip = {});
+                             const std::set<std::string>& skip = {}, core::Steps& steps = core::silent_steps(),
+                             std::size_t limit = std::numeric_limits<std::size_t>::max());
 
 /** まだ適用していない version (適用する順)。DB は読むだけ。飛ばす分は除き、改名した分は旧い記録も適用済みとして数える。 */
 std::vector<std::string> pending_migrations(Database& db, const std::filesystem::path& dir, const std::set<std::string>& skip = {});

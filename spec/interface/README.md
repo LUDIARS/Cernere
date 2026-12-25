@@ -98,8 +98,9 @@ HTTP は `{ "error": "<文>", "code"?: "<語>" }`。`code` は、画面が動き
 
 ## チェーンに共通の値
 
-HTTP、WebSocket、CLI でチェーンを運ぶ形は決まっていない。一覧で `チェーン` とした口は、定義だけを置き、今は一つの応答で
-最後まで待つ。今の動きは、各定義の「切り替え」に書く。
+一覧で `チェーン` とした口は、段の様子を返す形を持つ。運び方は AIFormat の `protocol/chain-carriage.md`、共通の部品は
+[process-chain.md](../feature/process-chain.md) に従う。今あるのは運用のコマンドの `--json` だけで、HTTP と WebSocket の口は、
+定義だけを置き、今は一つの応答で最後まで待つ。それぞれの今の動きは、各定義の「切り替え」に書く。
 
 相手の決まりで形を変えられない口は、外を待っても `単発` とした。OAuth の戻り、OIDC の標準の口、Discord と GitHub からの
 呼び出しがこれに当たる。
@@ -426,10 +427,10 @@ HTTP、WebSocket、CLI でチェーンを運ぶ形は決まっていない。一
 | [`admin.admin-role.grant`](admin-cli.md#adminadmin-rolegrant) | `cernere-admin grant-admin` | 単発 | 1000 / - | あり | `cli` |
 | [`admin.data-sharing.grant`](admin-cli.md#admindata-sharinggrant) | `cernere-admin grant-data-sharing` | 単発 | 1000 / - | あり | `cli` |
 | [`admin.oidc-client.register`](admin-cli.md#adminoidc-clientregister) | `cernere-admin register-oidc-client` | 単発 | 1000 / - | あり | `cli` |
-| [`admin.project.register`](admin-cli.md#adminprojectregister) | `cernere-admin register-project` | チェーン | 1000 / 120000 (案) | あり | `cli` |
-| [`admin.project-secret.rotate`](admin-cli.md#adminproject-secretrotate) | `cernere-admin rotate-project-secret` | チェーン | 1000 / 120000 (案) | あり | `cli` |
-| [`admin.site-data.export`](admin-cli.md#adminsite-dataexport) | `cernere-admin export-data` | チェーン | 1000 / 900000 (案) | あり | `cli` |
-| [`admin.site-data.import`](admin-cli.md#adminsite-dataimport) | `cernere-admin import-data` | チェーン | 1000 / 900000 (案) | あり | `cli` |
-| [`database.migrate`](admin-cli.md#databasemigrate) | `cernere-migrate` | チェーン | 1000 / 未定 | あり | `cli` |
+| [`admin.project.register`](admin-cli.md#adminprojectregister) | `cernere-admin register-project` | チェーン | 1000 / 120000 | あり | `cli` |
+| [`admin.project-secret.rotate`](admin-cli.md#adminproject-secretrotate) | `cernere-admin rotate-project-secret` | チェーン | 1000 / 120000 | あり | `cli` |
+| [`admin.site-data.export`](admin-cli.md#adminsite-dataexport) | `cernere-admin export-data` | チェーン | 1000 / 900000 | あり | `cli` |
+| [`admin.site-data.import`](admin-cli.md#adminsite-dataimport) | `cernere-admin import-data` | チェーン | 1000 / 900000 | あり | `cli` |
+| [`database.migrate`](admin-cli.md#databasemigrate) | `cernere-migrate` | チェーン | 1000 / 3600000 | あり | `cli` |
 | [`server.run`](admin-cli.md#serverrun) | `cernere-server` | 常駐 | - | あり | `cli` |
 | [`server.check`](admin-cli.md#servercheck) | `cernere-server --check` | 単発 | 1000 / - | なし | `cli` |

@@ -11,6 +11,7 @@
 #include "core/integer.hpp"
 #include "lapilli/fs.hpp"
 #include "live_world.hpp"
+#include "steps_fixture.hpp"
 
 using namespace cr;
 using namespace cr::test;
@@ -28,9 +29,9 @@ std::optional<std::string> env(const std::string& name) {
 	if (name == "EXCUBITOR_PORT") return "23456";
 	return std::nullopt;
 }
-std::string run(const std::vector<std::string>& arguments) {
+std::string run(const std::vector<std::string>& arguments, core::Steps& steps = core::silent_steps()) {
 	try {
-		return op::run(arguments, env, world().network.outbound());
+		return op::run(arguments, env, world().network.outbound(), steps).message;
 	} catch (const std::exception& e) {
 		return "failed: " + op::failure_message(e);
 	}
@@ -111,10 +112,17 @@ LAPILLI_TEST("register-project と rotate-project-secret は、秘密を Vault �
 	LAPILLI_CHECK(run({"rotate-project-secret", "--project", "ops", "--service", "ops"}).starts_with("failed: Vault credential save failed"));
 	LAPILLI_CHECK(project("ops").at(1) == before);
 	vault_answers();
-	LAPILLI_CHECK_EQ(run({"rotate-project-secret", "--project", "ops", "--service", "ops"}), saved);
+	test::RecordedSteps steps;
+	LAPILLI_CHECK_EQ(run({"rotate-project-secret", "--project", "ops", "--service", "ops"}, steps), saved);
 	row = project("ops");
+	const auto text = lapilli::text::js_join(steps.events, "\n");
+	LAPILLI_CHECK(text.starts_with("settings begin\nsettings done\ndefine begin\ndefine done {\"key\":\"ops\",\"reactivated\":false}\nsave-vault begin\nread-bindings begin"));
+	LAPILLI_CHECK(text.ends_with("write-secret done\nsave-vault done\ncommit begin\ncommit done {\"clientId\":\"" + *client + "\"}"));
+	LAPILLI_CHECK(text.find(stored.at("OPS_CERNERE_CLIENT_SECRET").get<std::string>()) == std::string::npos);
 	LAPILLI_CHECK(row.at(0) == client && row.at(1) != before && core::bcrypt::compare(stored.at("OPS_CERNERE_CLIENT_SECRET").get<std::string>(), *row.at(1)));
-	LAPILLI_CHECK_EQ(run({"rotate-project-secret", "--project", "none", "--service", "ops"}), std::string("failed: Project not found"));
+	test::RecordedSteps missing;
+	LAPILLI_CHECK_EQ(run({"rotate-project-secret", "--project", "none", "--service", "ops"}, missing), std::string("failed: Project not found"));
+	LAPILLI_CHECK_EQ(missing.last(), std::string("define failed not-found"));
 
 	// 無効にした project は、資格情報を変えずに有効へ戻す。
 	vault_answers();
