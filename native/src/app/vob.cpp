@@ -26,7 +26,6 @@ constexpr std::int64_t minute_ms = 60'000;
 constexpr std::int64_t day_ms = 24 * 60 * minute_ms;
 constexpr std::int64_t token_ttl_ms = 30 * minute_ms;
 
-AppError invalid_token() { return {422, "vob_token_invalid", "vob_token_invalid"}; }
 AppError disabled() { return {503, "V.O.B registration is not configured", "vob_disabled"}; }
 
 io::PgValue iso(MaybeTime at) { return at ? io::PgValue(core::to_iso8601(*at)) : io::PgValue(); }
@@ -257,38 +256,36 @@ Json shared_members(io::Database& db, const Config& config, const std::string& a
 
 // ── パスキーの登録 ──────────────────────────────────────────
 
-SignupPlan precheck_signup(io::Database& db, const Config& config, External* external, const std::string& token) {
+AppError invalid_signup_link() { return {422, "vob_token_invalid", "vob_token_invalid"}; }
+
+SignupPlan find_signup(io::Database& db, const Config& config, const External* external, const std::string& token) {
 	const auto vob = load_config(db, config);
-	if (!vob || external == nullptr) throw invalid_token();
+	if (!vob || external == nullptr) throw invalid_signup_link();
 	const auto rows = db.query("SELECT id, discord_user_id, discord_username, " + cmd::iso("guild_joined_at") + ", organization_id, requires_approval "
 	                           "FROM vob_registration_tokens WHERE token_hash = $1 AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > clock_timestamp()",
 	                           {hash_token(token)});
-	if (rows.empty()) throw invalid_token();
+	if (rows.empty()) throw invalid_signup_link();
 	const auto& row = rows.rows[0];
-	SignupPlan plan{*row[0], {*row[1], row[2], row[3] ? core::parse_iso8601(*row[3]) : std::nullopt, *row[4], row[5] == "t"}, *vob};
-	// 発行の後でサーバーを抜けた人・別の経路で連携した人は通さない。
-	bool member = false;
-	try {
-		member = fetch_member(external->fetch, *vob, plan.token.discord_user_id).has_value();
-	} catch (const std::exception&) {
-		core::log::error("[vob] membership could not be confirmed at sign-up");
-	}
-	if (!member || is_linked(db, plan.token.discord_user_id)) throw invalid_token();
-	return plan;
+	if (is_linked(db, *row[1])) throw invalid_signup_link(); // 発行の後に、別の経路で連携した
+	return {*row[0], {*row[1], row[2], row[3] ? core::parse_iso8601(*row[3]) : std::nullopt, *row[4], row[5] == "t"}, *vob};
+}
+
+bool is_still_member(const External& external, const SignupPlan& plan) {
+	return fetch_member(external.fetch, plan.config, plan.token.discord_user_id).has_value();
 }
 
 bool apply_signup(io::Database& tx, const std::string& user_id, const SignupPlan& plan) {
 	const auto& token = plan.token;
 	if (tx.query("UPDATE vob_registration_tokens SET consumed_at = clock_timestamp(), consumed_by_user_id = $2 WHERE id = $1 AND consumed_at IS NULL "
 	             "AND revoked_at IS NULL AND expires_at > clock_timestamp() RETURNING id", {plan.token_id, user_id}).empty()) {
-		throw invalid_token();
+		throw invalid_signup_link();
 	}
 	try {
 		tx.query("UPDATE users SET discord_id = $2, discord_username = $3, registration_origin = 'discord_vob', registration_place_id = $4 WHERE id = $1",
 		         {user_id, token.discord_user_id, token.discord_username, token.organization_id});
 	} catch (const io::DbError& error) {
 		// 同時に同じ Discord ID が別のアカウントに連携された。
-		if (error.sqlstate() == "23505") throw invalid_token();
+		if (error.sqlstate() == "23505") throw invalid_signup_link();
 		throw;
 	}
 	if (token.requires_approval) return true;

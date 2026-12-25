@@ -15,6 +15,7 @@ import {
   type RegistrationResponseJSON,
 } from "./webauthn";
 import { authorizeAction } from "./action-auth";
+import { ChainFailure, runChain } from "./chain-client";
 import { getAccessToken, setTokens } from "./browser-token-store";
 import { setStoredUser } from "./api";
 import { rememberRegisteredPasskeyCookie } from "./login-cookie";
@@ -60,6 +61,33 @@ function storeSession(data: SessionResponse): void {
   setStoredUser({ id: data.user.id, name: data.user.displayName ?? "", email: "", role: data.user.role });
 }
 
+/** 登録リンクが使えないと分かった段の理由。今までの 422 と同じ案内にする。 */
+const LINK_REFUSALS = new Set(["link-invalid", "not-member", "membership-unknown", "link-used"]);
+
+const MAYBE_CREATED = "結果を受け取れませんでした。アカウントは出来ていることがあります。先に、作ったパスキーでログインを試してください。";
+
+/** V.O.B の Discord 発行リンクから作る (spec/feature/vob-discord-registration.md)。Discord の返事を待つので、チェーンで受ける。 */
+async function finishVobSignup(fields: { signupId: string; response: RegistrationResponseJSON; vobToken: string }): Promise<SessionResponse> {
+  try {
+    return await runChain<SessionResponse>({
+      path: "/api/passkey-signup/finish",
+      fields,
+      guest: true,
+      previous: () => post<SessionResponse>("signup-finish", fields),
+      messages: {
+        "ceremony-expired": "時間が経ったため、作成できませんでした。もう一度「はじめる」を押してください。",
+        "registration-invalid": "パスキーを確かめられませんでした。もう一度「はじめる」を押してください。",
+        interrupted: MAYBE_CREATED,
+        "result-gone": MAYBE_CREATED,
+        timed_out: MAYBE_CREATED,
+      },
+    });
+  } catch (error) {
+    if (error instanceof ChainFailure && LINK_REFUSALS.has(error.kind)) throw Object.assign(error, { code: "vob_token_invalid" });
+    throw error;
+  }
+}
+
 /**
  * 新しく始める: この端末に新しいパスキーを作り、そのままログインする。
  * venueChallengeId は会場確認済みのときだけ付ける (spec/feature/venue-network-registration.md §6)。
@@ -69,12 +97,13 @@ export async function signupWithPasskey(options: { venueChallengeId?: string; vo
   const begin = await post<{ signupId: string; options: PublicKeyCredentialCreationOptionsJSON }>("signup-begin",
     options.venueChallengeId ? { venueChallengeId: options.venueChallengeId } : {});
   const response = await startRegistration({ optionsJSON: begin.options });
-  const data = await post<SessionResponse>("signup-finish", {
-    signupId: begin.signupId, response,
-    ...(options.venueChallengeId ? { venueChallengeId: options.venueChallengeId } : {}),
-    // V.O.B の Discord 発行リンク (spec/feature/vob-discord-registration.md)。無効なら 422 vob_token_invalid。
-    ...(options.vobToken ? { vobToken: options.vobToken } : {}),
-  });
+  const { signupId } = begin;
+  const data = options.vobToken
+    ? await finishVobSignup({ signupId, response, vobToken: options.vobToken })
+    : await post<SessionResponse>("signup-finish", {
+      signupId, response,
+      ...(options.venueChallengeId ? { venueChallengeId: options.venueChallengeId } : {}),
+    });
   rememberRegisteredPasskeyCookie();
   storeSession(data);
   return data;

@@ -484,7 +484,7 @@ DB や復号などの失敗は 503「Discord Bot の設定を読み書きでき�
 
 保存した設定で、Discord のサーバーに `/register` を登録する。同じ内容で上書きするので、何度送ってもよい。
 
-- 口は `discord_bot.register_commands`。チェーン (運び方は未確定)。要求の項目は無い。`waitMs` は 1000、`timeoutMs` は 45000
+- 口は `POST /api/discord-bot/register-commands` のチェーン。`/auth` の `discord_bot.register_commands` も残す。要求の項目は無い。`waitMs` は 1000、`timeoutMs` は 45000
   (DB の上限 30 秒と、Discord の 10 秒に、余裕を加えた)、`retainMs` は 600000、`durable` は `true`、`cancel` は `none`、
   同時に進める数は全体で 1。
 
@@ -496,14 +496,16 @@ discord-bot-register-commands
 
 | 単位 | `after` | 必須 | 結果 | 失敗の理由 | 実行する所 | 上限の時間 |
 |---|---|---|---|---|---|---|
-| `settings` | - | 必須 | なし | `not-configured` (再試行不可) | 自分 (DB) | 30 秒 |
+| `settings` | - | 必須 | なし | `not-configured` (再試行不可)、`database-failed` (再試行可) | 自分 (DB) | 30 秒 |
 | `put` | `settings` | 必須 | `registered:文字列[]` | `refused`、`unreachable` (再試行可)。届いたか分からなければ `effect` は `unknown` | Discord `PUT …/guilds/{id}/commands` | 10 秒 |
 
 - 深さは 2、単位は最大 3。応答: `registered:文字列の配列` (登録したコマンドの名前)。
-- 拒否: 400「先に Application ID・Bot トークン・サーバー ID を保存してください」、502「Discord command registration failed (<番号>)」。
-  通信の失敗と時間切れは、上の 503 になる。
-- ケース: 1 秒以内に終わる → `registered:["register"]`。遅い → `pending` の後に push。Discord が 401 → `put` が失敗し、502。
-- 切り替え: 今は終わるまで答えず、最長 10 秒ほど待つ。呼ぶのは Bot の設定の画面だけ。画面を替えるまで今の口を残す。
+- チェーンの拒否: 403「System admin required」、400 (項目がある)。設定の不足と Discord の失敗は、上の段の理由で返る。
+- `/auth` の口の拒否: 400「先に Application ID・Bot トークン・サーバー ID を保存してください」、
+  502「Discord command registration failed (<番号>)」。通信の失敗と時間切れは、上の 503 になる。
+- ケース: 1 秒以内に終わる → `registered:["register"]`。遅い → `pending` の後に push。Discord が 401 → `put` が `refused` で失敗する。
+- 切り替え: Bot の設定の画面はチェーンを使い、チェーンの無い版のサーバーでは `/auth` の口を使う。`/auth` の口は終わるまで答えず、
+  最長 10 秒ほど待つ。
 
 ## workload_authority
 

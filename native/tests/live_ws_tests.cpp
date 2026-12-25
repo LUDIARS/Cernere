@@ -27,6 +27,7 @@
 #include "app/mfa.hpp"
 #include "app/session_registry.hpp"
 #include "app/session_store.hpp"
+#include "app/alert_start.hpp"
 #include "app/notify.hpp"
 #include "app/ws_server.hpp"
 #include "core/jwt.hpp"

@@ -107,7 +107,7 @@ HTTP は `{ "error": "<文>", "code"?: "<語>" }`。`code` は、画面が動き
 
 ## 一覧
 
-全部で 290 件。このうちチェーンにするものは 15 件。使う相手の「見つからない」は、公開リポに呼ぶコードが無いこと、
+全部で 290 件。このうちチェーンにするものは 14 件。使う相手の「見つからない」は、公開リポに呼ぶコードが無いこと、
 「なし」は、廃止したか、まだ画面が無いことを示す。
 
 ### サーバーの資格とトークン
@@ -179,8 +179,8 @@ HTTP は `{ "error": "<文>", "code"?: "<語>" }`。`code` は、画面が動き
 | [`action.begin`](passkey.md#actionbegin) | `POST /api/auth/action/begin` | 単発 | 1000 / - | あり | `browser` |
 | [`action.finish`](passkey.md#actionfinish) | `POST /api/auth/action/finish` | 単発 | 1000 / - | あり | `browser` |
 | [`passkey.signup-begin`](passkey.md#passkeysignup-begin) | `POST /api/auth/passkey/signup-begin` | 単発 | 1000 / - | あり | `browser` |
-| [`passkey.signup-finish`](passkey.md#passkeysignup-finish) | `POST /api/auth/passkey/signup-finish` | チェーン | 1000 / 10000 | あり | `browser` |
-| [`passkey.composite-signup-finish`](passkey.md#passkeycomposite-signup-finish) | `POST /api/auth/passkey/composite-signup-finish` | チェーン | 1000 / 10000 | あり | 見つからない |
+| [`passkey.signup-finish`](passkey.md#passkeysignup-finish) | `POST /api/passkey-signup/finish`、`POST /api/auth/passkey/signup-finish` | チェーン | 1000 / 10000 | あり | `browser` |
+| [`passkey.composite-signup-finish`](passkey.md#passkeycomposite-signup-finish) | `POST /api/auth/passkey/composite-signup-finish` | 単発 | 1000 / - | あり | 見つからない |
 | [`passkey.login-begin`](passkey.md#passkeylogin-begin) | `POST /api/auth/passkey/login-begin` | 単発 | 1000 / - | あり | `cli` |
 | [`passkey.login-finish`](passkey.md#passkeylogin-finish) | `POST /api/auth/passkey/login-finish` | 単発 | 1000 / - | あり | `cli` |
 | [`passkey.composite-login-begin`](passkey.md#passkeycomposite-login-begin) | `POST /api/auth/passkey/composite-login-begin` | 単発 | 1000 / - | あり | `browser` |
@@ -274,7 +274,7 @@ HTTP は `{ "error": "<文>", "code"?: "<語>" }`。`code` は、画面が動き
 | [`user-access.list`](ws-user-account.md#user-accesslist) | `user_access.list` | 単発 | 1000 / - | なし | `browser` |
 | [`user-access.decide`](ws-user-account.md#user-accessdecide) | `user_access.decide` | 単発 | 1000 / - | あり | `browser` |
 | [`login-alert.list`](ws-user-account.md#login-alertlist) | `login_alert.list` | 単発 | 1000 / - | なし | `browser` |
-| [`login-alert.start`](ws-user-account.md#login-alertstart) | `login_alert.start` | チェーン | 1000 / 90000 | あり | `browser` |
+| [`login-alert.start`](ws-user-account.md#login-alertstart) | `POST /api/login-alert/start`、`login_alert.start` | チェーン | 1000 / 90000 | あり | `browser` |
 | [`login-alert.verify`](ws-user-account.md#login-alertverify) | `login_alert.verify` | 単発 | 1000 / - | あり | `browser` |
 | [`login-alert.remove`](ws-user-account.md#login-alertremove) | `login_alert.remove` | 単発 | 1000 / - | あり | `browser` |
 | [`device-session.list`](ws-user-account.md#device-sessionlist) | `device_session.list` | 単発 | 1000 / - | なし | `browser` |
@@ -348,7 +348,7 @@ HTTP は `{ "error": "<文>", "code"?: "<語>" }`。`code` は、画面が動き
 | [`mcp-connector.set-active`](ws-user-admin.md#mcp-connectorset-active) | `mcp_connector.set_active` | 単発 | 1000 / - | あり | なし |
 | [`discord-bot.get`](ws-user-admin.md#discord-botget) | `discord_bot.get` | 単発 | 1000 / - | なし | `browser` |
 | [`discord-bot.update`](ws-user-admin.md#discord-botupdate) | `discord_bot.update` | 単発 | 1000 / - | あり | `browser` |
-| [`discord-bot.register-commands`](ws-user-admin.md#discord-botregister-commands) | `discord_bot.register_commands` | チェーン | 1000 / 45000 | あり | `browser` |
+| [`discord-bot.register-commands`](ws-user-admin.md#discord-botregister-commands) | `POST /api/discord-bot/register-commands`、`discord_bot.register_commands` | チェーン | 1000 / 45000 | あり | `browser` |
 | [`workload-authority.register`](ws-user-admin.md#workload-authorityregister) | `workload_authority.register` | 単発 | 1000 / - | あり | `browser` |
 | [`workload-authority.grant`](ws-user-admin.md#workload-authoritygrant) | `workload_authority.grant` | 単発 | 1000 / - | あり | `browser` |
 | [`workload-authority.revoke-principal`](ws-user-admin.md#workload-authorityrevoke-principal) | `workload_authority.revoke_principal` | 単発 | 1000 / - | あり | `browser` |

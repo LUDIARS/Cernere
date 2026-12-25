@@ -16,8 +16,7 @@ status: implemented
 - 各 module の表の「口」は、`module_request` に書く `module.action`。「proof」は、直前のパスキーの確認が要るか。
 - 「認可」が「本人」の操作は、自分のデータだけを扱う。
 - 拒否の `409「…」` は、`error` の `message`。数字は分類で、応答には出ない。共通の拒否は書かない。
-- 答え方は、[login-alert.start](#login-alertstart) のほかは `単発`、`waitMs` はどれも 1000。チェーンの節の木と単位は
-  これからの形の定義で、今の動きは、その節の「切り替え」の表に書く。
+- 答え方は、[login-alert.start](#login-alertstart) のほかは `単発`、`waitMs` はどれも 1000。
 - 日時は UTC の ISO 8601 の文字列。
 
 ## profile
@@ -286,7 +285,7 @@ login か表示名の一部で利用者を探す。組織へ人を足すとき�
 
 | 項目 | 内容 |
 |---|---|
-| 口 | `login_alert.start`。チェーン (運び方は未確定) |
+| 口 | `POST /api/login-alert/start` のチェーン。`/auth` の `login_alert.start` も残す |
 | 版 | 1。項目の追加は互換 |
 | 認証と認可 | 本人。proof `login_alert.manage` |
 | 副作用 | 確かめていない前の宛先を外し、新しい宛先を作る。DM が 1 通届く |
@@ -308,13 +307,14 @@ login-alert-start
 
 | 単位 | `after` | 必須 | 結果 | 失敗の理由 | 実行する所 | 上限の時間 |
 |---|---|---|---|---|---|---|
-| `target` | - | 必須 | なし。宛先を応答に出さない | `not-linked`、`already-active` (再試行不可) | 自分 (DB) | 30 秒 |
+| `target` | - | 必須 | なし。宛先を応答に出さない | `not-linked`、`already-active` (再試行不可)、`database-failed` (再試行可) | 自分 (DB) | 30 秒 |
 | `dm` | `target` | 必須 | なし。番号を応答に出さない | `child-failed`。作った行を外してから終える | 自分 | 20 秒 |
 | `dm-open` | - | 必須 | なし | `refused` (再試行不可)、`rate-limited`、`unreachable` (再試行可) | Discord `POST /users/@me/channels` | 10 秒 |
 | `dm-send` | `dm-open` | 必須 | なし | 同じ | Discord `POST /channels/{id}/messages` | 10 秒 |
-| `activate` | `dm` | 必須 | なし | `target-changed` (再試行可)。DM は届いている | 自分 (DB) | 30 秒 |
+| `activate` | `dm` | 必須 | なし | `target-changed`、`database-failed` (再試行可)。DM は届いている | 自分 (DB) | 30 秒 |
 
 - 深さは 3、単位は最大 6。失敗したら次へ進まない。Discord の応答は 1 回 10 秒で打ち切る。送り直しはしない。
+- チェーンが受け付ける前に断るのは、下の表の 400 と、proof の 403 だけ。ほかの行は `/auth` の口の答えで、チェーンでは段の理由になる。
 
 | 拒否 | 条件 | 復旧 |
 |---|---|---|
@@ -330,15 +330,11 @@ login-alert-start
 | 入力・状況 | 期待結果 |
 |---|---|
 | 規定時間内に DM が送れる | `sent:true`。宛先はまだ `verified:false` |
-| Discord の応答が遅い | 1 秒で `pending`。`dm` の終わりが push で届く (今は、終わるまで応答が無い) |
+| Discord の応答が遅い | 1 秒で `pending`。`dm` の終わりが push で届く |
 | DM の送信が 403 | 失敗。宛先の行は外れていて、一覧に出ない |
 
-| 切り替え | 内容 |
-|---|---|
-| 今の口 | 同じ操作が、終わるまで答えない。外を待つのは最長 20 秒。その間、同じ接続のほかの操作も待つ |
-| 今の相手 | Cernere の通知の設定の画面 |
-| 変わること | 1 秒で答え、残りは push で届く。ほかの操作を止めない |
-| 並べて動かす間 | 画面を新しい口に替えるまで残す |
+切り替え: 通知の設定の画面はチェーンを使い、チェーンの無い版のサーバーでは `/auth` の口を使う。`/auth` の口は終わるまで答えず、
+外を待つ最長 20 秒の間、同じ接続のほかの操作も待つ。
 
 ### login-alert.verify
 

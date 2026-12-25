@@ -11,6 +11,7 @@
 #include <string_view>
 #include <utility>
 
+#include "app/alert_start.hpp"
 #include "app/background.hpp"
 #include "app/chain_service.hpp"
 #include "app/config.hpp"
@@ -24,6 +25,7 @@
 #include "app/oidc_clients.hpp"
 #include "app/oidc_keys.hpp"
 #include "app/onsite.hpp"
+#include "app/passkey.hpp"
 #include "app/preflight.hpp"
 #include "app/session_registry.hpp"
 #include "app/session_store.hpp"
@@ -116,6 +118,9 @@ int main(int argc, char** argv) {
 		app::chain::Service chains(db, config, dispatcher);
 		registry.on_user_closed([&chains](const std::string& user_id) { chains.desk().revoke(user_id); });
 		app::glab::register_chains(chains, glab);
+		app::notify::register_alert_chain(chains, notifier);
+		app::vob::register_chains(chains, external);
+		app::register_signup_chain(chains, app::AuthDeps{db, sessions, config, &projects, &registry, &external});
 		chains.start();
 
 		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, &oidc_keys, &external, &glab, &chains});

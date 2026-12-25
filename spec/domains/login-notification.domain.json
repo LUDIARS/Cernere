@@ -5,7 +5,7 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "(^|/)native/src/app/(?:notify|security_event)\\.[^/]+$"
+      "pathPattern": "(^|/)native/src/app/(?:alert_start|notify|security_event)\\.[^/]+$"
     },
     {
       "pathPattern": "(^|/)native/tests/(?:app_notify_vob_tests|live_notify_vob_tests|notify_vob_samples)\\.[^/]+$"
