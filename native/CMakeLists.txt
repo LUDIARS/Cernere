@@ -160,6 +160,7 @@ add_library(cr_app STATIC
   src/app/google_oidc.cpp
   src/app/oauth_link.cpp
   src/app/notify.cpp
+  src/app/alert_start.cpp
   src/app/glab.cpp
   src/app/glab_chain.cpp
   src/app/glab_members.cpp

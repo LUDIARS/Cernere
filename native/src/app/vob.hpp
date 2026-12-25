@@ -19,6 +19,9 @@
 namespace cr::app {
 class Dispatcher;
 }
+namespace cr::app::chain {
+class Service;
+}
 
 namespace cr::app::vob {
 
@@ -122,12 +125,18 @@ struct SignupPlan {
 	TokenRequest token;
 	VobConfig config;
 };
-/** 登録の challenge を使う前の確認: 有効な設定とトークン、今もサーバーに居ること、ほかのアカウントに連携済みでないこと。だめなら 422。 */
-SignupPlan precheck_signup(io::Database& db, const Config& config, External* external, const std::string& token);
+/** 登録の challenge を使う前の確認: 有効な設定と、まだ使え、ほかのアカウントに連携済みでない登録リンク。だめなら 422。 */
+SignupPlan find_signup(io::Database& db, const Config& config, const External* external, const std::string& token);
+/** 今もサーバーに居るか。Discord に確かめられなければ例外。 */
+bool is_still_member(const External& external, const SignupPlan& plan);
+/** 登録リンクが使えないときの 422。 */
+AppError invalid_signup_link();
 /** 利用者の行を作った直後に同じ transaction で呼ぶ。許可待ちなら true。 */
 bool apply_signup(io::Database& tx, const std::string& user_id, const SignupPlan& plan);
 
 /** /auth の module "discord_bot" (system admin だけ)。 */
 void register_commands(Dispatcher& dispatcher, External& external);
+/** POST /api/discord-bot/register-commands (system admin だけ)。 */
+void register_chains(chain::Service& chains, External& external);
 
 } // namespace cr::app::vob

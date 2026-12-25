@@ -9,12 +9,12 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "app/mfa.hpp"
 #include "app/outbound.hpp"
 
 namespace cr::app {
-class Dispatcher;
 class SessionRegistry;
 } // namespace cr::app
 
@@ -23,10 +23,12 @@ namespace cr::app::notify {
 /** permanent は宛先側の事情で、待っても直らない失敗。retry_after_ms は相手が指定した待ち時間 (無ければ 0)。 */
 class DeliveryError : public std::runtime_error {
 public:
-	DeliveryError(const std::string& message, bool permanent, std::int64_t retry_after_ms = 0)
-	    : std::runtime_error(message), permanent(permanent), retry_after_ms(retry_after_ms) {}
+	DeliveryError(const std::string& message, bool permanent, std::int64_t retry_after_ms = 0, std::string kind = {})
+	    : std::runtime_error(message), permanent(permanent), retry_after_ms(retry_after_ms), kind(!kind.empty() ? std::move(kind) : permanent ? "refused" : "unreachable") {}
 	const bool permanent;
 	const std::int64_t retry_after_ms;
+	/** 段の失敗の理由: refused、rate-limited、unreachable。 */
+	const std::string kind;
 };
 
 struct Event {
@@ -53,12 +55,13 @@ struct Notifier {
 	Outbound fetch{};
 };
 
+/** DM の相手を開き、その channel の番号を返す。 */
+std::string open_discord_dm(const Config& config, const Outbound& fetch, const std::string& discord_user_id);
+void post_discord_dm(const Config& config, const Outbound& fetch, const std::string& channel, const std::string& text);
 void send_discord_dm(const Config& config, const Outbound& fetch, const std::string& discord_user_id, const std::string& text);
 /** 配送待ちを最大 20 行借りて送る。借りた行数を返す。複数のプロセスが同時に動かしても同じ行を掴まない。 */
 std::size_t drain_outbox(const Notifier& n);
 /** since より後に増えた未決の利用申請があれば、未決の総数を有効な admin に知らせる。知らせた admin の数。 */
 std::size_t send_access_request_digest(io::Database& db, std::int64_t since_ms);
-/** login_alert.start (宛先を足し、確認番号を送る)。 */
-void register_alert_start(Dispatcher& dispatcher, const Notifier& n);
 
 } // namespace cr::app::notify

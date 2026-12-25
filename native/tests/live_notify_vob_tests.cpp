@@ -4,6 +4,7 @@
 
 #include <openssl/evp.h>
 
+#include "app/alert_start.hpp"
 #include "app/notify.hpp"
 #include "app/security_event.hpp"
 #include "app/vob.hpp"
@@ -74,6 +75,9 @@ void prepare(World& w) {
 	           "('plain', 'plain', 'Plain', 'plain-client', 'x', '{}'::jsonb)");
 	app::notify::register_alert_start(*w.dispatcher, notifier(w));
 	app::vob::register_commands(*w.dispatcher, w.external);
+	app::notify::register_alert_chain(*w.chains, notifier(w));
+	app::vob::register_chains(*w.chains, w.external);
+	app::register_signup_chain(*w.chains, app::AuthDeps{w.db, *w.sessions, w.config, &w.projects, &w.registry, &w.external});
 }
 
 Json bot_settings(const Json& patch = Json::object()) {
@@ -133,16 +137,46 @@ std::vector<std::string> notices(std::size_t expected) {
 	return out;
 }
 
-/** 用意した登録の応答で signup-finish を呼ぶ (signup-begin の記録は、応答に合う challenge で直接置く)。成功できるのは番号ごとに 1 回。 */
-Reply sign_up(int sample, const std::string& token, const Json& patch = Json::object()) {
+/** 用意した登録の応答と、それに合う begin の記録。 */
+Json signup_fields(int sample, const std::string& token) {
 	static const Json samples = lapilli::json::parse(venue_signup_samples);
 	const auto id = app::random_uuid();
 	const Json record{{"challenge", samples.at(static_cast<std::size_t>(sample)).at("challenge")}, {"userId", app::random_uuid()}};
 	world().redis.set_ex("passkey:signup:" + id, lapilli::json::stringify(record), 300);
-	Json body{{"signupId", id}, {"response", samples.at(static_cast<std::size_t>(sample)).at("response")}, {"vobToken", token}};
+	return Json{{"signupId", id}, {"response", samples.at(static_cast<std::size_t>(sample)).at("response")}, {"vobToken", token}};
+}
+
+/** 用意した登録の応答で signup-finish を呼ぶ (signup-begin の記録は、応答に合う challenge で直接置く)。成功できるのは番号ごとに 1 回。 */
+Reply sign_up(int sample, const std::string& token, const Json& patch = Json::object()) {
+	auto body = signup_fields(sample, token);
 	body.update(patch);
 	return request(http::verb::post, "/api/auth/passkey/signup-finish", {}, lapilli::json::stringify(body));
 }
+
+/** 画面から始めるチェーン。headers が本人の示し方 (Authorization か、ログイン前の鍵)。 */
+struct ChainCall {
+	std::string path;
+	Headers headers;
+	std::string chain = app::random_uuid();
+	[[nodiscard]] Reply begin(Json fields) const {
+		fields["ctx"] = Json{{"chain", chain}, {"call", "1"}, {"unitLimit", 256}, {"waitMs", 5000}};
+		auto all = headers;
+		all.emplace_back("Origin", frontend);
+		return request(http::verb::post, path, all, lapilli::json::stringify(fields));
+	}
+	[[nodiscard]] Reply read() const { return request(http::verb::get, "/api/chains/" + chain + "/1?afterSeq=0", headers); }
+};
+/** 段ごとの状態と理由。 */
+std::string stages(const Reply& r) {
+	std::string out;
+	for (const auto& row : r.body.at("trace")) {
+		if (row.at("unit") == "1") continue;
+		out += (out.empty() ? "" : ", ") + row.at("name").get<std::string>() + " " + row.at("status").get<std::string>();
+		if (row.contains("error")) out += " " + row.at("error").at("kind").get<std::string>();
+	}
+	return out;
+}
+std::string chain_error(const Reply& r) { return std::to_string(r.status) + " " + r.body.at("error").at("code").get<std::string>(); }
 
 std::string one(const std::string& sql, const io::PgParams& params = {}) {
 	const auto rows = world().db.query(sql, params);
@@ -473,4 +507,95 @@ LAPILLI_TEST("参加から日が浅い人は許可待ちになり、管理者の
 	LAPILLI_CHECK(found);
 	w.command(admin, "user_access", "decide", decision, id);
 	LAPILLI_CHECK_EQ(one("SELECT role FROM organization_members WHERE organization_id = $1 AND user_id = $2", {organization, id}), std::string("member"));
+}
+
+LAPILLI_TEST("宛先の追加のチェーンは、段ごとの理由を返し、届かなかった宛先を残さない") {
+	auto& w = world();
+	w.network.clear();
+	w.db.query("DELETE FROM login_alert_targets");
+	w.db.query("UPDATE users SET discord_id = NULL");
+	const Json target{{"channel", "discord"}};
+	const auto start = [&](const Json& fields, bool proven = true) {
+		const auto token = w.token_for(bob);
+		Headers headers{{"Authorization", "Bearer " + token}};
+		if (proven) {
+			headers.emplace_back("X-Cernere-Action-Proof",
+			                     app::issue_action_proof(w.redis, {bob, app::http_action_binding(token), "login_alert.manage", "discord"}).at("proof").get<std::string>());
+		}
+		return ChainCall{"/api/login-alert/start", headers}.begin(fields);
+	};
+	LAPILLI_CHECK_EQ(start(target, false).status, 403);
+	LAPILLI_CHECK_EQ(start(Json{{"channel", "google"}}).status, 403); // 証明の宛先と違う
+	LAPILLI_CHECK_EQ(stages(start(target)), std::string("target failed not-linked, dm skipped, activate skipped"));
+	w.db.query("UPDATE users SET discord_id = $2 WHERE id = $1", {bob, member_id});
+	w.network.on(dm_url, 200, Json{{"id", "555555555555555555"}});
+	w.network.on(dm_message_url, 429, Json::object());
+	LAPILLI_CHECK_EQ(stages(start(target)), std::string("target succeeded, dm-open succeeded, dm-send failed rate-limited, dm failed child-failed, activate skipped"));
+	LAPILLI_CHECK_EQ(one("SELECT count(*) FROM login_alert_targets WHERE removed_at IS NULL"), std::string("0"));
+	w.network.on(dm_message_url, 200, Json::object());
+	const auto sent = start(target);
+	LAPILLI_CHECK((sent.body.at("chainState") == "succeeded" && sent.body.at("data") == Json{{"sent", true}}));
+	LAPILLI_CHECK_EQ(one("SELECT count(*) FROM login_alert_targets WHERE removed_at IS NULL AND verification_digest IS NOT NULL"), std::string("1"));
+	const auto text = lapilli::json::parse(w.network.sent().back().body).at("content").get<std::string>();
+	const auto code = text.substr(text.find("確認番号: ") + std::string("確認番号: ").size(), 6);
+	LAPILLI_CHECK(!lapilli::json::stringify(sent.body).contains(code)); // 番号は、宛先にだけ届く
+	w.db.query("DELETE FROM login_alert_targets");
+}
+
+LAPILLI_TEST("コマンドの登録のチェーンは管理者だけが始められ、登録した名前か、止まった段を返す") {
+	auto& w = world();
+	reset();
+	const auto start = [&w](const std::string& user, const Json& fields = Json::object()) {
+		return ChainCall{"/api/discord-bot/register-commands", {{"Authorization", "Bearer " + w.token_for(user)}}}.begin(fields);
+	};
+	LAPILLI_CHECK_EQ(chain_error(start(alice)), std::string("403 FORBIDDEN"));
+	LAPILLI_CHECK_EQ(chain_error(start(admin, Json{{"guildId", guild}})), std::string("400 INVALID_REQUEST"));
+	const auto url = data().at("registration").at("url").get<std::string>();
+	w.network.on(url, 200, Json::array({Json{{"name", "register"}}}));
+	const auto done = start(admin);
+	LAPILLI_CHECK((done.body.at("data") == Json{{"registered", Json::array({"register"})}}));
+	w.network.on(url, 401, Json::object());
+	LAPILLI_CHECK_EQ(stages(start(admin)), std::string("settings succeeded, put failed refused"));
+	w.db.query("DELETE FROM discord_bot_settings");
+	LAPILLI_CHECK_EQ(stages(start(admin)), std::string("settings failed not-configured, put skipped"));
+}
+
+LAPILLI_TEST("登録リンクからの新規登録のチェーンは、始めた画面だけが結果を読め、資格情報を記録に残さない") {
+	auto& w = world();
+	reset();
+	w.db.query("DELETE FROM passkeys"); // 用意した応答を、もう一度使う
+	const auto token = issue();
+	const auto guest = [] { return ChainCall{"/api/passkey-signup/finish", {{"X-Cernere-Chain-Key", lapilli::crypto::base64url_encode(lapilli::crypto::random_bytes(32))}}}; };
+	auto stranger = signup_fields(0, token);
+	stranger["signupId"] = app::random_uuid(); // begin を通っていない
+	LAPILLI_CHECK_EQ(chain_error(guest().begin(stranger)), std::string("400 INVALID_REQUEST"));
+	LAPILLI_CHECK_EQ(chain_error(ChainCall{"/api/passkey-signup/finish", {}}.begin(signup_fields(0, token))), std::string("401 UNAUTHENTICATED"));
+	LAPILLI_CHECK_EQ(chain_error(ChainCall{"/api/passkey-signup/finish", {{"X-Cernere-Chain-Key", "short"}}}.begin(signup_fields(0, token))), std::string("401 UNAUTHENTICATED"));
+	LAPILLI_CHECK_EQ(chain_error(ChainCall{"/api/passkey-signup/finish", {{"Authorization", "Bearer " + w.token_for(bob)}}}.begin(signup_fields(0, token))),
+	                 std::string("401 CHAIN_UNAUTHENTICATED"));
+	LAPILLI_CHECK_EQ(stages(guest().begin(signup_fields(0, std::string(43, 'x')))), std::string("link-check failed link-invalid, membership skipped, account skipped"));
+	w.network.on(member_url, 404, Json::object());
+	LAPILLI_CHECK_EQ(stages(guest().begin(signup_fields(0, token))), std::string("link-check succeeded, membership failed not-member, account skipped"));
+	w.network.on(member_url, 500, Json::object());
+	LAPILLI_CHECK_EQ(stages(guest().begin(signup_fields(0, token))), std::string("link-check succeeded, membership failed membership-unknown, account skipped"));
+	joined(30);
+	auto broken = signup_fields(0, token);
+	broken["response"]["response"]["clientDataJSON"] = "e30";
+	LAPILLI_CHECK_EQ(stages(guest().begin(broken)), std::string("link-check succeeded, membership succeeded, account failed registration-invalid"));
+
+	const auto mine = guest();
+	const auto created = mine.begin(signup_fields(0, token));
+	LAPILLI_CHECK_EQ(created.body.at("chainState"), Json("succeeded"));
+	const auto& session = created.body.at("data");
+	LAPILLI_CHECK(session.at("user").at("registrationOrigin") == "discord_vob" && !session.at("refreshToken").get<std::string>().empty());
+	LAPILLI_CHECK_EQ(one("SELECT access_status FROM users WHERE id = $1", {session.at("user").at("id").get<std::string>()}), std::string("active"));
+	LAPILLI_CHECK(mine.read().body.at("data") == session); // 応答が届かなかったときに、受け取り直せる
+	auto other = guest();
+	other.chain = mine.chain;
+	LAPILLI_CHECK_EQ(chain_error(other.read()), std::string("404 CHAIN_NOT_FOUND"));
+	const auto retried = signup_fields(0, std::string(43, 'x')); // 1 回の begin から、いくつも始められない
+	for (int i = 0; i < 5; ++i) LAPILLI_CHECK_EQ(guest().begin(retried).status, 200);
+	LAPILLI_CHECK_EQ(chain_error(guest().begin(retried)), std::string("429 RATE_LIMITED"));
+	const auto kept = one("SELECT string_agg(record::text, ' ') FROM process_chains");
+	LAPILLI_CHECK(kept.contains("passkey-signup") && !kept.contains(session.at("refreshToken").get<std::string>()) && !kept.contains(session.at("accessToken").get<std::string>()));
 }

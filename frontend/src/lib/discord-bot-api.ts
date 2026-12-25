@@ -3,6 +3,7 @@
  * 保存はこの端末のパスキーで確かめる (discord_bot.update、ws-client が自動で proof を取る)。
  */
 
+import { runChain } from "./chain-client";
 import { wsClient } from "./ws-client";
 
 export interface DiscordBotSettingsView {
@@ -42,6 +43,11 @@ export const discordBotApi = {
     return wsClient.sendCommand<DiscordBotSettingsView>("discord_bot", "update", { ...update });
   },
   registerCommands(): Promise<{ registered: string[] }> {
-    return wsClient.sendCommand<{ registered: string[] }>("discord_bot", "register_commands", {});
+    return runChain<{ registered: string[] }>({
+      path: "/api/discord-bot/register-commands",
+      fields: {},
+      previous: () => wsClient.sendCommand<{ registered: string[] }>("discord_bot", "register_commands", {}),
+      messages: { "not-configured": "先に Application ID・Bot トークン・サーバー ID を保存してください" },
+    });
   },
 };

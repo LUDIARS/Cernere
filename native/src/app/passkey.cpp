@@ -11,6 +11,7 @@
 #include "app/consent_flow.hpp"
 #include "app/federation.hpp"
 #include "lapilli/url.hpp"
+#include "app/chain_service.hpp"
 #include "app/security_event.hpp"
 #include "app/passkey.hpp"
 #include "app/vob.hpp"
@@ -20,6 +21,8 @@
 #include "core/client_ip.hpp"
 #include "core/integer.hpp"
 #include "core/jwt.hpp"
+#include "core/log.hpp"
+#include "core/steps.hpp"
 #include "core/time.hpp"
 #include "core/webauthn.hpp"
 #include "lapilli/crypto.hpp"
@@ -247,46 +250,53 @@ bool is_vob_token(const std::string &token) {
 	return token.size() >= 20 && token.size() <= 200 &&
 	       std::ranges::all_of(token, [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-'; });
 }
-Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, bool composite = false,
-                   const Json &transfer = nullptr) {
-	bool venue = p.contains("venueChallengeId");
-	if (p.contains("federation") && venue)
+/** 項目の形だけを見る。だめなら 400 で、signupId は使わない。 */
+void check_signup_fields(const Json &p) {
+	const bool venue = p.contains("venueChallengeId"), linked = p.contains("federation"), from_vob = p.contains("vobToken");
+	if (linked && venue)
 		throw AppError(400, "A sign-in transfer does not take a venue check");
-	if (p.contains("vobToken") && (venue || p.contains("federation")))
+	if (from_vob && (venue || linked))
 		throw AppError(400, "A V.O.B registration link does not take a venue check or a sign-in transfer");
-	const bool from_vob = p.contains("vobToken");
-	auto id = str(p, "signupId"), ticket = str(p, "venueChallengeId");
-	bool linked = p.contains("federation");
-	if (!p.is_object() || p.size() != (venue || linked || from_vob ? 3u : 2u) || !is_input_uuid(id) || !p.contains("response") ||
-	    !p.at("response").is_object() || (venue && !is_input_uuid(ticket)) ||
+	if (!p.is_object() || p.size() != (venue || linked || from_vob ? 3u : 2u) || !is_input_uuid(str(p, "signupId")) ||
+	    !p.contains("response") || !p.at("response").is_object() || (venue && !is_input_uuid(str(p, "venueChallengeId"))) ||
 	    (from_vob && !is_vob_token(str(p, "vobToken"))))
 		throw AppError(400, "signupId and response are required");
-	if (linked && transfer.is_null())
-		return with_new_device(d, p.at("federation"),
-		                       [&](const Json &r) { return signup_finish(d, p, ctx, false, r); });
-	Json name = nullptr;
-	std::optional<vob::SignupPlan> vob_plan;
-	if (from_vob)
-		vob_plan = vob::precheck_signup(d.db, d.config, d.external, str(p, "vobToken"));
-	if (venue)
-		venue_signup(d.db, ticket);
-	auto raw = d.sessions.redis().getdel("passkey:signup:" + id);
+}
+struct NewPasskey {
+	std::string user;
+	core::webauthn::Credential credential;
+	std::string transports;
+};
+/** begin の記録を使い切り、応答を確かめる。 */
+NewPasskey verify_signup(AuthDeps &d, const Json &p) {
+	auto raw = d.sessions.redis().getdel("passkey:signup:" + str(p, "signupId"));
 	if (!raw)
 		throw AppError(400, "Challenge expired or missing - please retry");
 	auto pending = lapilli::json::parse(*raw);
-	auto user = str(pending, "userId"), challenge = str(pending, "challenge");
-	if (!is_input_uuid(user) || challenge.empty())
+	auto challenge = str(pending, "challenge");
+	NewPasskey out;
+	out.user = str(pending, "userId");
+	if (!is_input_uuid(out.user) || challenge.empty())
 		throw AppError(400, "Invalid signup challenge");
 	const auto &response = p.at("response");
-	core::webauthn::Credential cred;
 	try {
-		cred = core::webauthn::registration(response, context(d, challenge));
+		out.credential = core::webauthn::registration(response, context(d, challenge));
 	} catch (const core::webauthn::Invalid &) {
 		throw AppError(400, "Passkey registration failed verification");
 	}
 	auto transports = response.at("response").value("transports", Json::array());
 	if (!transports.is_array() || !std::ranges::all_of(transports, [](const Json &t) { return t.is_string(); }))
 		throw AppError(400, "Invalid passkey transports");
+	out.transports = transports.dump();
+	return out;
+}
+/** 確かめが済んだ登録で、アカウントを作る。 */
+Json create_account(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const NewPasskey &passkey,
+                    const std::optional<vob::SignupPlan> &vob_plan, bool composite, const Json &transfer) {
+	const bool venue = p.contains("venueChallengeId"), linked = p.contains("federation");
+	const auto &user = passkey.user;
+	const auto &cred = passkey.credential;
+	Json name = nullptr;
 	TokenPair pair;
 	bool vob_pending = false;
 	d.db.transaction([&](io::Database &tx) {
@@ -296,12 +306,12 @@ Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, bool c
 		tx.query("INSERT INTO passkeys(id,user_id,credential_id,public_key,counter,device_type,backed_up,transports,"
 		         "aaguid) VALUES($1,$2,$3,decode($4,'hex'),$5,$6,$7,$8::jsonb,$9)",
 		         {random_uuid(), user, cred.id, to_hex(cred.cose), std::to_string(cred.counter),
-		          cred.multi ? "multiDevice" : "singleDevice", cred.backed_up ? "true" : "false", transports.dump(),
+		          cred.multi ? "multiDevice" : "singleDevice", cred.backed_up ? "true" : "false", passkey.transports,
 		          cred.aaguid});
 		if (vob_plan)
 			vob_pending = vob::apply_signup(tx, user, *vob_plan);
 		if (venue)
-			venue_signup(tx, ticket, user);
+			venue_signup(tx, str(p, "venueChallengeId"), user);
 		if (linked)
 			name = join_new_device(d, tx, transfer, user);
 		if (composite)
@@ -328,9 +338,72 @@ Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, bool c
 	             {"role", pair.role},
 	             {"needsProfile", !linked},
 	             {"federated", linked},
-	             {"registrationOrigin", linked ? Json(nullptr) : Json(from_vob ? "discord_vob" : venue ? "venue" : "outside_venue")}};
+	             {"registrationOrigin", linked ? Json(nullptr) : Json(vob_plan ? "discord_vob" : venue ? "venue" : "outside_venue")}};
 	return Json{{"user", account}, {"accessToken", pair.access_token}, {"refreshToken", pair.refresh_token}};
 }
+Json signup_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, bool composite = false,
+                   const Json &transfer = nullptr) {
+	check_signup_fields(p);
+	if (p.contains("federation") && transfer.is_null())
+		return with_new_device(d, p.at("federation"),
+		                       [&](const Json &r) { return signup_finish(d, p, ctx, false, r); });
+	std::optional<vob::SignupPlan> vob_plan;
+	if (p.contains("vobToken")) {
+		vob_plan = vob::find_signup(d.db, d.config, d.external, str(p, "vobToken"));
+		bool member = false;
+		try {
+			member = vob::is_still_member(*d.external, *vob_plan);
+		} catch (const std::exception &) {
+			core::log::error("[vob] membership could not be confirmed at sign-up");
+		}
+		if (!member)
+			throw vob::invalid_signup_link();
+	}
+	if (p.contains("venueChallengeId"))
+		venue_signup(d.db, str(p, "venueChallengeId"));
+	return create_account(d, p, ctx, verify_signup(d, p), vob_plan, composite, transfer);
+}
+/** 登録リンクからの登録。段は 登録リンク → サーバーの参加 → アカウント。 */
+Json finish_vob_signup(AuthDeps d, const Json &p, const AuthRequestCtx &ctx, core::Steps &steps) {
+	core::StepSequence stages(steps, steps.root(), {"link-check", "membership", "account"});
+	core::StepFailure failure{"database-failed", true}; // 今の段で AppError 以外が出たとき
+	std::string refused = "link-invalid";                 // 今の段が断ったとき
+	stages.next();
+	try {
+		const auto plan = vob::find_signup(d.db, d.config, d.external, str(p, "vobToken"));
+		stages.next();
+		failure = {"membership-unknown", true};
+		refused = "not-member";
+		if (!vob::is_still_member(*d.external, plan))
+			throw vob::invalid_signup_link();
+		stages.next();
+		failure = {"storage-unavailable", true};
+		refused = "ceremony-expired";
+		if (!d.sessions.redis().get("passkey:signup:" + str(p, "signupId")))
+			throw AppError(400, "Challenge expired or missing - please retry");
+		refused = "registration-invalid";
+		const auto passkey = verify_signup(d, p);
+		failure = {"database-failed", true};
+		refused = "link-used";
+		auto session = create_account(d, p, ctx, passkey, plan, false, nullptr);
+		stages.finish(std::nullopt, core::StepEffect::committed);
+		return session;
+	} catch (const core::StepStopped &) {
+		throw;
+	} catch (const AppError &) {
+		stages.fail({refused});
+		throw;
+	} catch (const std::exception &) {
+		stages.fail(failure);
+		throw;
+	}
+}
+
+// 台帳の番号。記録に残るので、使い回さない。
+constexpr std::uint16_t vob_signup_operation = 0x1301;
+constexpr std::int64_t vob_signup_timeout_ms = 10'000;
+// 答えに資格情報が入るので、受け取り直す間だけ持つ。
+constexpr std::int64_t vob_signup_retain_ms = 60'000;
 Json register_begin(AuthDeps &d, const Actor &a, const std::string &proof) {
 	auto user = d.db.query("SELECT login,display_name FROM users WHERE id=$1", {a.id});
 	if (user.empty())
@@ -838,6 +911,32 @@ Json pairing::options(AuthDeps &d, const std::string &user, const std::string &l
 	return registration_options(d, user, descriptors(d, user), label, label);
 }
 std::string pairing::device_label(const std::string &ua) { return device(ua); }
+void register_signup_chain(chain::Service &chains, const AuthDeps &d) {
+	chain::Definition out;
+	out.operation.operation = vob_signup_operation;
+	out.operation.root_name = "passkey-signup";
+	out.operation.timeout_ms = vob_signup_timeout_ms;
+	out.operation.retain_ms = vob_signup_retain_ms;
+	out.operation.durable = true;
+	out.operation.status_only = true;
+	out.operation.required_units = 4;
+	out.operation.required_depth = 2;
+	out.path = "/api/passkey-signup/finish";
+	out.prepare_guest = [d](const AuthRequestCtx &ctx, const Json &fields) {
+		check_signup_fields(fields);
+		if (!fields.contains("vobToken"))
+			throw AppError(400, "vobToken is required; use /api/auth/passkey/signup-finish without it");
+		const auto id = lapilli::text::ascii_lower(str(fields, "signupId"));
+		d.sessions.check_rate_limit("passkey-signup-chain:" + core::wide_rate_limit_subject(ctx.ip), 300, 600);
+		d.sessions.check_rate_limit("passkey-signup-chain:" + id, 5, ttl);
+		// begin を通った人だけを受け付ける (ログインしていない人に、記録を作らせない)。
+		if (!d.sessions.redis().get("passkey:signup:" + id))
+			throw AppError(400, "Challenge expired or missing - please retry");
+		return chain::Job{[d, fields, ctx](core::Steps &steps) { return finish_vob_signup(d, fields, ctx, steps); },
+		                  "passkey-signup:" + id};
+	};
+	chains.add(std::move(out));
+}
 HttpReply passkey_route(AuthDeps &d, const std::string &path, const std::string &body, const std::string &header,
                         const AuthRequestCtx &ctx) {
 	auto reply = [](Json j, int status = 200) { return HttpReply{status, std::move(j), {}, {}}; };

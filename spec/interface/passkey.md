@@ -149,11 +149,10 @@ HTTP の口で使う組は次のとおり。WebSocket の操作で使う組は�
 
 | 項目 | 内容 |
 |---|---|
-| 口 | `POST /api/auth/passkey/signup-finish`。`チェーン (運び方は未確定)` |
+| 口 | `POST /api/auth/passkey/signup-finish`。`vobToken` を付ける登録は、`POST /api/passkey-signup/finish` の[チェーン](#チェーンの形)でも受ける |
 | 認証と認可 | 不要。`signupId` が鍵になる |
 | 副作用 | あり。利用者、パスキー、30 日の refresh の記録を、一つの transaction で作る |
-| `waitMs` / `timeoutMs` | 1000 / 10000 (下の表) |
-| `durable` / `cancel` | `true` / `none` |
+| `waitMs` / `timeoutMs` | 1000 / 10000 (チェーンの表) |
 
 | 項目 | 型 | 必須 | 値域 |
 |---|---|---|---|
@@ -192,32 +191,40 @@ HTTP の口で使う組は次のとおり。WebSocket の操作で使う組は�
 
 #### チェーンの形
 
-`vobToken` があるときだけ、Discord の返事を待つ。無ければ `account` だけになり、データベースの処理だけで終わる。
+`vobToken` があるときだけ、Discord の返事を待つ。そのため `POST /api/passkey-signup/finish` で始めるチェーンを持つ。
+要求は `signupId`、`response`、`vobToken` の 3 つで、どれも必須。`vobToken` の無い登録はデータベースの処理だけで終わるので、
+`signup-finish` を使う。
+
+- まだログインしていないので、利用者の代わりに `X-Cernere-Chain-Key` で始めた画面を見分ける
+  ([ログイン前の操作](../feature/process-chain.md#ログイン前の操作))。
+- `durable` は `status-only`。答えに資格情報が入るので、記録には値を残さない。`retainMs` は 60000、`cancel` は `none`。
+  同時に進める数は `signupId` につき 1。
+- 根の `data` は、`signup-finish` の成功の本文と同じ。
+- 受け付ける前の拒否: 400 (項目の誤り、`Challenge expired or missing - please retry` は `signupId` の記録が無い)、
+  429 (`signupId` ごとに 300 秒で 5 回、接続元ごとに 600 秒で 300 回)。
 
 ```text
 passkey-signup
-├─ link-check                        登録リンクを確かめる (vobToken のとき)
-├─ membership   after link-check     サーバーに居ることを確かめる (vobToken のとき)
+├─ link-check                        登録リンクを確かめる
+├─ membership   after link-check     サーバーに居ることを確かめる
 └─ account      after membership     アカウントを作り、ログインさせる
 ```
 
 | 単位 | `after` | 必須 | 結果 | 失敗の理由 | 実行する所 | 目安の時間 |
 |---|---|---|---|---|---|---|
-| `link-check` | - | 必須 | なし (無効かどうかだけ) | `link-invalid` (再試行不可) | 自分 | 上限 1 秒 |
-| `membership` | `link-check` | 必須 | なし (外の人の情報を渡さない) | `not-member` (再試行不可)、`membership-unknown` (再試行可) | Discord のメンバーの照会 | 上限 5 秒 |
-| `account` | `membership`。`vobToken` が無ければ `-` | 必須 | なし。トークンは根の `data` に入れる | `ceremony-expired`、`registration-invalid`、`link-used` (再試行不可) | 自分 | 上限 3 秒 |
+| `link-check` | - | 必須 | なし (無効かどうかだけ) | `link-invalid` (再試行不可)、`database-failed` (再試行可) | 自分 | 上限 1 秒 |
+| `membership` | `link-check` | 必須 | なし (外の人の情報を渡さない) | `not-member` (再試行不可)、`membership-unknown` (再試行可) | Discord のメンバーの照会 | 2 秒で打ち切る |
+| `account` | `membership` | 必須 | なし。トークンは根の `data` に入れる | `ceremony-expired`、`registration-invalid`、`link-used` (再試行不可)、`storage-unavailable`、`database-failed` (再試行可) | 自分 | 上限 3 秒 |
 
-- 深さは 2、単位は最大 4。
-- `timeoutMs` は上限の合計の 9 秒に、通信の分の 1 秒を足した。今のコードにある上限は `membership` の 5 秒だけで、
-  ほかの二つは本書の案である。
-- `account` は一つの transaction なので、失敗したときの `effect` は `none` になる。
+- 深さは 2、単位は 4。`account` は一つの transaction なので、失敗したときの `effect` は `none` になる。
 - 管理者への知らせは待たないので、単位に入れない。
 
 | 入力・状況 | 期待結果 |
 |---|---|
-| `vobToken` が無い | `account` だけで終わり、201 の結果を 1 回で返す |
+| チェーンに `vobToken` を付けない | 400。`signupId` は残る |
 | Discord の返事に 3 秒かかる | 1 秒で `pending`。`membership` は `running`。残りは後から届く |
-| `membership` が 5 秒で終わらない | `membership` は `timed_out`、`account` は `skipped`、根は `failed`。アカウントは出来ない |
+| Discord の返事が、打ち切るまでに無い | `membership` は `membership-unknown` で失敗、`account` は `skipped`。アカウントは出来ない |
+| 答えを受け取る前にサーバーが再起動した | 読み直すと、終わっていれば 410 `CHAIN_GONE`、途中なら `interrupted`。画面は、先にログインを試すように案内する |
 | `venueChallengeId` と `vobToken` を両方付ける | 400。`signupId` は残る |
 
 | 切り替え | 内容 |
@@ -233,14 +240,14 @@ passkey-signup
 
 | 項目 | 内容 |
 |---|---|
-| 口 | `POST /api/auth/passkey/composite-signup-finish`。`チェーン (運び方は未確定)` |
+| 口 | `POST /api/auth/passkey/composite-signup-finish` |
 | 認証と認可 | 不要。`Origin` が Cernere の画面であること |
 | 副作用 | `passkey.signup-finish` と同じ。refresh の記録は作らず、`authCode` を作る |
 | 使う相手 | 公開リポに呼ぶ所は無い |
 | `waitMs` / `timeoutMs` | 1000 / 10000 |
 
 要求は `passkey.signup-finish` の項目 (`federation` を除く) に、サービスへのログインの項目を足したもの。
-チェーンの形と上限は `passkey.signup-finish` と同じで、`account` の中で `authCode` も作る。成功は 201 で `{ authCode }`。
+成功は 201 で `{ authCode }`。呼ぶ所が見つからないので、チェーンは持たない。呼ぶ画面を作るときに、`passkey-signup` と同じ形で足す。
 サービスの権限の確認が要るときは、アカウントは出来た上で 403 の `consent_required` を返す
 ([`passkey.composite-login-finish`](#passkeycomposite-login-finish) と同じ)。
 

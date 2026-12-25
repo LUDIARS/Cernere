@@ -96,7 +96,7 @@ Json call_discord(const Config& config, const Outbound& fetch, const std::string
 	request.headers = {{"Authorization", "Bot " + config.discord_alert_bot_token}, {"Content-Type", "application/json"}};
 	request.body = lapilli::json::stringify(body);
 	const auto res = fetch(request);
-	if (res.status == 429) throw DeliveryError("Discord rate limited", false, retry_after_ms(res.header("retry-after")));
+	if (res.status == 429) throw DeliveryError("Discord rate limited", false, retry_after_ms(res.header("retry-after")), "rate-limited");
 	// 50007 (DM を受け取らない設定) など。宛先側の設定なので再試行しない。
 	if (res.status == 403 || res.status == 404) throw DeliveryError("Discord cannot deliver a DM to this user", true);
 	if (!res.ok()) throw DeliveryError("Discord API " + std::to_string(res.status), res.status >= 400 && res.status < 500);
@@ -164,55 +164,6 @@ void deliver_leased(const Notifier& n, const io::PgRows& rows, std::size_t i) {
 	           {id, lapilli::text::js_slice(lapilli::text::sanitize_utf8(error), 0, 500), std::string(failed ? "true" : "false"), std::to_string(wait)});
 }
 
-// ── 宛先の追加 (notify/alert-targets.ts の startAlertTarget) ──
-
-Json start_target(CommandContext& ctx, const Json& payload, const Notifier& n) {
-	const auto* requested = cmd::field(payload, "channel");
-	if (payload.size() != 1 || requested == nullptr || *requested != "discord") {
-		throw AppError(400, "channel must be discord");
-	}
-	const auto channel = requested->get<std::string>();
-	const auto id = random_uuid();
-	const auto code = verification_code();
-	std::string address;
-	ctx.db.transaction([&](io::Database& tx) {
-		const auto user = tx.query("SELECT discord_id FROM users WHERE id = $1 FOR UPDATE", {ctx.user_id});
-		if (user.empty()) throw AppError(401, "User not found");
-		address = user.rows.front()[0].value_or("");
-		if (address.empty()) throw AppError(409, "Link your Discord account first");
-		const auto rows = tx.query("SELECT id, verified_at, address FROM login_alert_targets WHERE user_id = $1 AND channel = $2 AND removed_at IS NULL FOR UPDATE",
-		                           {ctx.user_id, channel});
-		if (!rows.empty()) {
-			const auto& r = rows.rows.front();
-			if (r[1] && r[2] == address) throw AppError(409, "This notification target is already active");
-			tx.query("UPDATE login_alert_targets SET removed_at = now() WHERE id = $1", {r[0]});
-		}
-		// 番号の照合に使う値は、相手がこの宛先への送信を受け付けてから書く。
-		tx.query("INSERT INTO login_alert_targets(id, user_id, channel, address, verification_expires_at) VALUES ($1, $2, $3, $4, now() + interval '10 minutes')",
-		         {id, ctx.user_id, channel, address});
-	});
-	std::string failure;
-	try {
-		send_discord_dm(n.config, n.fetch, address, render_verification(code));
-	} catch (const DeliveryError& e) {
-		failure = e.what();
-	} catch (const std::exception&) {
-		failure = "The confirmation message could not be delivered";
-	}
-	if (!failure.empty()) {
-		// 届かない宛先を「設定済み」に見せない。
-		ctx.db.query("UPDATE login_alert_targets SET removed_at = now() WHERE id = $1 AND removed_at IS NULL", {id});
-		throw AppError(502, failure, "alert_target_unreachable");
-	}
-	const auto digest = lapilli::crypto::base64url_encode(lapilli::crypto::sha256_raw(id + ":" + code));
-	const auto updated = ctx.db.query("UPDATE login_alert_targets t SET verification_digest = $2 FROM users u WHERE t.id = $1 AND t.user_id = $3 AND u.id = t.user_id "
-	                                  "AND u.discord_id = t.address AND t.removed_at IS NULL AND t.verified_at IS NULL "
-	                                  "AND t.verification_expires_at > clock_timestamp() RETURNING t.id",
-	                                  {id, digest, ctx.user_id});
-	if (updated.empty()) throw AppError(409, "Notification target changed; start again");
-	return Json{{"sent", true}};
-}
-
 } // namespace
 
 std::string escape_discord(std::string_view text) {
@@ -253,16 +204,24 @@ std::string render_verification(const std::string& code) {
 	            "\n心当たりがなければ、このメッセージは無視してください。";
 }
 
-void send_discord_dm(const Config& config, const Outbound& fetch, const std::string& discord_user_id, const std::string& text) {
+std::string open_discord_dm(const Config& config, const Outbound& fetch, const std::string& discord_user_id) {
 	if (config.discord_alert_bot_token.empty() || !fetch) throw DeliveryError("Discord notifications are not configured", true);
 	const auto opened = call_discord(config, fetch, "/users/@me/channels", Json{{"recipient_id", discord_user_id}});
-	const auto channel = text_field(opened, "id");
+	auto channel = text_field(opened, "id");
 	// 応答の id は次の URL に入るので、Discord の ID の形だけを使う。
 	if (channel.empty() || channel.size() > 25 || channel.find_first_not_of("0123456789") != std::string::npos) {
 		throw DeliveryError("Discord did not open a DM channel", false);
 	}
+	return channel;
+}
+
+void post_discord_dm(const Config& config, const Outbound& fetch, const std::string& channel, const std::string& text) {
 	call_discord(config, fetch, "/channels/" + channel + "/messages",
 	             Json{{"content", lapilli::text::js_slice(text, 0, 1900)}, {"allowed_mentions", Json{{"parse", Json::array()}}}});
+}
+
+void send_discord_dm(const Config& config, const Outbound& fetch, const std::string& discord_user_id, const std::string& text) {
+	post_discord_dm(config, fetch, open_discord_dm(config, fetch, discord_user_id), text);
 }
 
 std::size_t drain_outbox(const Notifier& n) {
@@ -285,10 +244,6 @@ std::size_t send_access_request_digest(io::Database& db, std::int64_t since_ms) 
 		db.transaction([&](io::Database& tx) { record_security_event(tx, *admin[0], "access.requests_pending", detail); });
 	}
 	return admins.size();
-}
-
-void register_alert_start(Dispatcher& dispatcher, const Notifier& n) {
-	dispatcher.add("login_alert", "start", [n](CommandContext& ctx, const Json& p) { return start_target(ctx, p, n); });
 }
 
 } // namespace cr::app::notify

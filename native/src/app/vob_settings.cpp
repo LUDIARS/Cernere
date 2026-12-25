@@ -5,12 +5,14 @@
 #include <cctype>
 #include <set>
 
+#include "app/chain_service.hpp"
 #include "app/command_util.hpp"
 #include "app/dispatch.hpp"
 #include "app/vob.hpp"
 #include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "core/log.hpp"
+#include "core/steps.hpp"
 #include "lapilli/crypto.hpp"
 #include "lapilli/text.hpp"
 
@@ -150,17 +152,12 @@ Json update(CommandContext& ctx, const Json& payload) {
 	return view(load_settings(ctx.db, ctx.config), ctx.config);
 }
 
-/** 保存済みの設定で /register (/登録) を登録する (上書きなので何度でも同じ結果)。 */
-Json register_slash_commands(CommandContext& ctx, const Outbound& fetch) {
-	const auto stored = load_settings(ctx.db, ctx.config);
-	const auto application = stored.application_id.value_or(""), guild = stored.guild_id.value_or("");
-	if (!is_snowflake(application) || !is_snowflake(guild) || stored.bot_token.value_or("").empty()) {
-		bad("先に Application ID・Bot トークン・サーバー ID を保存してください");
-	}
+/** Discord に /register (/登録) を登録し、登録された名前を返す (上書きなので何度でも同じ結果)。 */
+Json put_slash_commands(const Settings& stored, const Outbound& fetch) {
 	OutboundRequest request;
 	request.method = "PUT";
-	request.url = "https://discord.com/api/v10/applications/" + application + "/guilds/" + guild + "/commands";
-	request.headers = {{"Authorization", "Bot " + *stored.bot_token}, {"Content-Type", "application/json"}};
+	request.url = "https://discord.com/api/v10/applications/" + stored.application_id.value_or("") + "/guilds/" + stored.guild_id.value_or("") + "/commands";
+	request.headers = {{"Authorization", "Bot " + stored.bot_token.value_or("")}, {"Content-Type", "application/json"}};
 	request.body = lapilli::json::stringify(Json::array({Json{{"name", "register"},
 	                                                          {"name_localizations", Json{{"ja", "登録"}}},
 	                                                          {"description", "Get a one-time Cernere registration link"},
@@ -181,6 +178,39 @@ Json register_slash_commands(CommandContext& ctx, const Outbound& fetch) {
 	}
 	return Json{{"registered", std::move(names)}};
 }
+
+/** 保存済みの設定で、コマンドを登録する。 */
+Json register_slash_commands(io::Database& db, const Config& config, const Outbound& fetch, core::Steps& steps) {
+	core::StepSequence stages(steps, steps.root(), {"settings", "put"});
+	stages.next();
+	Settings stored;
+	try {
+		stored = load_settings(db, config);
+	} catch (const std::exception&) {
+		stages.fail({"database-failed", true});
+		throw;
+	}
+	if (!is_snowflake(stored.application_id.value_or("")) || !is_snowflake(stored.guild_id.value_or("")) || stored.bot_token.value_or("").empty()) {
+		stages.fail({"not-configured"});
+		bad("先に Application ID・Bot トークン・サーバー ID を保存してください");
+	}
+	stages.next();
+	try {
+		auto registered = put_slash_commands(stored, fetch);
+		stages.finish(registered, core::StepEffect::committed);
+		return registered;
+	} catch (const AppError&) {
+		stages.fail({"refused", true});
+		throw;
+	} catch (const std::exception&) {
+		stages.fail({"unreachable", true, core::StepEffect::unknown});
+		throw;
+	}
+}
+
+// 台帳の番号。記録に残るので、使い回さない。
+constexpr std::uint16_t register_commands_operation = 0x1201;
+constexpr std::int64_t register_commands_timeout_ms = 45'000, register_commands_retain_ms = 600'000;
 
 } // namespace
 
@@ -254,7 +284,28 @@ void register_commands(Dispatcher& d, External& external) {
 	};
 	admin("get", [](CommandContext& ctx, const Json&) { return view(load_settings(ctx.db, ctx.config), ctx.config); });
 	admin("update", update);
-	admin("register_commands", [&external](CommandContext& ctx, const Json&) { return register_slash_commands(ctx, external.fetch); });
+	admin("register_commands", [&external](CommandContext& ctx, const Json&) { return register_slash_commands(ctx.db, ctx.config, external.fetch, core::silent_steps()); });
+}
+
+void register_chains(chain::Service& chains, External& external) {
+	chain::Definition out;
+	out.operation.operation = register_commands_operation;
+	out.operation.root_name = "discord-bot-register-commands";
+	out.operation.timeout_ms = register_commands_timeout_ms;
+	out.operation.retain_ms = register_commands_retain_ms;
+	out.operation.durable = true;
+	out.operation.required_units = 3;
+	out.operation.required_depth = 2;
+	out.path = "/api/discord-bot/register-commands";
+	out.module = "discord_bot";
+	out.action = "register_commands";
+	out.prepare = [&external](CommandContext& ctx, const Json& fields) {
+		if (!is_effective_admin(ctx.db, ctx.user_id)) throw AppError(403, "System admin required");
+		if (!fields.empty()) bad("register-commands takes no fields");
+		return chain::Job{[&db = ctx.db, &config = ctx.config, &external](core::Steps& steps) { return register_slash_commands(db, config, external.fetch, steps); },
+		                  "discord-bot-register-commands"};
+	};
+	chains.add(std::move(out));
 }
 
 } // namespace cr::app::vob

@@ -8,6 +8,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../../contexts/AuthContext";
+import { authorizeAction } from "../../lib/action-auth";
+import { runChain } from "../../lib/chain-client";
 import { wsClient } from "../../lib/ws-client";
 import {
   bodyTextStyle, inputStyle, messageStyle, panelStyle, panelTitleStyle, primaryButton, secondaryButton,
@@ -21,6 +23,23 @@ interface TargetsView {
 }
 
 const LABEL: Record<Channel, string> = { discord: "Discord (DM)", google: "Google (確認済みメール)" };
+
+/** 宛先へ確認番号を送る。 */
+function startAlert(channel: Channel): Promise<unknown> {
+  return runChain({
+    path: "/api/login-alert/start",
+    fields: { channel },
+    previous: () => wsClient.sendCommand("login_alert", "start", { channel }),
+    proof: () => authorizeAction("login_alert.manage", channel),
+    messages: {
+      "not-linked": "先に Discord を連携してください。",
+      "already-active": "この宛先には、もう通知しています。",
+      refused: "Discord がこの宛先への DM を受け付けませんでした。DM を受け取る設定か確かめてください。",
+      "rate-limited": "Discord が混み合っています。時間を置いてやり直してください。",
+      "target-changed": "送っている間に連携が変わりました。最初からやり直してください。",
+    },
+  });
+}
 
 export function AlertTargetsPanel() {
   const { wsConnected } = useAuth();
@@ -69,7 +88,7 @@ export function AlertTargetsPanel() {
             {view.linked[channel] && !target && (
               <div style={{ marginTop: "0.5rem" }}>
                 <button type="button" disabled={busy} style={primaryButton(busy)}
-                  onClick={() => { void run(() => wsClient.sendCommand("login_alert", "start", { channel }), "確認番号を送りました。届いた 6 桁を入力してください。"); }}>
+                  onClick={() => { void run(() => startAlert(channel), "確認番号を送りました。届いた 6 桁を入力してください。"); }}>
                   この宛先に通知する
                 </button>
               </div>
@@ -86,7 +105,7 @@ export function AlertTargetsPanel() {
                     確認する
                   </button>
                   <button type="button" disabled={busy} style={secondaryButton(busy)}
-                    onClick={() => { void run(() => wsClient.sendCommand("login_alert", "start", { channel }), "確認番号を送り直しました。"); }}>
+                    onClick={() => { void run(() => startAlert(channel), "確認番号を送り直しました。"); }}>
                     送り直す
                   </button>
                 </div>
