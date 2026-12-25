@@ -40,6 +40,7 @@ void ProjectWsSession::on_open_task() {
 	log_auth_event("project.ws.connect", event);
 	auto self = self_as<ProjectWsSession>();
 	on_strand([self] {
+		if (self->closed_.load()) return; // 開いてすぐ切れた。取り消しは済んでいるので、もう時計を始めない
 		self->arm_ping();
 		// トークンの期限で 4001 (project token expired)。
 		const auto remaining_ms = std::max<std::int64_t>(0, self->claims_.exp * 1000 - core::now_ms());

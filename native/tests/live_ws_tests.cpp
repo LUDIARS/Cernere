@@ -1726,6 +1726,28 @@ LAPILLI_TEST("composite: the MFA continuation of the retired password login is g
 	LAPILLI_CHECK_EQ(handshake_status(w.port, "/auth/composite-ws?ticket=" + ticket), 404);
 }
 
+LAPILLI_TEST("開いてすぐ切れた接続を、期限まで抱えない") {
+	auto& w = world();
+	w.db.query("INSERT INTO managed_projects (key, storage_slug, name, client_id, client_secret_hash, schema_definition) VALUES ('dropped-ws', 'dropped_ws', 'Dropped', 'dropped-client', 'unused', '{}'::jsonb)");
+	app::ProjectRegistry projects;
+	app::SessionRegistry registry;
+	app::ServerLimits limits;
+	limits.guest.per_source = 1000;
+	limits.guest.total = 1000;
+	app::WsServer server(app::ServerDeps{w.config, w.db, w.redis, *w.sessions, *w.dispatcher, registry, projects, w.project_dispatcher}, limits);
+	const auto port = server.listen("127.0.0.1", 0);
+	server.start();
+	const auto project = "/ws/project?token=" + w.project_token("dropped-client", "dropped-ws", 0);
+	for (int i = 0; i < 200; ++i) {
+		LAPILLI_CHECK_EQ(handshake_status(port, project), 101);
+		LAPILLI_CHECK_EQ(handshake_status(port, "/auth"), 101);
+	}
+	// 抱えている接続があれば、stop は 5 秒待つ。
+	const auto started = std::chrono::steady_clock::now();
+	server.stop();
+	LAPILLI_CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(3));
+}
+
 LAPILLI_TEST("account_recovery: scoped administrator grants, freeze and revoke") {
 	auto &w = world();
 	Client admin;
