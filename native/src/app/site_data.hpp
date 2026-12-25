@@ -21,7 +21,7 @@ namespace cr::app::site_data {
 /** "site-data: <種類>[ (<詳細>)]"。詳細は名前・件数・終了コードだけ。 */
 class SiteDataError : public operators::ToolError {
 public:
-	explicit SiteDataError(const std::string& code, const std::string& detail = {}) : ToolError("site-data: " + code + (detail.empty() ? "" : " (" + detail + ")")) {}
+	explicit SiteDataError(const std::string& code, const std::string& detail = {});
 };
 
 // ── 接続先と設定 ──
@@ -90,19 +90,24 @@ Site make_site(const core::EnvSource& env);
 struct Exported {
 	std::size_t tables = 0;
 	std::int64_t dump_bytes = 0;
+	/** 書き出したファイル全体。取り込みに渡す値になる。 */
+	std::int64_t bundle_bytes = 0;
+	std::string bundle_sha256;
 };
-Exported export_data(const std::string& output, const Site& site);
+Exported export_data(const std::string& output, const Site& site, core::Steps& steps = core::silent_steps());
 
 struct Imported {
 	std::size_t tables = 0;
 	std::optional<std::string> backup;
 };
-Imported import_data(const std::string& input, const std::string& sha256, const Site& site);
+Imported import_data(const std::string& input, const std::string& sha256, const Site& site, core::Steps& steps = core::silent_steps());
 
 /**
  * SIGINT / SIGTERM を受けたら、動かしている道具を止めて終了コード 1 で終わる。main で 1 回呼ぶ。
  * 書き出しと取り込みの間は、作りかけのファイルと DB を片付けてから interrupted で終わる。もう一度受けたら、すぐ終わる。
  */
 void stop_tools_on_signal();
+/** 動いている書き出しか取り込みを、後始末をしてから interrupted で終わらせる。待たずに戻る。どのスレッドからも呼べる。 */
+void request_stop();
 
 } // namespace cr::app::site_data

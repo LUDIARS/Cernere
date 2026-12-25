@@ -36,7 +36,7 @@ set(PORTUS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(PORTUS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(PORTUS_WITH_POSTGRES OFF CACHE STRING "" FORCE)
 FetchContent_Declare(portus GIT_REPOSITORY https://github.com/LUDIARS/Portus.git
-  GIT_TAG 4db217d0001663c44a9a75243d57fb59940292a8 SOURCE_SUBDIR cpp)
+  GIT_TAG 4484da0d2ed497267f965771b0bc540b3fdb050d SOURCE_SUBDIR cpp)
 FetchContent_MakeAvailable(portus)
 
 # Lapilli native。Lorica / nlohmann_json / Boost ヘッダは Lapilli の依存宣言 (固定の版・SHA256) を通して入る。
@@ -102,6 +102,7 @@ add_library(cr_core STATIC
   src/core/bcrypt.cpp
   src/core/secret_box.cpp
   src/core/sql_split.cpp
+  src/core/steps.cpp
   src/core/ws_protocol.cpp
   src/core/guest_slots.cpp
   src/core/client_ip.cpp
@@ -122,6 +123,8 @@ cr_boundary_target(cr_io)
 
 # サーバ本体 (セッション・WS・dispatch)。
 add_library(cr_app STATIC
+  src/app/chain_desk.cpp
+  src/app/chain_lines.cpp
   src/app/config.cpp
   src/app/logging.cpp
   src/app/user_session.cpp
@@ -211,13 +214,14 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
   target_link_libraries(cr_fetch_mock PUBLIC cr_outbound portus::portus)
   cr_target(cr_fetch_mock)
   # 外部サービスに繋がないテスト。
-  foreach(name app_consent app_oidc app_external app_glab app_logging app_notify_vob app_operator app_site_data app_workload core_webauthn core_jwt core_paseto core_bcrypt core_secret_box core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry app_ws_inbox app_auth_http app_auth_code app_mfa app_commands)
+  foreach(name app_consent app_oidc app_external app_glab app_logging app_notify_vob app_operator app_site_data app_workload core_webauthn core_jwt core_paseto core_bcrypt core_secret_box core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry app_ws_inbox app_auth_http app_auth_code app_mfa app_commands app_chain)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     target_compile_definitions(${name}_tests PRIVATE CR_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     cr_target(${name}_tests)
     add_test(NAME cernere.${name}_tests COMMAND ${name}_tests)
   endforeach()
+  target_link_libraries(app_chain_tests PRIVATE portus::portus)
   # 実際の Redis / Postgres を使うテスト。CR_TEST_REDIS_URL / CR_TEST_DATABASE_URL が無ければ skip (77)。
   foreach(name live_redis live_pg live_ws live_http live_oidc live_external live_glab live_notify_vob live_operator live_site_data live_parity live_workload)
     add_executable(${name}_tests tests/${name}_tests.cpp)

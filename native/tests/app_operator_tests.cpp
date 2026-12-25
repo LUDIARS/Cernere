@@ -8,8 +8,11 @@
 #include <map>
 
 #include "app/operator_tools.hpp"
+#include "app/user_session.hpp"
 #include "lapilli/fs.hpp"
+#include "io/pg.hpp"
 #include "lapilli/test/check.hpp"
+#include "steps_fixture.hpp"
 
 using namespace cr;
 using app::Json;
@@ -198,4 +201,43 @@ LAPILLI_TEST("引数の誤りは、どこにも繋がず使い方を出す") {
 	LAPILLI_CHECK_EQ(failure([&] { op::run({"register-project", "--file=/no/such", "--service=s"}, env_of(agent), vault.outbound()); }), std::string("The definition file cannot be read"));
 	LAPILLI_CHECK(vault.sent.empty());
 	LAPILLI_CHECK_EQ(op::failure_message(std::runtime_error("postgres://user:secret@host")), std::string("Script operation failed; values are not displayed"));
+}
+
+LAPILLI_TEST("Vault に書く段を知らせ、失敗した段の名前を残す") {
+	Vault vault;
+	vault.replies = {answer(status())};
+	test::RecordedSteps steps;
+	op::save_credentials("http://127.0.0.1:1", credentials, {"excubitor", {}, {}}, vault.outbound(), steps, steps.root());
+	LAPILLI_CHECK_EQ(steps.events, (std::vector<std::string>{"read-bindings begin", "read-bindings done", "write-bindings begin", "write-bindings done {\"changed\":true}", "write-id begin", "write-id done",
+	                                                         "write-secret begin", "write-secret done"}));
+	Vault refusing;
+	refusing.replies = {answer(status()), answer(Json{{"ok", true}}), answer(Json{{"error", "private-secret"}}, 500)};
+	test::RecordedSteps failed;
+	LAPILLI_CHECK_EQ(failure([&] { op::save_credentials("http://127.0.0.1:1", credentials, {"excubitor", {}, {}}, refusing.outbound(), failed, failed.root()); }), saved_nothing);
+	LAPILLI_CHECK_EQ(failed.last(), std::string("write-id failed vault-refused"));
+	// 前の段で止められたら、秘密を書きに行かない。
+	Vault untouched;
+	untouched.replies = {answer(status())};
+	test::RecordedSteps stopped;
+	stopped.stop_at = "write-id";
+	LAPILLI_CHECK_EQ(failure([&] { op::save_credentials("http://127.0.0.1:1", credentials, {"excubitor", {}, {}}, untouched.outbound(), stopped, stopped.root()); }),
+	                 std::string("Script operation failed; values are not displayed"));
+	LAPILLI_CHECK_EQ(untouched.sent.size(), std::size_t{2});
+}
+
+LAPILLI_TEST("段のある操作の項目を、同じ意味の引数にする") {
+	const auto& commands = op::chain_commands();
+	const auto& registering = commands.at(0);
+	LAPILLI_CHECK_EQ(op::arguments_from(registering, Json{{"service", "s"}, {"file", "--x"}, {"envPrefix", "P"}, {"vaultProject", "v 1"}}),
+	                 (std::vector<std::string>{"register-project", "--file=--x", "--service=s", "--vault-project=v 1", "--env-prefix=P"}));
+	LAPILLI_CHECK_EQ(failure([&] { op::arguments_from(registering, Json{{"service", 1}}); }), std::string("Field service must be a string"));
+	LAPILLI_CHECK_EQ(failure([&] { op::arguments_from(registering, Json{{"service", "s"}, {"secret", "private-secret"}}); }), std::string("An unknown field was given"));
+	const auto kind = [](const std::exception& error, const std::string& step = {}) { return op::step_failure(error, step).kind; };
+	LAPILLI_CHECK_EQ(kind(app::AppError(409, "x")), std::string("already-exists"));
+	LAPILLI_CHECK_EQ(kind(app::AppError(404, "x")), std::string("not-found"));
+	LAPILLI_CHECK_EQ(kind(app::AppError(400, "x")), std::string("definition-invalid"));
+	LAPILLI_CHECK_EQ(kind(io::DbError("x", "55006")), std::string("database-busy"));
+	LAPILLI_CHECK_EQ(kind(io::DbError("x", "08006")), std::string("database-failed"));
+	LAPILLI_CHECK_EQ(kind(io::DbError("x", "08006"), "commit"), std::string("commit-failed"));
+	LAPILLI_CHECK_EQ(kind(std::runtime_error("private-secret")), std::string("internal"));
 }

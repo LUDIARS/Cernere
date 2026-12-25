@@ -15,6 +15,9 @@ using Sink = std::function<void(Level, const std::string&)>;
 /** 起動時 (ほかのスレッドが動く前) に 1 回だけ入れる。sink はどのスレッドからも呼ばれ、例外を投げない。空なら外す。 */
 void install(Sink sink);
 
+/** 標準出力を、記録とは別の決まった形で使うコマンドのために、info も標準エラーへ書く。起動時に 1 回だけ呼ぶ。 */
+void keep_stdout_free();
+
 void info(const std::string& line);
 void warn(const std::string& line);
 void error(const std::string& line);

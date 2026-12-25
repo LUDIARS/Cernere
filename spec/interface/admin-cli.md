@@ -30,9 +30,29 @@ status: implemented
 | 標準エラー | 失敗の理由と、引数の誤りのときの使い方 |
 | 記録 | 成功と失敗の文を、`VESTIGIUM_LOGS_DIR` (無ければ `./logs`) の下の `cernere/<日付>.jsonl` にも残す。14 日で消える。使い方の誤りは残さない |
 
+- 段のある操作は、[`--json`](#段の様子を受け取る) でも動かせる。
 - 引数は `--名前 値` か `--名前=値`。知らない名前、値の無い名前、重ねた名前は、何もせずに使い方を出して 1 で終わる。
 - **秘密を画面に出すのは `admin.oidc-client.register` だけ。** その文は記録のファイルに残さない。
 - 想定していない失敗は `Script operation failed; values are not displayed` とだけ出す。DB の障害もこれになる。
+
+### 段の様子を受け取る
+
+ほかのプログラムが起動するときは、コマンドの名前の後に `--json` だけを付ける。標準入力の最初の一行で項目と `ctx` を渡すと、
+標準出力に [AIFormat の子プロセスの形](https://github.com/LUDIARS/AIFormat/blob/main/protocol/chain-carriage.md#子プロセス)で、
+段の様子が一行ずつ返る。共通の動きは [process-chain.md](../feature/process-chain.md#子プロセス) に書く。
+
+| 操作 | 起動 | 項目 (どれも文字列) |
+|---|---|---|
+| [admin.project.register](#adminprojectregister) | `cernere-admin register-project --json` | `file`、`service`、`vaultProject`、`envPrefix` |
+| [admin.project-secret.rotate](#adminproject-secretrotate) | `cernere-admin rotate-project-secret --json` | `project`、`service`、`vaultProject`、`envPrefix` |
+| [admin.site-data.export](#adminsite-dataexport) | `cernere-admin export-data --json` | `output` |
+| [admin.site-data.import](#adminsite-dataimport) | `cernere-admin import-data --json` | `input`、`sha256` |
+| [database.migrate](#databasemigrate) | `cernere-migrate --json` | `directory` (任意) |
+
+- 必須と値域は、同じ名前の引数と同じ。引数の誤りは、段を始める前に `CHAIN_INVALID_ARGUMENT` で断る。
+- 人が読む文は、標準エラーと記録のファイルに出す。秘密は、どの行にも入れない。
+- `durable` はどれも `false`。途中で終わったときは、起動した側が `interrupted` として扱う。
+- 段の失敗の理由は、下の表の名前になる。想定していない失敗は `internal`、DB の失敗は `database-failed`。
 
 ### 足りない設定の受け取り
 
@@ -138,7 +158,7 @@ Cernere でログインさせる外のサービスを登録する。
 
 ## project の資格を作るコマンド
 
-Cernere の DB と Excubitor の Vault の両方に、同じ資格を書く。Vault の応答を待つので、チェーンの候補とする。
+Cernere の DB と Excubitor の Vault の両方に、同じ資格を書く。Vault の応答を待つので、段の様子を返せるようにしてある。
 実装: `native/src/app/operator_tools.cpp`、`project_schema.cpp`
 
 共通の決まり:
@@ -166,10 +186,10 @@ Cernere の DB と Excubitor の Vault の両方に、同じ資格を書く。Va
 
 | 項目 | 内容 |
 |---|---|
-| 口 | `cernere-admin register-project --file <定義の JSON>`。チェーン (運び方は未確定) |
+| 口 | `cernere-admin register-project --file <定義の JSON>`。チェーン ([`--json`](#段の様子を受け取る)) |
 | 副作用 | あり。project とデータの表を作り、Vault に資格を書く |
-| `waitMs` / `timeoutMs` | 1000 / 120000 (案)。設定の受け取りと Vault の 4 回で最長 50 秒。残りは DB の分 |
-| `durable` / `cancel` | `true` / `none`。Vault へ書き始めた後は、元に戻す手段が無い |
+| `waitMs` / `timeoutMs` | 1000 / 120000。設定の受け取りと Vault の 4 回で最長 50 秒。残りは DB の分 |
+| `durable` / `cancel` | `false` / `none`。Vault へ書き始めた後は、元に戻す手段が無い |
 
 `--file` は必須で、`project.key` のある JSON の object。止めてある project を登録すると、資格と Vault には触れず、
 **定義をファイルの中身で丸ごと置き換えて**、`Project reactivated; existing credentials and Vault bindings unchanged` を出す。
@@ -204,7 +224,8 @@ project-register
 | `commit` | `save-vault` | 必須 | `clientId:文字列` | `commit-failed`。Vault は新しいまま | 自分 | 30 秒 |
 
 - 深さは 3、単位は最大 9 (根を含む)。有効に戻すだけのときは `save-vault` の子を作らない。
-- `save-vault` の途中の失敗では、書けた分が Vault に残る。根の `effect` は `partial` になる。
+- `save-vault` の途中の失敗では、書けた分が Vault に残る。書き込みの答えが来なければ、根の `effect` は `unknown` になる。
+- 根の `data`: `key:文字列, reactivated:真偽`。
 - **今は、Vault を待つ間ずっと `managed_projects` の書き込みを止めている。** その間、ほかの project の登録と定義の更新が待たされる。
 
 受け入れケース:
@@ -219,13 +240,13 @@ project の秘密を作り直す。
 
 | 項目 | 内容 |
 |---|---|
-| 口 | `cernere-admin rotate-project-secret --project <key>`。チェーン (運び方は未確定) |
+| 口 | `cernere-admin rotate-project-secret --project <key>`。チェーン (`--json`) |
 | 副作用 | あり。前の秘密では token を取れなくなり、Vault の値も変わる。資格の世代が上がり、前の秘密で受け取った project token と `/ws/project` の接続も使えなくなる |
 | `waitMs` / `timeoutMs` | `admin.project.register` と同じ |
-| `durable` / `cancel` | `true` / `none` |
+| `durable` / `cancel` | `false` / `none` |
 
 `--project` は必須。無ければ `Project not found`。
-チェーンの形は `admin.project.register` と同じ木で、`define` が「秘密を作り、行を書き換える」に変わる。
+根の段の名前は `project-secret-rotate`。ほかは `admin.project.register` と同じ木で、`define` が「秘密を作り、行を書き換える」に変わる。
 
 作り直した後は、そのサービスを入れ直して新しい秘密を使わせる。
 
@@ -238,15 +259,15 @@ project の秘密を作り直す。
 
 | 項目 | 内容 |
 |---|---|
-| 今の口 | 全部終わるまで待って、一行だけ出す。途中は何も出ない |
+| 今の口 | `--json` を付けなければ、全部終わるまで待って、一行だけ出す |
 | 今の相手 | `cli` |
-| 変わること | どこまで書けたかが、単位ごとに見える。失敗のときに Vault だけ新しいかどうかも分かる |
+| `--json` で変わること | どこまで書けたかが、単位ごとに見える。失敗のときに Vault だけ新しいかどうかも分かる |
 | 並べて動かす間 | 引数、終了コード、成功の文は変えない |
 
 ## 拠点の移行
 
 DB の全部を一つのファイルに書き出し、別の拠点で取り込む。子プロセス (`pg_dump`、`pg_restore`) と、全部の表の数え上げを待つので、
-チェーンの候補とする。Linux だけで動く。実装: `native/src/app/site_data.cpp`
+段の様子を返せるようにしてある。Linux だけで動く。実装: `native/src/app/site_data.cpp`
 
 共通の決まり:
 
@@ -281,10 +302,10 @@ DB の全部を一つのファイルに書き出し、別の拠点で取り込�
 
 | 項目 | 内容 |
 |---|---|
-| 口 | `cernere-admin export-data --output <絶対パス>`。チェーン (運び方は未確定) |
+| 口 | `cernere-admin export-data --output <絶対パス>`。チェーン (`--json`) |
 | 副作用 | あり。ファイルを一つ作る。DB は変えない |
-| `waitMs` / `timeoutMs` | 1000 / 900000 (案)。Excubitor の 15 分に合わせた。今は守る仕組みが無いので、切り替えのときに検査と写しにも期限を付ける |
-| `durable` / `cancel` | `true` / `cooperative`。止めたら作りかけのファイルを消す |
+| `waitMs` / `timeoutMs` | 1000 / 900000。Excubitor の 15 分に合わせた。この期限を守るのは `--json` のときだけ |
+| `durable` / `cancel` | `false` / `cooperative`。止めたら作りかけのファイルを消す |
 
 成功の文は `[site-data-export] exported N tables (B dump bytes)`。**ファイル全体の sha256 は出ない**ので、取り込みに渡す値は自分で計算する。
 
@@ -311,7 +332,8 @@ site-data-export
 | `write-bundle` | `count-after` | 必須 | `bytes:整数, sha256:文字列` | `file-failed` | 自分 | 無い |
 
 - 深さは 2、単位は 6 (根を含む)。並列に進むものは無い。表ごとの数え上げは単位にしない。
-- どの単位が失敗しても、作りかけのファイルを消すので `effect` は `none`。合図で止めたときも消す。
+- どの単位が失敗しても、作りかけのファイルを消すので `effect` は `none`。合図か取り消しで止めたときも消す。
+- 根の `data`: `tables:整数, bytes:整数, sha256:文字列`。`sha256` は、取り込みの `sha256` にそのまま渡せる。
 - 途中の結果は、進み具合を見せるためだけに使う。
 
 片付ける前に終わらせたとき (合図を 2 回、強制終了) に残るもの: `<出力>.pgdump.partial`、または書きかけの `<出力>`。次に同じ名前で実行すると `output_exists` になる。
@@ -328,10 +350,10 @@ site-data-export
 
 | 項目 | 内容 |
 |---|---|
-| 口 | `cernere-admin import-data --input <絶対パス> --sha256 <64 桁の小文字の 16 進>`。チェーン (運び方は未確定) |
+| 口 | `cernere-admin import-data --input <絶対パス> --sha256 <64 桁の小文字の 16 進>`。チェーン (`--json`) |
 | 副作用 | あり。**今の DB の名前を変えて残し**、同じ名前の新しい DB に復元する。Redis (ログインの状態) は運ばない |
-| `waitMs` / `timeoutMs` | 1000 / 900000 (案)。根拠は `admin.site-data.export` と同じ。元に戻す時間も中に含める |
-| `durable` / `cancel` | `true` / `cooperative`。置き換えの途中なら、元の DB に戻してから止まる (今の合図では戻らない) |
+| `waitMs` / `timeoutMs` | 1000 / 900000。根拠は `admin.site-data.export` と同じ。元に戻す時間も中に含める |
+| `durable` / `cancel` | `false` / `cooperative`。置き換えの途中なら、元の DB に戻してから止まる |
 
 成功の文は `[site-data-import] imported N tables`。前の DB があれば `; previous database kept as <DB 名>_backup_<UTC の日時>` が付く。
 残した DB は自動では消えない。サービスを止めてから実行する。
@@ -365,6 +387,7 @@ site-data-import
 | `count` | `restore` | 必須 | `tables:整数` | `row-count-mismatch` (再試行不可) | 自分 | 表一つに 13 分。全体は無い |
 
 - 深さは 3、単位は 6 (根を含む)。並列に進むものは無い。
+- 根の `data`: `tables:整数, backup:文字列か null`。`replace` の下の単位の `effect` は `none` とし、残ったものは `replace` に書く。
 - 元に戻す作業は `replace` が受け持ち、終わってから `replace` を終端にする。別の単位にすると、前の失敗で `skipped` になるため。
 
 片付ける前に終わらせたとき (合図を 2 回、強制終了) に残るもの: 中身の途中の新しい DB と、`<DB 名>_backup_<日時>`。**このときは自動では戻らない。** 残った名前を確かめて、
@@ -380,9 +403,9 @@ site-data-import
 
 | 項目 | 内容 |
 |---|---|
-| 今の口 | 全部終わるまで待って、一行だけ出す。途中は何も出ない |
+| 今の口 | `--json` を付けなければ、全部終わるまで待って、一行だけ出す |
 | 今の相手 | `cli`。Excubitor の書き出しと取り込みは、まだこのコマンドを呼んでいない |
-| 変わること | 今どの段かが見える。全体の期限が付く |
+| `--json` で変わること | 今どの段かが見える。全体の期限が付く |
 | 並べて動かす間 | 引数、終了コード、成功の文、ファイルの形は変えない |
 
 ## DB の更新
@@ -394,12 +417,12 @@ site-data-import
 
 | 項目 | 内容 |
 |---|---|
-| 口 | `cernere-migrate [migration のフォルダ]`。チェーン (運び方は未確定) |
+| 口 | `cernere-migrate [migration のフォルダ]`。チェーン (`--json`) |
 | 認証と認可 | `DATABASE_URL` で表を作れること |
 | 副作用 | あり。DB の形と、当てた記録 (`_migrations`) を変える |
 | 使う相手 | `cli`、`native/deploy/cernere-container.sh` の `serve` と `migrate` |
-| `waitMs` / `timeoutMs` | 1000 / 未定。今は一文に 10 分で、全体の上限が無い。最長の migration を計ってから決める |
-| `durable` / `cancel` | `true` / `cooperative`。文と文の間でだけ止まる |
+| `waitMs` / `timeoutMs` | 1000 / 3600000。この期限を守るのは `--json` のときだけ。ほかは一文に 10 分だけで、全体の上限は無い |
+| `durable` / `cancel` | `false` / `cooperative`。文と文の間でだけ止まる |
 
 | 渡すもの | 必須 | 内容 |
 |---|---|---|
@@ -424,10 +447,12 @@ migrate
 
 | 単位 | `after` | 必須 | 結果 | 失敗の理由 | 実行する所 | 上限の時間 |
 |---|---|---|---|---|---|---|
-| `prepare` | - | 必須 | `pending:整数, renamed:整数` | `database-failed` (再試行可)、`manifest-invalid`、`skip-unknown` (再試行不可) | 自分 | 一文に 10 分 |
+| `prepare` | - | 必須 | `pending:整数, renamed:整数` | `database-failed` (再試行可)、`manifest-invalid` (再試行不可) | 自分 | 一文に 10 分 |
 | `apply` | `prepare` | 必須 | `applied:整数, skipped:整数` | `child-failed` | 自分 | 子の合計。無い |
 | `migration`。`key` は migration の名前 | 一つ前の `migration` | 必須 | `skippedStatements:整数` | `statement-failed` (原因を直せば再試行可)。`effect` は `partial` | 自分 | 一文に 10 分。全体は無い |
 
+- 根の `data`: `applied:整数, skipped:整数, remaining:整数`。`remaining` が 0 でなければ、もう一度実行する。
+- `CERNERE_MIGRATIONS_SKIP` の誤りは、段を始める前に断る。
 - 深さは 3、単位は最大 203。今の migration は全部で 78 なので、空の DB でも 81 で収まる。200 を超えたら、残りは次の実行に分ける。
 
 受け入れケース:
@@ -438,9 +463,9 @@ migrate
 
 | 切り替え | 内容 |
 |---|---|
-| 今の口 | 当てるたびに一行出し、終わるまで待つ |
+| 今の口 | `--json` を付けなければ、当てるたびに一行出し、終わるまで待つ |
 | 今の相手 | `cli` と、起動の sh。sh は終了コードだけを見る |
-| 変わること | どの migration の何が失敗したかを、行の文を読まずに分けられる |
+| `--json` で変わること | どの migration の何が失敗したかを、行の文を読まずに分けられる |
 | 並べて動かす間 | 終了コードと `[migrate]` の行は残す |
 
 ## サーバー

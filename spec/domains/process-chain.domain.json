@@ -1,0 +1,22 @@
+{
+  "name": "process-chain",
+  "description": "時間のかかる仕事を、段の木 (ステートフルプロセスチェーン) として進め、途中の様子と結果を返す共通の部品。段を知らせる口、受付と期限、子プロセスとして動くときの一行ずつの JSON を持つ。各操作の段の中身と、操作ごとの権限は持たない。",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "(^|/)native/src/app/(?:chain_desk|chain_lines)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/core/steps\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/(?:app_chain_tests|steps_fixture)\\.[^/]+$"
+    }
+  ],
+  "cardTemplate": "Summarise the \"process-chain\" domain: 時間のかかる仕事を段の木として進め、途中の様子と結果を返す共通の部品。段を知らせる口、受付と期限、子プロセスとして動くときの一行ずつの JSON を持つ。",
+  "specRefs": [
+    "spec/feature/process-chain.md"
+  ],
+  "rationale": "運び方と受付の決まりは AIFormat の仕様に従って変わり、操作の中身 (在籍・拠点の移行・migration など) とは変わる理由が違う。"
+}

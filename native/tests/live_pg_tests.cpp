@@ -10,6 +10,7 @@
 #include "io/pg.hpp"
 #include "lapilli/test/check.hpp"
 #include "live_env.hpp"
+#include "steps_fixture.hpp"
 
 using namespace cr;
 
@@ -172,4 +173,34 @@ LAPILLI_TEST("renamed migration: an old applied record moves to the new version 
 	LAPILLI_CHECK_EQ(again.applied, std::size_t{0});
 	LAPILLI_CHECK(db().query("SELECT count(*) AS n FROM _migrations WHERE version LIKE '%workload_authority'").at(0, "n") ==
 	              std::optional<std::string>("1"));
+}
+
+LAPILLI_TEST("migration ごとの段を知らせ、失敗した migration の名前を残す") {
+	reset_schema();
+	const auto dir = scratch_dir("steps");
+	write(dir / "001_a.sql", "CREATE TABLE a (x int);\nCREATE TABLE a (x int);");
+	write(dir / "002_b.sql", "CREATE TABLE b (y int);");
+	write(dir / "003_c.sql", "CREATE TABLE c (y int);\nSELECT * FROM nope;");
+	const auto quiet = [](const std::string&) {};
+	test::RecordedSteps first;
+	const auto done = io::run_migrations(db(), dir, quiet, {}, first, 1);
+	LAPILLI_CHECK(done.applied == 1 && done.remaining == 2);
+	LAPILLI_CHECK_EQ(first.events, (std::vector<std::string>{"prepare begin", "prepare done {\"pending\":3,\"renamed\":0}", "apply begin", "migration[001_a] begin", "migration[001_a] done {\"skippedStatements\":1}",
+	                                                         "apply done {\"applied\":1,\"skipped\":0}"}));
+	test::RecordedSteps stopped;
+	stopped.stop_at = "migration[002_b]";
+	try {
+		io::run_migrations(db(), dir, quiet, {}, stopped);
+		LAPILLI_CHECK(false);
+	} catch (const core::StepStopped&) {
+	}
+	LAPILLI_CHECK_EQ(db().query("SELECT version FROM _migrations").size(), std::size_t{1});
+	test::RecordedSteps failed;
+	try {
+		io::run_migrations(db(), dir, quiet, {}, failed);
+		LAPILLI_CHECK(false);
+	} catch (const io::DbError&) {
+	}
+	LAPILLI_CHECK_EQ(failed.events.at(failed.events.size() - 2), std::string("migration[003_c] failed statement-failed"));
+	LAPILLI_CHECK_EQ(db().query("SELECT version FROM _migrations").size(), std::size_t{2});
 }

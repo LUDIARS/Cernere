@@ -61,6 +61,12 @@ private:
 	std::map<std::string, std::vector<std::string>> values_;
 };
 
+ToolError settings_error(const std::string& code, const std::vector<std::string>& keys) {
+	std::string kind = code;
+	std::replace(kind.begin(), kind.end(), '_', '-');
+	return ToolError("script-env: " + code + (keys.empty() ? "" : " [" + lapilli::text::js_join(keys, ", ") + "]"), kind);
+}
+
 std::string agent_token(const core::EnvSource& env) {
 	if (const auto injected = trimmed(env, "EXCUBITOR_AGENT_TOKEN"); !injected.empty()) return injected;
 	auto path = lapilli::fs::from_utf8(trimmed(env, "EXCUBITOR_AGENT_TOKEN_PATH"));
@@ -70,12 +76,8 @@ std::string agent_token(const core::EnvSource& env) {
 	}
 	std::ifstream file(path, std::ios::binary);
 	const auto token = js_trim(std::string(std::istreambuf_iterator<char>(file), {}));
-	if (token.empty()) throw ToolError("script-env: no_token");
+	if (token.empty()) throw settings_error("no_token", {});
 	return token;
-}
-
-std::string code_with(const char* code, const std::vector<std::string>& keys) {
-	return std::string("script-env: ") + code + (keys.empty() ? "" : " [" + lapilli::text::js_join(keys, ", ") + "]");
 }
 
 /** DB と Redis に繋ぐ。引数の確かめが済んでから作る。 */
@@ -85,7 +87,7 @@ struct Stores {
 	explicit Stores(core::EnvSource source) : env(std::move(source)), db(env("DATABASE_URL").value()) {}
 };
 
-std::string project_credentials(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
+Outcome project_credentials(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback, core::Steps& steps) {
 	const bool registering = arguments[0] == "register-project";
 	const Options options(arguments, {registering ? "file" : "project", "service", "vault-project", "env-prefix"});
 	const auto input = options.need(registering ? "file" : "project");
@@ -105,22 +107,51 @@ std::string project_credentials(const std::vector<std::string>& arguments, const
 		payload = *parsed;
 		key = payload.at("project").at("key").get<std::string>();
 	}
-	Stores stores(with_injected(env, {"DATABASE_URL", "REDIS_URL"}, loopback));
-	const DeliverCredentials deliver = [&](const ProjectCredentials& issued) { save_credentials(endpoint, issued, target, loopback); };
-	if (!registering) {
-		rotate_project_secret(stores.db, input, deliver);
-	} else {
-		io::Redis redis(io::parse_redis_url(stores.env("REDIS_URL").value(), std::nullopt));
-		Config config;
-		config.is_development = read_is_development(stores.env);
-		SchemaChange change;
-		change.create = change.trusted_operator = true;
-		change.deliver = deliver;
-		if (!update_schema(stores.db, redis, config, key, payload, change).contains("clientSecret")) {
-			return "Project reactivated; existing credentials and Vault bindings unchanged";
+	Json data{{"key", registering ? key : input}, {"reactivated", false}};
+	core::StepSequence stages(steps, steps.root(), {"settings", "define", "save-vault", "commit"});
+	try {
+		stages.next();
+		Stores stores(with_injected(env, {"DATABASE_URL", "REDIS_URL"}, loopback));
+		stages.next();
+		std::string client_id;
+		// 資格を Vault に入れ終わるまで、DB の取引は開いたままにする。
+		const DeliverCredentials deliver = [&](const ProjectCredentials& issued) {
+			client_id = issued.client_id;
+			stages.next(data);
+			save_credentials(endpoint, issued, target, loopback, steps, stages.unit());
+			stages.next(std::nullopt, core::StepEffect::committed);
+		};
+		if (!registering) {
+			rotate_project_secret(stores.db, input, deliver);
+		} else {
+			io::Redis redis(io::parse_redis_url(stores.env("REDIS_URL").value(), std::nullopt));
+			Config config;
+			config.is_development = read_is_development(stores.env);
+			SchemaChange change;
+			change.create = change.trusted_operator = true;
+			change.deliver = deliver;
+			if (!update_schema(stores.db, redis, config, key, payload, change).contains("clientSecret")) {
+				data["reactivated"] = true;
+				stages.next(data, core::StepEffect::committed);
+				stages.next();
+				stages.finish();
+				return {"Project reactivated; existing credentials and Vault bindings unchanged", std::move(data)};
+			}
 		}
+		stages.finish(Json{{"clientId", client_id}}, core::StepEffect::committed);
+	} catch (const core::StepStopped&) {
+		stages.stop(core::StepEffect::none);
+		throw;
+	} catch (const std::exception& error) {
+		// Vault の段の失敗は、その下の段が理由を持つ。
+		if (stages.current() == "save-vault") {
+			stages.finish();
+		} else {
+			stages.fail(step_failure(error, stages.current()));
+		}
+		throw;
 	}
-	return "Project credentials saved to Excubitor Vault and Cernere DB";
+	return {"Project credentials saved to Excubitor Vault and Cernere DB", std::move(data)};
 }
 
 std::string grant_data_sharing(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
@@ -192,20 +223,35 @@ std::string absolute_path(const Options& options, const std::string& name) {
 	return path;
 }
 
-std::string export_data(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
+Outcome export_data(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback, core::Steps& steps) {
 	const Options options(arguments, {"output"});
 	const auto output = absolute_path(options, "output");
-	const auto done = site_data::export_data(output, site_data::make_site(with_injected(env, {"DATABASE_URL"}, loopback)));
-	return "[site-data-export] exported " + std::to_string(done.tables) + " tables (" + std::to_string(done.dump_bytes) + " dump bytes)";
+	const auto done = site_data::export_data(output, site_data::make_site(with_injected(env, {"DATABASE_URL"}, loopback)), steps);
+	return {"[site-data-export] exported " + std::to_string(done.tables) + " tables (" + std::to_string(done.dump_bytes) + " dump bytes)",
+	        Json{{"tables", done.tables}, {"bytes", done.bundle_bytes}, {"sha256", done.bundle_sha256}}};
 }
 
-std::string import_data(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
+Outcome import_data(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback, core::Steps& steps) {
 	const Options options(arguments, {"input", "sha256"});
 	const auto input = absolute_path(options, "input"), digest = options.need("sha256");
 	static const std::regex shape("[0-9a-f]{64}");
 	if (!std::regex_match(digest, shape)) throw site_data::SiteDataError("invalid_arguments", "--sha256 must be 64 lowercase hex digits");
-	const auto done = site_data::import_data(input, digest, site_data::make_site(with_injected(env, {"DATABASE_URL"}, loopback)));
-	return "[site-data-import] imported " + std::to_string(done.tables) + " tables" + (done.backup ? "; previous database kept as " + *done.backup : "");
+	const auto done = site_data::import_data(input, digest, site_data::make_site(with_injected(env, {"DATABASE_URL"}, loopback)), steps);
+	return {"[site-data-import] imported " + std::to_string(done.tables) + " tables" + (done.backup ? "; previous database kept as " + *done.backup : ""),
+	        Json{{"tables", done.tables}, {"backup", done.backup ? Json(*done.backup) : Json(nullptr)}}};
+}
+
+std::string camel_case(const std::string& name) {
+	std::string out;
+	for (std::size_t i = 0; i < name.size(); ++i) {
+		if (name[i] == '-' && i + 1 < name.size()) {
+			const char c = name[++i];
+			out += c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+		} else {
+			out += name[i];
+		}
+	}
+	return out;
 }
 
 } // namespace
@@ -219,7 +265,8 @@ std::string usage() {
 	       "[--description <text>]\n"
 	       "  cernere-admin register-oidc-client --name <name> --redirect <uri> [--redirect <uri> ...] [--scopes \"openid email profile\"]\n"
 	       "  cernere-admin export-data --output <absolute path>\n"
-	       "  cernere-admin import-data --input <absolute path> --sha256 <hex>";
+	       "  cernere-admin import-data --input <absolute path> --sha256 <hex>\n"
+	       "  cernere-admin register-project|rotate-project-secret|export-data|import-data --json   (fields and progress as JSON lines)";
 }
 
 std::string vault_endpoint(const core::EnvSource& env) {
@@ -243,7 +290,7 @@ core::EnvSource with_injected(const core::EnvSource& env, const std::vector<std:
 	try {
 		request.url = vault_endpoint(env) + "/api/v1/secrets/resolve";
 	} catch (const ToolError&) {
-		throw ToolError("script-env: no_endpoint");
+		throw settings_error("no_endpoint", {});
 	}
 	request.headers = {{"Content-Type", "application/json"}, {"Authorization", "Bearer " + agent_token(env)}};
 	request.body = R"({"service":"cernere"})";
@@ -251,21 +298,21 @@ core::EnvSource with_injected(const core::EnvSource& env, const std::vector<std:
 	try {
 		response = loopback(request);
 	} catch (const std::exception&) {
-		throw ToolError(code_with("unreachable", missing));
+		throw settings_error("unreachable", missing);
 	}
 	if (!response.ok()) {
 		const char* code = response.status == 401 ? "unauthorized" : response.status == 403 ? "keys_not_bound" : response.status == 404 ? "no_mapping" : response.status == 502 ? "fetch_failed" : "http_error";
-		throw ToolError(code_with(code, missing));
+		throw settings_error(code, missing);
 	}
 	const auto body = response.json();
 	const bool shaped = body && body->is_object() && body->contains("source") && body->at("source") == "vault" && body->contains("secrets");
-	if (!shaped) throw ToolError(code_with("invalid_response", missing));
+	if (!shaped) throw settings_error("invalid_response", missing);
 	static const std::regex name("[A-Z_][A-Z0-9_]*");
 	std::map<std::string, std::string> added;
 	const auto& secrets = body->at("secrets");
-	if (!secrets.is_object()) throw ToolError(code_with("invalid_response", {}));
+	if (!secrets.is_object()) throw settings_error("invalid_response", {});
 	for (const auto& [key, value] : secrets.items()) {
-		if (!std::regex_match(key, name) || !value.is_string() || value.get_ref<const std::string&>().contains('\0')) throw ToolError(code_with("invalid_response", {}));
+		if (!std::regex_match(key, name) || !value.is_string() || value.get_ref<const std::string&>().contains('\0')) throw settings_error("invalid_response", {});
 		if (!env(key)) added[key] = value.get<std::string>();
 	}
 	core::EnvSource filled = [env, added = std::move(added)](const std::string& key) -> std::optional<std::string> {
@@ -275,7 +322,7 @@ core::EnvSource with_injected(const core::EnvSource& env, const std::vector<std:
 	};
 	std::vector<std::string> unresolved;
 	std::copy_if(required.begin(), required.end(), std::back_inserter(unresolved), [&filled](const std::string& key) { return trimmed(filled, key.c_str()).empty(); });
-	if (!unresolved.empty()) throw ToolError(code_with("missing_env", unresolved));
+	if (!unresolved.empty()) throw settings_error("missing_env", unresolved);
 	return filled;
 }
 
@@ -293,10 +340,13 @@ std::pair<std::string, std::string> credential_names(const std::string& key, con
 	return {resolved + "_CERNERE_CLIENT_ID", resolved + "_CERNERE_CLIENT_SECRET"};
 }
 
-void save_credentials(const std::string& endpoint, const ProjectCredentials& credentials, const VaultTarget& target, const Outbound& loopback) {
+void save_credentials(const std::string& endpoint, const ProjectCredentials& credentials, const VaultTarget& target, const Outbound& loopback,
+                      core::Steps& steps, const std::string& parent) {
 	// 相手の応答の本文や、内側の例外の文言は出さない。
-	const ToolError failed("Vault credential save failed; Cernere DB was not updated");
+	const ToolError failed("Vault credential save failed; Cernere DB was not updated", "vault-refused");
+	core::StepSequence stages(steps, parent, {"read-bindings", "write-bindings", "write-id", "write-secret"});
 	try {
+		stages.next();
 		const auto [id_name, secret_name] = credential_names(credentials.key, target.prefix);
 		const auto query = target.project ? "?" + lapilli::url::serialize_query({{"project", *target.project}}) : std::string();
 		const auto call = [&](const char* method, const std::string& path, const Json& body) {
@@ -333,10 +383,20 @@ void save_credentials(const std::string& endpoint, const ProjectCredentials& cre
 		for (const auto& name : {id_name, secret_name}) {
 			if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
 		}
-		if (names.size() != before) call("PUT", "/bindings/" + lapilli::url::encode_uri_component(target.service) + query, Json{{"names", names}});
+		stages.next();
+		const bool changed = names.size() != before;
+		if (changed) call("PUT", "/bindings/" + lapilli::url::encode_uri_component(target.service) + query, Json{{"names", names}});
+		stages.next(Json{{"changed", changed}}, changed ? core::StepEffect::committed : core::StepEffect::none);
 		call("PUT", "/entries/" + id_name + query, Json{{"value", credentials.client_id}});
+		stages.next(std::nullopt, core::StepEffect::committed);
 		call("PUT", "/entries/" + secret_name + query, Json{{"value", credentials.client_secret}});
+		stages.finish(std::nullopt, core::StepEffect::committed);
+	} catch (const core::StepStopped&) {
+		stages.stop(core::StepEffect::none);
+		throw;
 	} catch (const std::exception&) {
+		// 書き込みの答えが来なければ、相手に届いたかどうかは分からない。
+		stages.fail({"vault-refused", true, stages.current() == "read-bindings" ? core::StepEffect::none : core::StepEffect::unknown});
 		throw failed;
 	}
 }
@@ -356,15 +416,59 @@ AdminGrant grant_admin(io::Database& db, const std::string& user_id) {
 	return out;
 }
 
-std::string run(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
+Outcome run(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback, core::Steps& steps) {
 	const auto name = arguments.empty() ? std::string() : arguments[0];
-	if (name == "grant-admin") return grant_admin_command(arguments, env, loopback);
-	if (name == "register-project" || name == "rotate-project-secret") return project_credentials(arguments, env, loopback);
-	if (name == "grant-data-sharing") return grant_data_sharing(arguments, env, loopback);
-	if (name == "register-oidc-client") return register_oidc_client(arguments, env, loopback);
-	if (name == "export-data") return export_data(arguments, env, loopback);
-	if (name == "import-data") return import_data(arguments, env, loopback);
+	const auto message_only = [](std::string message) { return Outcome{std::move(message), Json::object()}; };
+	if (name == "grant-admin") return message_only(grant_admin_command(arguments, env, loopback));
+	if (name == "register-project" || name == "rotate-project-secret") return project_credentials(arguments, env, loopback, steps);
+	if (name == "grant-data-sharing") return message_only(grant_data_sharing(arguments, env, loopback));
+	if (name == "register-oidc-client") return message_only(register_oidc_client(arguments, env, loopback));
+	if (name == "export-data") return export_data(arguments, env, loopback, steps);
+	if (name == "import-data") return import_data(arguments, env, loopback, steps);
 	throw ToolError(usage());
+}
+
+const std::vector<ChainCommand>& chain_commands() {
+	constexpr std::int64_t credentials_timeout = 120'000, transfer_timeout = 900'000;
+	static const std::vector<ChainCommand> commands{
+	    {"register-project", "project-register", {"file", "service", "vault-project", "env-prefix"}, credentials_timeout, false},
+	    {"rotate-project-secret", "project-secret-rotate", {"project", "service", "vault-project", "env-prefix"}, credentials_timeout, false},
+	    {"export-data", "site-data-export", {"output"}, transfer_timeout, true},
+	    {"import-data", "site-data-import", {"input", "sha256"}, transfer_timeout, true},
+	};
+	return commands;
+}
+
+std::vector<std::string> arguments_from(const ChainCommand& command, const Json& fields) {
+	std::vector<std::string> out{command.name};
+	std::size_t known = 0;
+	for (const auto& option : command.options) {
+		const auto field = fields.find(camel_case(option));
+		if (field == fields.end()) continue;
+		if (!field->is_string()) throw ToolError("Field " + camel_case(option) + " must be a string");
+		out.push_back("--" + option + "=" + field->get<std::string>());
+		++known;
+	}
+	if (known != fields.size()) throw ToolError("An unknown field was given");
+	return out;
+}
+
+core::StepFailure step_failure(const std::exception& error, const std::string& step) {
+	if (const auto* tool = dynamic_cast<const ToolError*>(&error)) {
+		static const std::set<std::string> again{"unreachable", "http-error", "fetch-failed", "invalid-response", "tool-failed", "tool-timeout", "database-changed", "vault-refused"};
+		return {tool->kind(), again.contains(tool->kind()), core::StepEffect::none};
+	}
+	if (const auto* rejected = dynamic_cast<const AppError*>(&error); rejected != nullptr && rejected->status() < 500) {
+		const char* kind = rejected->status() == 409 ? "already-exists" : rejected->status() == 404 ? "not-found" : "definition-invalid";
+		return {kind, false, core::StepEffect::none};
+	}
+	// 確定の答えが届かなければ、DB に入ったかどうかは分からない。
+	if (step == "commit") return {"commit-failed", true, core::StepEffect::unknown};
+	if (const auto* database = dynamic_cast<const io::DbError*>(&error)) {
+		const bool in_use = database->sqlstate() == "55006"; // object_in_use: 接続が残っている
+		return {in_use ? "database-busy" : "database-failed", true, core::StepEffect::none};
+	}
+	return {"internal", false, core::StepEffect::none};
 }
 
 std::string failure_message(const std::exception& error) {

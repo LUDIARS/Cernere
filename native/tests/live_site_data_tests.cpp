@@ -66,7 +66,7 @@ std::string run(const std::vector<std::string>& arguments, const std::string& da
 		return std::nullopt;
 	};
 	try {
-		return op::run(arguments, env, [](const app::OutboundRequest&) -> app::OutboundResponse { throw std::runtime_error("unexpected request"); });
+		return op::run(arguments, env, [](const app::OutboundRequest&) -> app::OutboundResponse { throw std::runtime_error("unexpected request"); }).message;
 	} catch (const std::exception& e) {
 		return "failed: " + op::failure_message(e);
 	}

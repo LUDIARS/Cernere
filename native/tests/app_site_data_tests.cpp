@@ -15,6 +15,7 @@
 #include "lapilli/crypto.hpp"
 #include "lapilli/fs.hpp"
 #include "lapilli/test/check.hpp"
+#include "steps_fixture.hpp"
 
 using namespace cr;
 using app::Json;
@@ -334,4 +335,73 @@ LAPILLI_TEST("途中で止められたら、作りかけを片付けてから in
 	Fake again;
 	LAPILLI_CHECK_EQ(sd::import_data(bundle.path, bundle.sha256, again.site()).tables, std::size_t{2});
 	for (const int number : {SIGTERM, SIGINT}) ::signal(number, SIG_DFL);
+}
+
+LAPILLI_TEST("書き出しと取り込みの段を、進んだ順に知らせる") {
+	const Folder dir;
+	Fake source;
+	source.databases["cernere"] = counts;
+	test::RecordedSteps exported;
+	const auto made = sd::export_data(dir.file("x"), source.site(), exported);
+	const auto bytes = read(dir.file("x"));
+	LAPILLI_CHECK(made.bundle_sha256 == lapilli::crypto::sha256_hex(bytes) && made.bundle_bytes == static_cast<std::int64_t>(bytes.size()));
+	LAPILLI_CHECK_EQ(exported.events, (std::vector<std::string>{"check-output begin", "check-output done", "count-before begin", "count-before done {\"tables\":2}", "dump begin", "dump done",
+	                                                            "count-after begin", "count-after done", "write-bundle begin",
+	                                                            "write-bundle done {\"bytes\":" + std::to_string(bytes.size()) + ",\"sha256\":\"" + made.bundle_sha256 + "\"}"}));
+	test::RecordedSteps taken;
+	LAPILLI_CHECK_EQ(failure([&] { sd::export_data(dir.file("x"), source.site(), taken); }), std::string("site-data: output_exists"));
+	LAPILLI_CHECK_EQ(taken.last(), std::string("check-output failed output-exists"));
+	source.sequence = {counts, {}};
+	test::RecordedSteps changed;
+	LAPILLI_CHECK(failure([&] { sd::export_data(dir.file("y"), source.site(), changed); }).starts_with("site-data: database_changed"));
+	LAPILLI_CHECK_EQ(changed.last(), std::string("count-after failed database-changed"));
+
+	Fake target;
+	target.databases["cernere"] = {{"public.users", 1}};
+	test::RecordedSteps imported;
+	sd::import_data(dir.file("x"), made.bundle_sha256, target.site(), imported);
+	LAPILLI_CHECK_EQ(imported.events, (std::vector<std::string>{"verify-input begin", "verify-input done {\"tables\":2,\"bytes\":" + std::to_string(dump.size()) + "}", "replace begin", "set-aside begin",
+	                                                            "set-aside done {\"backup\":\"" + backup + "\"}", "restore begin", "restore done", "count begin", "count done {\"tables\":2}",
+	                                                            "replace done {\"backup\":\"" + backup + "\"}"}));
+	test::RecordedSteps wrong;
+	LAPILLI_CHECK_EQ(failure([&] { sd::import_data(dir.file("x"), std::string(64, '0'), target.site(), wrong); }), std::string("site-data: sha256_mismatch"));
+	LAPILLI_CHECK_EQ(wrong.last(), std::string("verify-input failed checksum-mismatch"));
+}
+
+LAPILLI_TEST("取り込みの失敗は、元に戻してから replace を終える") {
+	const Bundle bundle;
+	const auto run = [&](Fake& site, test::RecordedSteps& steps) { return failure([&] { sd::import_data(bundle.path, bundle.sha256, site.site(), steps); }); };
+	Fake site;
+	site.databases["cernere"] = {{"public.users", 1}};
+	site.restored_counts = {};
+	test::RecordedSteps counted;
+	LAPILLI_CHECK(run(site, counted).starts_with("site-data: row_count_mismatch"));
+	LAPILLI_CHECK(counted.events.at(counted.events.size() - 2) == "count failed row-count-mismatch" && counted.last() == "replace done");
+	site.failing = "drop";
+	test::RecordedSteps stuck;
+	LAPILLI_CHECK(run(site, stuck).starts_with("site-data: rollback_failed"));
+	LAPILLI_CHECK_EQ(stuck.last(), std::string("replace failed rollback-failed"));
+
+	// 復元の前に止められたら、残した DB を元の名前に戻して終わる。
+	Fake stopped;
+	stopped.databases["cernere"] = {{"public.users", 1}};
+	test::RecordedSteps steps;
+	steps.stop_at = "restore";
+	LAPILLI_CHECK_EQ(run(stopped, steps), std::string("The operation was stopped"));
+	LAPILLI_CHECK(stopped.calls.back() == "rename " + backup + "->cernere" && stopped.databases.size() == 1);
+}
+
+LAPILLI_TEST("取り消しの合図は、動いている手順だけを片付けて終わらせる") {
+	sd::request_stop(); // 何も動いていなければ、次の回に残らない
+	const Folder dir;
+	Fake source;
+	source.databases["cernere"] = counts;
+	auto site = source.site();
+	LAPILLI_CHECK_EQ(sd::export_data(dir.file("kept"), site).tables, std::size_t{2});
+	site.dump_to = [inner = site.dump_to](const std::string& path) {
+		inner(path);
+		sd::request_stop();
+	};
+	LAPILLI_CHECK_EQ(failure([&] { sd::export_data(dir.file("x"), site); }), std::string("site-data: interrupted"));
+	LAPILLI_CHECK_EQ(dir.entries(), std::size_t{1});
 }
