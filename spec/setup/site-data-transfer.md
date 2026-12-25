@@ -46,7 +46,10 @@ CERNERE-DATA-BUNDLE\n
 6. 4〜5 で失敗したら新 DB を DROP し、退避した DB を元の名前へ戻す。戻せない場合は `rollback_failed`
    と退避名を出して止まる (退避 DB は消さない)。成功時も退避 DB は残る。消すのは確認後に人が行う。
 
-rename と DROP は接続中のセッションがあると失敗する。Cernere は停止しておくこと。
+`SIGINT` か `SIGTERM` で止めたときも、作りかけのファイルと DB を片付け、退避した DB を戻してから `interrupted` で終わる。
+もう一度送ると、片付けを待たずに終わる。
+
+rename は接続中のセッションがあると失敗する。Cernere は停止しておくこと。
 接続 role には `CREATE DATABASE` と対象 DB の `ALTER DATABASE … RENAME` (所有者) の権限が要る。
 
 ## pg_dump / pg_restore の実行手段

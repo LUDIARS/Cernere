@@ -2,6 +2,7 @@
 // 拠点の間のデータ移行の道具。DB と pg_dump は差し替える。server/tests/site-data/ の振る舞いを移した。
 
 #include <concepts>
+#include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -297,4 +298,40 @@ LAPILLI_TEST("失敗したら元の DB に戻し、戻せなければ残した�
 	site.databases[backup] = {};
 	LAPILLI_CHECK_EQ(run(site), std::string("site-data: restore_failed (backup name already in use)"));
 	LAPILLI_CHECK_EQ(site.calls.size(), std::size_t{2});
+}
+
+LAPILLI_TEST("途中で止められたら、作りかけを片付けてから interrupted で終わる") {
+	sd::stop_tools_on_signal();
+	const Bundle bundle;
+	const auto interrupted = std::string("site-data: interrupted");
+	for (const int number : {SIGTERM, SIGINT}) {
+		for (const auto& step : {std::string("rename"), std::string("create"), std::string("restore")}) {
+			Fake fake;
+			fake.databases["cernere"] = {{"public.users", 1}};
+			auto site = fake.site();
+			bool sent = false; // 戻す側の rename では送らない
+			const auto stop = [&](const std::string& here) {
+				if (here == step && !std::exchange(sent, true)) ::raise(number);
+			};
+			site.rename = [&stop, inner = site.rename](const std::string& from, const std::string& to) { inner(from, to); stop("rename"); };
+			site.create = [&stop, inner = site.create](const std::string& name) { inner(name); stop("create"); };
+			site.restore_from = [&stop, inner = site.restore_from](const std::string& name, const std::string& path, std::int64_t offset) {
+				inner(name, path, offset);
+				stop("restore");
+			};
+			LAPILLI_CHECK_EQ(failure([&] { sd::import_data(bundle.path, bundle.sha256, site); }), interrupted);
+			LAPILLI_CHECK(fake.databases.size() == 1 && (fake.databases.at("cernere") == sd::RowCounts{{"public.users", 1}}));
+		}
+		const Folder dir;
+		Fake source;
+		source.databases["cernere"] = counts;
+		auto site = source.site();
+		site.dump_to = [number, inner = site.dump_to](const std::string& path) { inner(path); ::raise(number); };
+		LAPILLI_CHECK_EQ(failure([&] { sd::export_data(dir.file("x"), site); }), interrupted);
+		LAPILLI_CHECK_EQ(dir.entries(), std::size_t{0});
+	}
+	// 前の回に止められたことは、次の回に残らない。
+	Fake again;
+	LAPILLI_CHECK_EQ(sd::import_data(bundle.path, bundle.sha256, again.site()).tables, std::size_t{2});
+	for (const int number : {SIGTERM, SIGINT}) ::signal(number, SIG_DFL);
 }

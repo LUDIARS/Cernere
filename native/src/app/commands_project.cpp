@@ -578,7 +578,12 @@ void register_project_commands(Dispatcher &d) {
 	});
 	d.add("managed_project", "rotate_secret", [](CommandContext &ctx, const Json &p) {
 		require_system_admin(ctx);
-		return rotate_project_secret(ctx.db, require_str(p, "key"));
+		const auto key = require_str(p, "key");
+		auto rotated = rotate_project_secret(ctx.db, key);
+		const auto now = ctx.db.query("SELECT credential_generation FROM managed_projects WHERE key=$1", {key});
+		if (ctx.projects && !now.empty())
+			ctx.projects->close_before_generation(key, core::require_integer<std::int64_t>(*now.rows[0][0]));
+		return rotated;
 	});
 	d.add("managed_project", "definition_history", [](CommandContext &ctx, const Json &p) {
 		auto rows = ctx.db.query("SELECT id,version,definition,applied_by," + iso("created_at") +

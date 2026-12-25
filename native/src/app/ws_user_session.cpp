@@ -57,6 +57,7 @@ void WsSession::on_open_task() {
 		send(core::ws::guest_connected_message(id_.session_id));
 		auto self = self_as<WsSession>();
 		on_strand([self] {
+			if (self->closed_.load()) return; // 開いてすぐ切れた。取り消しは済んでいるので、もう時計を始めない
 			self->guest_timer_.expires_after(self->server_->limits.guest.lifetime);
 			self->guest_timer_.async_wait([self](error_code ec) {
 				if (ec) return;

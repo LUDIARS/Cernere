@@ -99,7 +99,10 @@ struct Imported {
 };
 Imported import_data(const std::string& input, const std::string& sha256, const Site& site);
 
-/** SIGINT / SIGTERM を受けたら、動かしている道具を止めて終了コード 1 で終わる。main で 1 回呼ぶ。 */
+/**
+ * SIGINT / SIGTERM を受けたら、動かしている道具を止めて終了コード 1 で終わる。main で 1 回呼ぶ。
+ * 書き出しと取り込みの間は、作りかけのファイルと DB を片付けてから interrupted で終わる。もう一度受けたら、すぐ終わる。
+ */
 void stop_tools_on_signal();
 
 } // namespace cr::app::site_data

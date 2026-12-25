@@ -1531,6 +1531,10 @@ LAPILLI_TEST("schema: project and admin WS share additive DDL, ownership, declar
 	auto hash = w.db.query("SELECT client_secret_hash FROM managed_projects WHERE key=$1", {key});
 	LAPILLI_CHECK(rotated.at("clientId") == client &&
 	              core::bcrypt::compare(rotated.at("clientSecret").get<std::string>(), *hash.rows[0][0]));
+	// 作り直す前の資格で受け取った token と接続は使えない。
+	LAPILLI_CHECK_EQ(handshake_status(w.port, "/ws/project?token=" + w.project_token(client, key, 0)), 401);
+	LAPILLI_CHECK_EQ(handshake_status(w.port, "/ws/project?token=" + w.project_token(client, key, 1)), 101);
+	LAPILLI_CHECK_EQ(read_until_closed(project), 4001);
 	LAPILLI_CHECK(admin("delete", Json{{"key", key}}).at("payload").at("message") == "Project deactivated");
 	LAPILLI_CHECK(w.db.query("SELECT 1 FROM managed_projects WHERE key=$1 AND is_active", {key}).empty());
 }
@@ -1753,6 +1757,28 @@ LAPILLI_TEST("composite: the MFA continuation of the retired password login is g
 	const auto ticket = app::random_uuid();
 	w.redis.set_ex("auth_session:" + ticket, R"({"ticket":")" + ticket + R"(","state":"pending_device"})", 60);
 	LAPILLI_CHECK_EQ(handshake_status(w.port, "/auth/composite-ws?ticket=" + ticket), 404);
+}
+
+LAPILLI_TEST("開いてすぐ切れた接続を、期限まで抱えない") {
+	auto& w = world();
+	w.db.query("INSERT INTO managed_projects (key, storage_slug, name, client_id, client_secret_hash, schema_definition) VALUES ('dropped-ws', 'dropped_ws', 'Dropped', 'dropped-client', 'unused', '{}'::jsonb)");
+	app::ProjectRegistry projects;
+	app::SessionRegistry registry;
+	app::ServerLimits limits;
+	limits.guest.per_source = 1000;
+	limits.guest.total = 1000;
+	app::WsServer server(app::ServerDeps{w.config, w.db, w.redis, *w.sessions, *w.dispatcher, registry, projects, w.project_dispatcher}, limits);
+	const auto port = server.listen("127.0.0.1", 0);
+	server.start();
+	const auto project = "/ws/project?token=" + w.project_token("dropped-client", "dropped-ws", 0);
+	for (int i = 0; i < 200; ++i) {
+		LAPILLI_CHECK_EQ(handshake_status(port, project), 101);
+		LAPILLI_CHECK_EQ(handshake_status(port, "/auth"), 101);
+	}
+	// 抱えている接続があれば、stop は 5 秒待つ。
+	const auto started = std::chrono::steady_clock::now();
+	server.stop();
+	LAPILLI_CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(3));
 }
 
 LAPILLI_TEST("account_recovery: scoped administrator grants, freeze and revoke") {
