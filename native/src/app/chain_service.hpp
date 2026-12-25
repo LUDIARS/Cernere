@@ -8,7 +8,9 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
+#include <thread>
 
 #include "app/auth_http.hpp"
 #include "app/chain_desk.hpp"
@@ -59,7 +61,11 @@ public:
 	~Service();
 
 	void add(Definition definition);
-	/** 前のプロセスの記録を戻す。受付を始める前に 1 回呼ぶ。保存先が使えなければ、記録を残す操作だけを断る。 */
+	/**
+	 * 記録の置き場を自分だけのものにし、前のプロセスの記録を戻して、受付を始める。1 回呼ぶ。
+	 * ほかのプロセスが置き場を持っていれば、待たずに戻る。空くまで数秒ごとに試し、その間はチェーンの要求を断る。
+	 * 記録の表が読めなければ、記録を残す操作だけを断る。
+	 */
 	void start();
 	/** 新しい受付を断る。動いている仕事は、今の段を終えたらやめる。 */
 	void close() { desk_.close(); }
@@ -88,13 +94,20 @@ private:
 	void run(const Definition& definition, const portus::ChainKey& key, const Caller& caller, const Json& fields, const Job& job);
 	portus::ChainDestination once(const Reply& reply);
 
+	/** 置き場を取って、記録を戻す。取れなければ偽 (もう一度呼んでよい)。 */
+	bool open_records();
+	/** 取れるまで試し、取れたら、まだ自分のものかを確かめ続ける。 */
+	void watch_records(const std::stop_token& stop, bool opened);
+
 	io::Database& db_;
 	const Config& config_;
 	Dispatcher& dispatcher_;
 	DatabaseStore store_;
 	std::map<std::string, Definition> definitions_; // path ごと
 	Desk desk_;
-	WorkPool pool_; // 最後に作り、最初に止める (仕事は desk を使う)
+	WorkPool pool_; // desk の後に作り、先に止める (仕事は desk を使う)
+	bool waiting_ = false; // 置き場を待っていることを、もう記録に書いた
+	std::jthread watcher_; // 最後に作り、最初に止める
 };
 
 } // namespace cr::app::chain

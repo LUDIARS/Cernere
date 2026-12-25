@@ -127,6 +127,10 @@ Node 版との違い:
 - ログインはパスキーだけ。Cloudflare Access のメールだけのログインと、パスワードの続きだった MFA のログインは 410 を返す (§2 の 6)。
 - `CERNERE_IDENTITY_VERIFICATION_DISABLED` と `CERNERE_DEV_LOG` は効かない。
 - サーバの起動の前に、同じコンテナの `cernere-migrate` が migration を流す (`serve` が続けて行う)。
+- `DATABASE_URL` は PostgreSQL へ直につなぐ。transaction ごとに接続を替える中継は挟まない。
+  [チェーンの記録](../../spec/feature/process-chain.md#記録を持つプロセス)のために、接続をプールとは別に 1 本使う。
+- C++ 版を入れ替えるときは、前のプロセスを止めてから新しいほうを始める。データベースだけを再起動したら、Cernere も再起動する
+  (それまで、チェーンの要求だけが 503 になる)。
 
 ## 5. K.M. が決めること
 

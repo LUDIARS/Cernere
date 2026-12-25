@@ -48,7 +48,7 @@ public:
 		portus::ChainHostOptions host{};
 		/** 動いている仕事を止める合図 (取り消し・期限・失効)。lock の中で呼ぶ。 */
 		std::function<void(const portus::ChainKey&)> on_stop{};
-		/** durable の操作の保存先。無ければ durable の操作を断る。 */
+		/** durable の操作の保存先。あれば、restore か open を呼ぶまで、どのチェーンも断る。無ければ、始めから受け、durable の操作だけを断る。 */
 		Store* store = nullptr;
 		/** 段を始める前に、保存が済むのを待つ上限。 */
 		std::chrono::milliseconds save_wait{10'000};
@@ -59,8 +59,14 @@ public:
 	/** 残っている保存を書き終えてから戻る。perform が動いている間に壊さない。 */
 	~Desk() = default;
 
-	/** 前のプロセスの記録を戻す。受付を始める前に 1 回呼ぶ。読めなければ例外で、durable の操作は断り続ける。 */
+	/** 前のプロセスの記録を戻し、受付を始める。保存先を自分だけのものにしてから、1 回呼ぶ。読めなければ例外で、受付は始まらない。 */
 	void restore(const std::function<const portus::ChainOperation*(std::uint16_t operation, std::uint16_t version)>& find);
+	/** 記録を戻せないまま受付を始める。durable の操作は断り続ける。 */
+	void open();
+	/** 保存先が自分だけのものでなくなった。保存も送信もせず、答えを待つ要求と、この後のすべての要求を unavailable で断る。戻らない。 */
+	void lose();
+	/** チェーンの要求を受けているか。 */
+	[[nodiscard]] bool serving();
 	/** 記録を残す操作を受け付けられるか。 */
 	[[nodiscard]] bool stores();
 	/** 新しい受付を断り、動いている仕事に次の段を始めさせない。途中のチェーンは、次の起動で interrupted になる。 */
@@ -104,6 +110,9 @@ private:
 	bool wait_saved(const portus::ChainKey& key);
 	/** まだ一度も保存できていないチェーンを諦め、答えを待つ要求に unavailable を返す。 */
 	void give_up_unsaved(const portus::ChainKey& key);
+	/** 答えを待つ once の届け先に unavailable を返して外す。key が無ければ全部 (lock の中)。 */
+	void refuse_asked(const portus::ChainKey* key);
+	void drop_records();
 
 	struct Saving {
 		std::uint64_t saved_seq = 0;
@@ -125,7 +134,7 @@ private:
 	std::map<portus::ChainKey, Saving> durable_;
 	std::set<portus::ChainKey> to_save_, to_forget_;
 	std::condition_variable_any work_, saved_;
-	bool storing_ = false, closed_ = false;
+	bool open_, storing_ = false, closed_ = false, lost_ = false;
 	std::jthread keeper_, timer_; // 最後に作り、最初に止める
 };
 

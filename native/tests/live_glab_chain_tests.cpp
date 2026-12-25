@@ -354,7 +354,7 @@ LAPILLI_TEST("組織の設定は管理者だけが反映でき、失敗した段
 	LAPILLI_CHECK(failed.body.at("chainState") == "failed" && steps(failed.body).at("patch") == "failed refused");
 }
 
-LAPILLI_TEST("再起動しても、終わった操作は同じ答えを返し、途中だった操作は interrupted になる") {
+LAPILLI_TEST("記録を持つプロセスは一つだけで、替わると、終わった操作は同じ答え、途中だった操作は interrupted になる") {
 	auto& w = world();
 	github_ok();
 	not_recorded();
@@ -367,27 +367,55 @@ LAPILLI_TEST("再起動しても、終わった操作は同じ答えを返し、
 		return w.db.query(R"(SELECT 1 FROM process_chains WHERE chain = $1 AND jsonb_path_exists(record, '$.** ? (@.name == "login" && @.status == "running")'))", {half}).rows.size() == 1;
 	});
 
-	// 同じ DB を読む、次のプロセスの代わり。
+	// 同じ DB を使う、二つ目のプロセスの代わり。
 	app::chain::Service next(w.db, w.config, *w.dispatcher);
 	app::glab::register_chains(next, *w.glab);
 	next.start();
-	const auto read = [&](const std::string& chain) {
+	const auto ask_next = [&](const std::string& method, const std::string& path, const Json& body = {}) {
 		std::promise<portus::ChainHttpAnswer> answer;
 		lapilli::http::ServerRequest r;
-		r.method = "GET";
-		r.path = "/api/chains/" + chain + "/1";
-		r.query = "afterSeq=0";
-		r.headers = {{"authorization", "Bearer " + w.token_for(alice)}};
+		r.method = method;
+		r.path = path;
+		if (method == "GET") r.query = "afterSeq=0";
+		if (method == "POST") r.body = lapilli::json::stringify(body);
+		r.headers = {{"authorization", "Bearer " + w.token_for(alice)}, {"origin", frontend}};
 		next.handle(r, {}, [&answer](portus::ChainHttpAnswer a) { answer.set_value(std::move(a)); });
-		return lapilli::json::parse(answer.get_future().get().body);
+		const auto got = answer.get_future().get();
+		Reply out;
+		out.status = got.status;
+		out.body = lapilli::json::parse(got.body);
+		return out;
 	};
-	const auto kept = read(done).at("data"); // DB は項目の順を保たない
+	const auto read = [&](const std::string& chain) { return ask_next("GET", "/api/chains/" + chain + "/1"); };
+
+	// 一つ目が動いている間、二つ目はチェーンの要求だけを断り、一つ目の仕事には触らない。
+	const std::string refused = "503 CHAIN_UNAVAILABLE";
+	LAPILLI_CHECK_EQ(code(read(done)), refused);
+	LAPILLI_CHECK_EQ(code(ask_next("POST", "/api/glab-membership/sync", Json{{"userId", bob}, {"ctx", context(app::random_uuid())}})), refused);
+	LAPILLI_CHECK_EQ(code(ask_next("POST", "/api/glab-membership/reconcile", Json{{"ctx", context(app::random_uuid())}})), refused); // 記録を残さない操作
+	LAPILLI_CHECK_EQ(code(ask_next("POST", "/api/chains/" + half + "/1/cancel", Json{{"cancelId", "c1"}, {"reason", "user"}})), refused);
+	LAPILLI_CHECK_EQ(read_chain(alice, half).body.at("chainState"), Json("pending"));
+
+	// 一つ目が置き場の接続を失うと、チェーンの要求だけを断る (答えを待っていた要求は app_chain_tests)。
+	const auto stored = [&] { return w.db.query("SELECT record::text FROM process_chains WHERE chain = $1", {half}).rows.at(0).at(0).value(); };
+	w.db.query("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 2 AND granted");
+	wait_until("the first process gives up its chains", [&] { return !w.chains->desk().serving(); });
+	LAPILLI_CHECK_EQ(code(read_chain(alice, half)), refused);
+	LAPILLI_CHECK_EQ(code(begin(alice, "sync", Json{{"userId", bob}}, context(app::random_uuid()))), refused);
+	LAPILLI_CHECK(w.command(alice, "profile", "get", Json::object()).is_object()); // ほかの操作は動く
+
+	// 空いた置き場を二つ目が開く。止まったという答えも、記録し終えてから返る。
+	wait_until("the second process takes the records", [&] { return next.desk().serving(); });
+	const auto kept = read(done).body.at("data"); // DB は項目の順を保たない
 	LAPILLI_CHECK(kept.at("status") == "student" && kept.at("github") == before.body.at("data").at("github"));
-	// 止まったという答えも、記録し終えてから返る。
-	auto stopped = read(half);
-	wait_until("the interrupted answer is stored", [&] { return (stopped = read(half)).at("chainState") != "pending"; });
+	Json stopped;
+	wait_until("the interrupted answer is stored", [&] { return (stopped = read(half).body).at("chainState") != "pending"; });
 	LAPILLI_CHECK_EQ(stopped.at("chainState"), Json("failed"));
 	LAPILLI_CHECK(steps(stopped).at("login") == "failed interrupted" && steps(stopped).at("note") == "skipped");
+
+	// 一つ目の仕事が後から進んでも、二つ目の記録を書き換えない。
+	const auto kept_record = stored();
 	gate.open();
-	finished(alice, half);
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	LAPILLI_CHECK_EQ(stored(), kept_record);
 }

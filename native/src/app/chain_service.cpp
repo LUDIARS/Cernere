@@ -3,6 +3,9 @@
 #include "app/chain_service.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <utility>
 
 #include "app/auth_code.hpp"
@@ -92,7 +95,7 @@ core::StepFailure explain_failure(const std::exception& error) {
 }
 
 Service::Service(io::Database& db, const Config& config, Dispatcher& dispatcher)
-    : db_(db), config_(config), dispatcher_(dispatcher), store_(db), desk_(desk_options(store_)), pool_(work_threads) {}
+    : db_(db), config_(config), dispatcher_(dispatcher), store_(config.database_url), desk_(desk_options(store_)), pool_(work_threads) {}
 
 Service::~Service() { close(); }
 
@@ -104,6 +107,20 @@ void Service::add(Definition definition) {
 }
 
 void Service::start() {
+	const bool opened = open_records();
+	watcher_ = std::jthread([this, opened](const std::stop_token& stop) { watch_records(stop, opened); });
+}
+
+bool Service::open_records() {
+	const auto wait = [this](const char* why) {
+		if (!std::exchange(waiting_, true)) core::log::warn(std::string("[chain] ") + why + "; chains are refused until the record store is free");
+		return false;
+	};
+	try {
+		if (!store_.open()) return wait("another process holds the record store");
+	} catch (const std::exception&) {
+		return wait("the record store cannot be reached");
+	}
 	try {
 		desk_.restore([this](std::uint16_t operation, std::uint16_t version) -> const portus::ChainOperation* {
 			const auto found = std::find_if(definitions_.begin(), definitions_.end(), [&](const auto& entry) {
@@ -112,7 +129,31 @@ void Service::start() {
 			return found == definitions_.end() ? nullptr : &found->second.operation;
 		});
 	} catch (const std::exception&) {
+		if (!store_.held()) return wait("the record store was lost while reading");
 		core::log::error("[chain] stored records are not available; operations that need them are refused (is the migration applied?)");
+		desk_.open();
+	}
+	if (waiting_) core::log::info("[chain] the record store is free; chains are accepted");
+	return true;
+}
+
+void Service::watch_records(const std::stop_token& stop, bool opened) {
+	constexpr auto pause = std::chrono::seconds(2);
+	std::mutex mutex;
+	std::condition_variable_any tick;
+	std::unique_lock lock(mutex);
+	const auto stopped = [&] {
+		tick.wait_for(lock, stop, pause, [] { return false; });
+		return stop.stop_requested();
+	};
+	while (!opened) {
+		if (stopped()) return;
+		opened = open_records();
+	}
+	while (!stopped()) {
+		if (store_.held()) continue;
+		desk_.lose();
+		return;
 	}
 }
 
