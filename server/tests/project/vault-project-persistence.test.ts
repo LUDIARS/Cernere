@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeDb } from "../identity/fake-drizzle.js";
 import { saveProjectCredentials } from "../../src/project/vault-credentials.js";
@@ -44,7 +45,10 @@ describe.each(["register", "rotate"] as const)("%s credential persistence", (ope
     const writes = [...fake.inserts, ...fake.updates].filter((row) => row.table === managedProjects);
     expect(writes).toHaveLength(1);
     expect(writes[0].values).toMatchObject({ clientSecretHash: "new-hash" });
-    expect(JSON.stringify(writes[0].values)).not.toContain("new-private-secret");
+    // 世代は SQL の式で書くので、JSON にせずに中を全部たどる。
+    expect(inspect(writes[0].values, { depth: Infinity })).not.toContain("new-private-secret");
+    // 作り直しは資格の世代を上げる。新しい登録は既定の世代から始まる。
+    expect("credentialGeneration" in writes[0].values).toBe(operation === "rotate");
   });
 
   it.each([0, 1, 2, 3])("does not mutate DB when Vault request %s fails", async (failure) => {
