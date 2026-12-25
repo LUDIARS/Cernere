@@ -2,10 +2,13 @@
 // 画面から始める在籍の操作を端から端まで (実際の Postgres / Redis、127.0.0.1 の C++ サーバ、GitHub だけは決めた応答)。
 // HTTPS で始め、HTTPS と /auth の WebSocket で続きを読む形も、ここで確かめる。
 
+#include <atomic>
 #include <chrono>
+#include <functional>
 #include <future>
 #include <latch>
 #include <map>
+#include <memory>
 #include <thread>
 
 #include <boost/beast/websocket.hpp>
@@ -56,15 +59,29 @@ void github_ok() {
 }
 void not_recorded() { world().db.query("DELETE FROM glab_memberships"); }
 
-/** 開けるまで、中の仕事を待たせる。 */
+/** 相手の仕事が進むのを待つ。遅い機械でも、順番が入れ替わらないようにする。 */
+void wait_until(const std::string& what, const std::function<bool()>& reached) {
+	for (int i = 0; i < 1000; ++i) {
+		if (reached()) return;
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	throw std::runtime_error("did not happen: " + what);
+}
+
+/** GitHub の答えを止めておく門。待っている側が門より長く残ってもよいように、中身は共有で持つ。 */
 class Gate {
 public:
+	/** 止めた要求が、ここまで来るのを待つ。 */
+	void wait_reached() const {
+		wait_until("the request reaches the gate", [this] { return state_->reached.load(); });
+	}
 	void open() {
-		if (!opened_.exchange(true)) latch_.count_down();
+		if (!state_->opened.exchange(true)) state_->latch.count_down();
 	}
 	Handler before(Handler next) {
-		return [this, next = std::move(next)](const app::OutboundRequest& r) {
-			latch_.wait();
+		return [state = state_, next = std::move(next)](const app::OutboundRequest& r) {
+			state->reached = true;
+			state->latch.wait();
 			return next(r);
 		};
 	}
@@ -74,8 +91,11 @@ public:
 	~Gate() { open(); }
 
 private:
-	std::atomic<bool> opened_ = false;
-	std::latch latch_{1};
+	struct State {
+		std::atomic<bool> opened = false, reached = false;
+		std::latch latch{1};
+	};
+	std::shared_ptr<State> state_ = std::make_shared<State>();
 };
 
 Json context(const std::string& chain, std::int64_t wait_ms = 1000) { return Json{{"chain", chain}, {"call", "1"}, {"unitLimit", 256}, {"waitMs", wait_ms}}; }
@@ -198,14 +218,17 @@ LAPILLI_TEST("GitHub が遅ければ途中で答え、続きは WebSocket に届
 	world().network.on(api + "/user/7", gate.before(answers(200, Json{{"login", "Bob-Login"}})));
 	const auto chain = app::random_uuid();
 	const auto r = begin(alice, "join", Json{{"userId", bob}}, context(chain, 50));
-	LAPILLI_CHECK(r.status == 200 && r.body.at("chainState") == "pending" && steps(r.body).at("record") == "succeeded" && steps(r.body).at("login") == "running");
+	LAPILLI_CHECK(r.status == 200 && r.body.at("chainState") == "pending");
+	gate.wait_reached();
+	const auto midway = read_chain(alice, chain).body;
+	LAPILLI_CHECK(steps(midway).at("record") == "succeeded" && steps(midway).at("login") == "running");
 
 	// 同じ人への次の操作は、終わるまで断る。知らない人には、あることも教えない。
 	LAPILLI_CHECK_EQ(code(begin(admin, "sync", Json{{"userId", bob}}, context(app::random_uuid()))), std::string("429 CHAIN_BUSY"));
 	LAPILLI_CHECK_EQ(code(read_chain(admin, chain)), std::string("404 CHAIN_NOT_FOUND"));
 
 	Screen screen(alice);
-	screen.send(Json{{"type", "chain.read"}, {"requestId", 1}, {"chain", chain}, {"call", "1"}, {"afterSeq", r.body.at("seq")}});
+	screen.send(Json{{"type", "chain.read"}, {"requestId", 1}, {"chain", chain}, {"call", "1"}, {"afterSeq", midway.at("seq")}});
 	const auto first = screen.next();
 	LAPILLI_CHECK(first.at("type") == "chain.response" && first.at("requestId") == 1 && first.at("envelope").at("chainState") == "pending");
 	screen.send(Json{{"type", "module_request"}, {"module", "profile"}, {"action", "get"}, {"payload", Json::object()}});
@@ -268,6 +291,7 @@ LAPILLI_TEST("権限が変わった人の仕事は次の段を始めず、反映
 	world().network.on(api + "/user/7", gate.before(answers(200, Json{{"login", "Bob-Login"}})));
 	const auto chain = app::random_uuid();
 	begin(alice, "join", Json{{"userId", bob}}, context(chain, 20));
+	gate.wait_reached(); // 記録の段は終わっている
 	world().registry.close_user(alice, "Account access changed");
 	gate.open();
 	const auto done = finished(alice, chain);
@@ -339,6 +363,9 @@ LAPILLI_TEST("再起動しても、終わった操作は同じ答えを返し、
 	Gate gate;
 	w.network.on(api + "/user/7", gate.before(answers(200, Json{{"login", "Bob-Login"}})));
 	LAPILLI_CHECK_EQ(begin(alice, "sync", Json{{"userId", bob}}, context(half, 20)).body.at("chainState"), Json("pending"));
+	wait_until("the running step is stored", [&] {
+		return w.db.query(R"(SELECT 1 FROM process_chains WHERE chain = $1 AND jsonb_path_exists(record, '$.** ? (@.name == "login" && @.status == "running")'))", {half}).rows.size() == 1;
+	});
 
 	// 同じ DB を読む、次のプロセスの代わり。
 	app::chain::Service next(w.db, w.config, *w.dispatcher);
@@ -356,7 +383,9 @@ LAPILLI_TEST("再起動しても、終わった操作は同じ答えを返し、
 	};
 	const auto kept = read(done).at("data"); // DB は項目の順を保たない
 	LAPILLI_CHECK(kept.at("status") == "student" && kept.at("github") == before.body.at("data").at("github"));
-	const auto stopped = read(half);
+	// 止まったという答えも、記録し終えてから返る。
+	auto stopped = read(half);
+	wait_until("the interrupted answer is stored", [&] { return (stopped = read(half)).at("chainState") != "pending"; });
 	LAPILLI_CHECK_EQ(stopped.at("chainState"), Json("failed"));
 	LAPILLI_CHECK(steps(stopped).at("login") == "failed interrupted" && steps(stopped).at("note") == "skipped");
 	gate.open();
