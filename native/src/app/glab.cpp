@@ -7,6 +7,8 @@
 
 #include "app/command_util.hpp"
 #include "app/dispatch.hpp"
+#include "app/glab_members.hpp"
+#include "app/glab_reflect.hpp"
 #include "core/integer.hpp"
 #include "core/jwt.hpp"
 #include "core/rsa.hpp"
@@ -45,35 +47,6 @@ void add_logins(const Json& rows, std::vector<std::string>& out) {
 
 AppError github_missing(const char* message) { return {503, message, "github_not_configured"}; }
 
-// ── 記録 ────────────────────────────────────────────────────
-
-struct Member {
-	std::string user_id, display_name, org_role;
-	std::optional<std::int64_t> github_id;
-	std::optional<Membership> membership;
-	std::optional<std::string> synced_at, sync_error;
-};
-
-std::vector<Member> list_members(io::Database& db, const std::string& organization, const std::string& user = {}) {
-	io::PgParams params{organization};
-	std::string where = "WHERE m.organization_id = $1";
-	if (!user.empty()) {
-		params.emplace_back(user);
-		where += " AND m.user_id::text = $2";
-	}
-	const auto rows = db.query("SELECT u.id, u.display_name, m.role, u.github_id::text, g.status, " + cmd::iso("g.joined_at") + ", " + cmd::iso("g.alumni_at") + ", " +
-	                               cmd::iso("g.github_synced_at") + ", g.github_sync_error FROM organization_members m JOIN users u ON u.id = m.user_id "
-	                               "LEFT JOIN glab_memberships g ON g.organization_id = m.organization_id AND g.user_id = m.user_id " + where,
-	                           params);
-	std::vector<Member> out;
-	for (const auto& r : rows.rows) {
-		Member m{*r[0], r[1].value_or(""), *r[2], r[3] ? std::optional(core::require_integer<std::int64_t>(*r[3])) : std::nullopt, {}, r[7], r[8]};
-		if (r[4]) m.membership = Membership{*r[4], *r[5], r[6]};
-		out.push_back(std::move(m));
-	}
-	return out;
-}
-
 Json view(const Member& m) {
 	return Json{{"userId", m.user_id},
 	            {"displayName", m.display_name},
@@ -84,86 +57,6 @@ Json view(const Member& m) {
 	            {"alumniAt", m.membership ? cmd::nullable(m.membership->alumni_at) : Json(nullptr)},
 	            {"githubSyncedAt", cmd::nullable(m.synced_at)},
 	            {"githubSyncError", cmd::nullable(m.sync_error)}};
-}
-
-std::string target_user(const Json& p) {
-	const auto id = text_field(p, "userId");
-	if (id.size() != 36 || ascii_lower(id).find_first_not_of("0123456789abcdef-") != std::string::npos) throw AppError(400, "userId is required");
-	return id;
-}
-
-// ── GitHub への反映 ─────────────────────────────────────────
-
-/** 区分をチームに反映し、結果を記録に残す。失敗しても例外にしない。 */
-Json sync(io::Database& db, const std::string& organization, GithubOrg* github, const std::string& user, const std::string& status,
-          std::optional<std::int64_t> github_id) {
-	const auto skipped = [](const char* reason) { return Json{{"kind", "skipped"}, {"reason", reason}}; };
-	Json outcome;
-	std::optional<std::string> error;
-	if (github == nullptr) {
-		outcome = skipped("github_not_configured");
-	} else if (!github_id) {
-		outcome = skipped("github_unlinked");
-	} else {
-		try {
-			if (const auto login = github->login_for(*github_id)) {
-				const auto& config = github->config();
-				const bool student = status == "student";
-				// 先に外す: OB にしたときに書き込みの権限が残る時間を作らない。
-				github->remove_from_team(student ? config.alumni_team : config.student_team, *login);
-				github->add_to_team(student ? config.student_team : config.alumni_team, *login);
-				outcome = Json{{"kind", "synced"}, {"login", *login}};
-			} else {
-				outcome = skipped("github_user_missing");
-			}
-		} catch (const GithubError& e) {
-			outcome = Json{{"kind", "failed"}, {"error", e.what()}};
-		} catch (const std::exception&) {
-			outcome = Json{{"kind", "failed"}, {"error", "GitHub could not be reached"}};
-		}
-	}
-	if (outcome.at("kind") != "synced") error = outcome.value("reason", outcome.value("error", std::string()));
-	db.query("UPDATE glab_memberships SET github_sync_error = $3, github_synced_at = CASE WHEN $3::text IS NULL THEN now() ELSE github_synced_at END "
-	         "WHERE organization_id = $1 AND user_id = $2", {organization, user, error});
-	return outcome;
-}
-
-// ── コマンド ────────────────────────────────────────────────
-
-struct Access {
-	const std::string& organization;
-	std::string role;
-};
-
-Access require_manager(CommandContext& ctx) {
-	if (!ctx.config.glab) throw AppError(503, "GLab membership is not configured", "glab_disabled");
-	const auto& organization = ctx.config.glab->organization_id;
-	if (is_effective_admin(ctx.db, ctx.user_id)) return {organization, "system_admin"};
-	const auto rows = ctx.db.query("SELECT role FROM organization_members WHERE organization_id = $1 AND user_id = $2", {organization, ctx.user_id});
-	const std::string role = rows.empty() ? "" : *rows.rows[0][0];
-	if (role != "owner" && role != "admin" && role != "maintainer" && role != "leader") throw AppError(403, "GLab leader or above is required");
-	return {organization, role};
-}
-
-Json change(CommandContext& ctx, const Json& p, const std::string& action, Runtime& runtime) {
-	const auto access = require_manager(ctx);
-	const auto user = target_user(p);
-	if (user == ctx.user_id) throw AppError(403, "You cannot change your own GLab status");
-	Membership next;
-	std::optional<std::int64_t> github_id;
-	ctx.db.transaction([&](io::Database& tx) {
-		// 同じ人の区分の変更を 1 つずつにする。鍵を待つ文は、待つ前の記録を読んでしまうので、読むのは鍵を取った後の別の文で行う。
-		tx.query("SELECT 1 FROM organization_members WHERE organization_id = $1 AND user_id::text = $2 FOR UPDATE", {access.organization, user});
-		const auto found = list_members(tx, access.organization, user);
-		if (found.empty()) throw AppError(404, "Not a member of the GLab organization");
-		next = transition(found[0].membership, action, core::to_iso8601(core::now_ms()));
-		github_id = found[0].github_id;
-		tx.query("INSERT INTO glab_memberships (organization_id, user_id, status, joined_at, alumni_at, updated_by, updated_at) VALUES ($1, $2, $3, $4, $5, $6, now()) "
-		         "ON CONFLICT (organization_id, user_id) DO UPDATE SET status = EXCLUDED.status, joined_at = EXCLUDED.joined_at, alumni_at = EXCLUDED.alumni_at, "
-		         "updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at",
-		         {access.organization, user, next.status, next.joined_at, next.alumni_at, ctx.user_id});
-	});
-	return Json{{"status", next.status}, {"github", sync(ctx.db, access.organization, runtime.github.get(), user, next.status, github_id)}};
 }
 
 } // namespace
@@ -370,14 +263,15 @@ void register_commands(Dispatcher& d, Runtime& runtime) {
 		return Json{{"organizationId", access.organization}, {"githubConfigured", runtime.github != nullptr}, {"members", std::move(members)}};
 	});
 	for (const std::string action : {"join", "graduate", "restore_student"}) {
-		d.add("glab_membership", action, [&runtime, action](CommandContext& ctx, const Json& p) { return change(ctx, p, action, runtime); });
+		d.add("glab_membership", action, [&runtime, action](CommandContext& ctx, const Json& p) {
+			const auto access = require_manager(ctx);
+			return reflect(ctx.db, runtime.github.get(), {access.organization, other_user(ctx, p), action, ctx.user_id}, core::silent_steps());
+		});
 	}
 	d.add("glab_membership", "sync", [&runtime](CommandContext& ctx, const Json& p) {
 		const auto access = require_manager(ctx);
-		const auto user = target_user(p);
-		const auto found = list_members(ctx.db, access.organization, user);
-		if (found.empty() || !found[0].membership) throw AppError(404, "No GLab membership record");
-		return Json{{"github", sync(ctx.db, access.organization, runtime.github.get(), user, found[0].membership->status, found[0].github_id)}};
+		auto done = reflect(ctx.db, runtime.github.get(), {access.organization, target_user(p), {}, ctx.user_id}, core::silent_steps());
+		return Json{{"github", std::move(done.at("github"))}};
 	});
 	d.add("glab_membership", "reconcile", [&runtime](CommandContext& ctx, const Json&) {
 		const auto access = require_manager(ctx);

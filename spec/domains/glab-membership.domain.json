@@ -5,10 +5,10 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "(^|/)native/src/app/glab\\.[^/]+$"
+      "pathPattern": "(^|/)native/src/app/(?:glab|glab_chain|glab_members|glab_reflect)\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)native/tests/(?:app_glab_tests|glab_samples|live_glab_tests)\\.[^/]+$"
+      "pathPattern": "(^|/)native/tests/(?:app_glab_tests|glab_samples|live_glab_tests|live_glab_chain_tests)\\.[^/]+$"
     },
     {
       "pathPattern": "(^|/)server/src/glab/"

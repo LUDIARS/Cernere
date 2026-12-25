@@ -99,8 +99,8 @@ HTTP は `{ "error": "<文>", "code"?: "<語>" }`。`code` は、画面が動き
 ## チェーンに共通の値
 
 一覧で `チェーン` とした口は、段の様子を返す形を持つ。運び方は AIFormat の `protocol/chain-carriage.md`、共通の部品は
-[process-chain.md](../feature/process-chain.md) に従う。今あるのは運用のコマンドの `--json` だけで、HTTP と WebSocket の口は、
-定義だけを置き、今は一つの応答で最後まで待つ。それぞれの今の動きは、各定義の「切り替え」に書く。
+[process-chain.md](../feature/process-chain.md) に従う。画面の操作は HTTPS で始め、続きを `/auth` の WebSocket か HTTPS で読む。
+運用のコマンドは `--json` で同じ形を書く。一つの応答で最後まで待つ前からの口も残し、それぞれの違いは各定義の「切り替え」に書く。
 
 相手の決まりで形を変えられない口は、外を待っても `単発` とした。OAuth の戻り、OIDC の標準の口、Discord と GitHub からの
 呼び出しがこれに当たる。
@@ -356,12 +356,12 @@ HTTP は `{ "error": "<文>", "code"?: "<語>" }`。`code` は、画面が動き
 | [`workload-authority.revoke-grant`](ws-user-admin.md#workload-authorityrevoke-grant) | `workload_authority.revoke_grant` | 単発 | 1000 / - | あり | `browser` |
 | [`workload-authority.revoke-token`](ws-user-admin.md#workload-authorityrevoke-token) | `workload_authority.revoke_token` | 単発 | 1000 / - | あり | `browser` |
 | [`glab-membership.list`](ws-user-admin.md#glab-membershiplist) | `glab_membership.list` | 単発 | 1000 / - | なし | `browser` |
-| [`glab-membership.join`](ws-user-admin.md#glab-membershipjoin) | `glab_membership.join` | チェーン | 1000 / 120000 | あり | `browser` |
-| [`glab-membership.graduate`](ws-user-admin.md#glab-membershipgraduate) | `glab_membership.graduate` | チェーン | 1000 / 120000 | あり | `browser` |
-| [`glab-membership.restore-student`](ws-user-admin.md#glab-membershiprestore-student) | `glab_membership.restore_student` | チェーン | 1000 / 120000 | あり | `browser` |
-| [`glab-membership.sync`](ws-user-admin.md#glab-membershipsync) | `glab_membership.sync` | チェーン | 1000 / 120000 | あり | `browser` |
-| [`glab-membership.reconcile`](ws-user-admin.md#glab-membershipreconcile) | `glab_membership.reconcile` | チェーン | 1000 / 600000 | なし | `browser` |
-| [`glab-membership.apply-org-settings`](ws-user-admin.md#glab-membershipapply-org-settings) | `glab_membership.apply_org_settings` | チェーン | 1000 / 30000 | あり | `browser` |
+| [`glab-membership.join`](ws-user-admin.md#glab-membershipjoin) | `POST /api/glab-membership/join`、`glab_membership.join` | チェーン | 1000 / 120000 | あり | `browser` |
+| [`glab-membership.graduate`](ws-user-admin.md#glab-membershipgraduate) | `POST /api/glab-membership/graduate`、`glab_membership.graduate` | チェーン | 1000 / 120000 | あり | `browser` |
+| [`glab-membership.restore-student`](ws-user-admin.md#glab-membershiprestore-student) | `POST /api/glab-membership/restore-student`、`glab_membership.restore_student` | チェーン | 1000 / 120000 | あり | `browser` |
+| [`glab-membership.sync`](ws-user-admin.md#glab-membershipsync) | `POST /api/glab-membership/sync`、`glab_membership.sync` | チェーン | 1000 / 120000 | あり | `browser` |
+| [`glab-membership.reconcile`](ws-user-admin.md#glab-membershipreconcile) | `POST /api/glab-membership/reconcile`、`glab_membership.reconcile` | チェーン | 1000 / 600000 | なし | `browser` |
+| [`glab-membership.apply-org-settings`](ws-user-admin.md#glab-membershipapply-org-settings) | `POST /api/glab-membership/apply-org-settings`、`glab_membership.apply_org_settings` | チェーン | 1000 / 30000 | あり | `browser` |
 
 ### サービス用の WebSocket `/ws/project`
 
