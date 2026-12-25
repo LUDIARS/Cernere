@@ -220,6 +220,10 @@ EducationLabのproject credential自体は固定配布せず、Excubitorがspawn
 `POST /api/auth/project-launch-credential`を呼んで取得する。Cernereは発行履歴を
 暗号化してDBへ永続化し、現行credentialだけを有効にする。
 
+## 回数の上限
+
+`/auth` の操作は、利用者ごとに 1 分 600 回まで。開いている接続の全部を合わせて数える。超えた要求は `Rate limit exceeded. Please try again later.` で断る。
+
 ## エラー応答
 
 REST はステータスコードを `400 / 401 / 403 / 404 / 429 / 500` で返す ([server/src/app.ts](../../server/src/app.ts) の `classifyError`)。

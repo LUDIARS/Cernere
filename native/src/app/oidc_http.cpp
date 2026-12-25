@@ -191,8 +191,8 @@ Response authorize(Provider& p, const Request& request) {
 }
 
 /** MCP の自己登録と端末確認は誰でも呼べるので、接続元ごとに数える。 */
-void limit_open_endpoint(SessionStore& sessions, const Config& config, const Request& request, const char* action, std::int64_t max) {
-	const std::string key = std::string("mcp-oauth:") + action + ":" + core::rate_limit_subject(client_ip(config, request));
+void limit_open_endpoint(SessionStore& sessions, const Config& config, const Request& request, const std::string& action, std::int64_t max) {
+	const std::string key = "mcp-oauth:" + action + ":" + core::rate_limit_subject(client_ip(config, request));
 	try {
 		sessions.check_rate_limit(key, max, 60);
 	} catch (const AppError&) {
@@ -200,11 +200,28 @@ void limit_open_endpoint(SessionStore& sessions, const Config& config, const Req
 	}
 }
 
+/**
+ * client の口は、名乗った client と接続元の組ごとに数える。資格を確かめる前なので、client だけで数えると、
+ * 番号を知っている他人が、その client の枠を使い切れてしまう。
+ */
+void limit_client(SessionStore& sessions, const Config& config, const Request& request, const char* action, const ClientCredentials& client,
+                  std::int64_t max) {
+	const auto id = lapilli::crypto::sha256_hex(client.id.value_or(""));
+	limit_open_endpoint(sessions, config, request, std::string(action) + ":" + id, max);
+}
+constexpr std::int64_t client_requests_per_minute = 600;
+/** 資源の側は、要求を受けるたびに確かめる。 */
+constexpr std::int64_t introspections_per_minute = 6000;
+
 Response oauth_post(Provider& p, SessionStore& sessions, const Request& request) {
 	const Json fields = oauth_fields(request);
 	const std::string header = header_or_empty(request, "authorization");
 	mcp::Context context{p.db, p.redis, p.config};
-	if (request.path == "/oidc/token") return public_json(200, oidc::exchange_token(p, token_request(fields, header)));
+	if (request.path == "/oidc/token") {
+		const auto token = token_request(fields, header);
+		limit_client(sessions, p.config, request, "token", token.client, client_requests_per_minute);
+		return public_json(200, oidc::exchange_token(p, token));
+	}
 	if (request.path == "/oidc/register") {
 		limit_open_endpoint(sessions, p.config, request, "register", 20);
 		return public_json(201, mcp::register_dynamic_client(context, fields));
@@ -214,9 +231,13 @@ Response oauth_post(Provider& p, SessionStore& sessions, const Request& request)
 		return public_json(200, mcp::create_refresh_challenge(context, fields));
 	}
 	if (request.path == "/oidc/introspect") {
-		return public_json(200, mcp::introspect(context, client_credentials(fields, header), text_field(fields, "token"), text_field(fields, "resource")));
+		const auto credentials = client_credentials(fields, header);
+		limit_client(sessions, p.config, request, "introspect", credentials, introspections_per_minute);
+		return public_json(200, mcp::introspect(context, credentials, text_field(fields, "token"), text_field(fields, "resource")));
 	}
-	const auto client = oidc::authenticate_client(p.db, client_credentials(fields, header));
+	const auto credentials = client_credentials(fields, header);
+	limit_client(sessions, p.config, request, "revoke", credentials, client_requests_per_minute);
+	const auto client = oidc::authenticate_client(p.db, credentials);
 	mcp::revoke_token(context, client.client_id, text_field(fields, "token"));
 	Response res;
 	res.headers = {{"Cache-Control", "no-store"}, {"Access-Control-Allow-Origin", "*"}};

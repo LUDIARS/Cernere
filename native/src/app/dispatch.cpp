@@ -119,8 +119,13 @@ void Dispatcher::write_operation_log(const std::string& user_id, const std::stri
 	}
 }
 
+/** 一人の利用者が、開いている接続の全部で 1 分に頼める操作の数。画面を普通に使う分には届かない。 */
+constexpr std::int64_t operations_per_minute = 600;
+
 Json Dispatcher::dispatch(const std::string& user_id, const std::string& session_id, const std::string& module,
                           const std::string& action, const Json& payload, const std::string& proof) {
+	// 上限を超えた分は、監査の表にも書かずに断る。
+	if (!user_id.empty()) sessions_.check_rate_limit("auth-operation:" + user_id, operations_per_minute, 60);
 	const std::string method = method_name(module, action);
 	Json params = payload.is_null() ? Json::object() : payload;
 	if (module == "login_alert" && params.contains("code")) params["code"] = "[REDACTED]";

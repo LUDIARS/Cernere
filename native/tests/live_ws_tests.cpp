@@ -616,6 +616,24 @@ LAPILLI_TEST("profile: update creates then patches, type checks, privacy, public
 	LAPILLI_CHECK_EQ(error_of(request(c, "profile", "zzz")), std::string("Unknown profile action: zzz"));
 }
 
+LAPILLI_TEST("操作の回数の上限は利用者ごとで、超えた分は監査の表にも残さない") {
+	auto& w = world();
+	Client b, d;
+	b.connect(w.port, "/auth?token=" + w.live_token(user_b));
+	b.read();
+	d.connect(w.port, "/auth?token=" + w.live_token(user_d));
+	d.read();
+	const auto logged = [&w] { return w.db.query("SELECT count(*) FROM operation_logs WHERE user_id=$1", {user_b}).rows[0][0]; };
+	const auto key = std::string("ratelimit:auth-operation:") + user_b;
+	w.redis.set_ex(key, "599", 60);
+	LAPILLI_CHECK_EQ(request(b, "profile", "get")["type"].get<std::string>(), std::string("module_response"));
+	const auto before = logged();
+	LAPILLI_CHECK(error_of(request(b, "profile", "get")).starts_with("Rate limit exceeded"));
+	LAPILLI_CHECK(logged() == before);
+	LAPILLI_CHECK_EQ(request(d, "profile", "get")["type"].get<std::string>(), std::string("module_response"));
+	w.redis.del({key});
+}
+
 LAPILLI_TEST("user: get shows role only to self and admins; email is never shown or searched; search escapes wildcards") {
 	auto& w = world();
 	Client b, root;
