@@ -41,6 +41,8 @@ namespace cr::app {
 namespace {
 
 constexpr std::int64_t access_token_seconds = 15 * 60;
+/** 使った直後の refresh token の再提示を、盗用でなく同時の更新とみなす秒数。server/src/http/auth-handler.ts と同じ値。 */
+constexpr int refresh_conflict_seconds = 10;
 constexpr std::int64_t service_token_seconds = 60 * 60;
 constexpr std::int64_t refresh_token_days = 30;
 constexpr std::int64_t service_paseto_ttl_sec = 15 * 60;
@@ -257,9 +259,10 @@ HttpReply refresh(AuthDeps& d, const Json& p) {
 	const std::string hashed = hash_refresh_token(*rt);
 	const auto rows = d.db.query(
 	    "SELECT id::text AS id, user_id::text AS user_id, device_id::text AS device_id, authentication::text AS authentication, "
-	    "auth_epoch::text AS auth_epoch, (rotated_at IS NOT NULL) AS rotated, (now() > expires_at) AS expired "
+	    "auth_epoch::text AS auth_epoch, (rotated_at IS NOT NULL) AS rotated, "
+	    "coalesce(rotated_at > now() - make_interval(secs => $2::int), false) AS just_rotated, (now() > expires_at) AS expired "
 	    "FROM refresh_sessions WHERE refresh_token = $1 LIMIT 1",
-	    {hashed});
+	    {hashed, std::to_string(refresh_conflict_seconds)});
 	if (rows.empty()) throw unauthorized("Unauthorized: Invalid or expired refresh token");
 	const std::string session_id = *rows.at(0, "id");
 	const std::string user_id = *rows.at(0, "user_id");
@@ -270,6 +273,9 @@ HttpReply refresh(AuthDeps& d, const Json& p) {
 		log_auth_event("auth.refresh.reuseDetected", std::move(f));
 		return unauthorized("Unauthorized: Refresh token reuse detected; all sessions revoked. Please sign in again.");
 	};
+	const auto conflict = [] { return AppError(409, "This refresh token was just used. Reload the saved token and try again.", "refresh_conflict"); };
+	// 二つの画面が同じ token をほぼ同時に送った。新しい token は渡さず、ほかの session も残す。
+	if (rows.at(0, "just_rotated") == std::optional<std::string>("t")) throw conflict();
 	// 再提示 (既にローテーション済み) = 盗用の疑い。その利用者の refresh session をすべて失効させる。
 	if (rows.at(0, "rotated") == std::optional<std::string>("t")) throw revoke_all();
 	if (rows.at(0, "expired") == std::optional<std::string>("t")) throw unauthorized("Unauthorized: Invalid or expired refresh token");
@@ -290,7 +296,10 @@ HttpReply refresh(AuthDeps& d, const Json& p) {
 	const std::string expires_at = core::to_iso8601(core::now_ms() + refresh_token_days * 24 * 60 * 60 * 1000);
 	d.db.transaction([&](io::Database& tx) {
 		// 古い行は消さずに rotated_at を刻む (再提示 = reuse を見つけるため)。新しい行は別に作る (Node 版と同じ順)。
-		tx.query("UPDATE refresh_sessions SET rotated_at = now() WHERE id = $1", {session_id});
+		// 読んだ後にほかの要求が使っていたら、何も書かずに断る。
+		if (tx.query("UPDATE refresh_sessions SET rotated_at = now() WHERE id = $1 AND rotated_at IS NULL RETURNING id", {session_id}).empty()) {
+			throw conflict();
+		}
 		tx.query(
 		    "INSERT INTO refresh_sessions (auth_epoch, id, user_id, refresh_token, expires_at, authentication, device_id) "
 		    "VALUES ($1, $2, $3, $4, $5::timestamptz, $6::jsonb, $7)",

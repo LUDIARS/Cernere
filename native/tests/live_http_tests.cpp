@@ -15,6 +15,7 @@
 // 失敗の数え上げ (credential-rate-limit)、未移植の action と知らない action、壊れた本文。
 
 #include <filesystem>
+#include <future>
 #include <mutex>
 #include <regex>
 
@@ -333,6 +334,25 @@ LAPILLI_TEST("project login: 10 failures for one client from one source are refu
 	LAPILLI_CHECK_EQ(post("/api/auth/login", R"({"grant_type":"project_credentials","client_id":"proj-memoria","client_secret":"proj-secret"})").status, 200);
 }
 
+LAPILLI_TEST("refresh accepts one of several simultaneous uses of the same token") {
+	world().add_refresh("rt-alice-race", user_a, 0, "now() + interval '1 day'");
+	std::vector<std::future<int>> answers;
+	for (int i = 0; i < 6; ++i) {
+		answers.push_back(std::async(std::launch::async, [] { return post("/api/auth/refresh", R"({"refreshToken":"rt-alice-race"})").status; }));
+	}
+	int accepted = 0, conflicts = 0;
+	for (auto& answer : answers) {
+		const int status = answer.get();
+		accepted += status == 200 ? 1 : 0;
+		conflicts += status == 409 ? 1 : 0;
+	}
+	LAPILLI_CHECK_EQ(accepted, 1);
+	LAPILLI_CHECK_EQ(conflicts, 5);
+	LAPILLI_CHECK_EQ(world().db.query("SELECT count(*)::text AS n FROM refresh_sessions WHERE user_id = $1 AND rotated_at IS NULL", {user_a}).at(0, "n"),
+	                 std::optional<std::string>("1"));
+	world().db.query("DELETE FROM refresh_sessions WHERE user_id = $1", {user_a});
+}
+
 LAPILLI_TEST("refresh rotates, and presenting the old token again revokes every session of the user") {
 	world().add_refresh("rt-alice-1", user_a, 0, "now() + interval '1 day'");
 	auto r = post("/api/auth/refresh", R"({"refreshToken":"rt-alice-1"})");
@@ -356,7 +376,16 @@ LAPILLI_TEST("refresh rotates, and presenting the old token again revokes every 
 	LAPILLI_CHECK_EQ(r.status, 200);
 	const std::string third = r.body["refreshToken"].get<std::string>();
 
-	// 古い token の再提示 → 全失効。
+	// 使った直後の再提示 → 断るだけで、ほかの session は残る。
+	r = post("/api/auth/refresh", R"({"refreshToken":"rt-alice-1"})");
+	LAPILLI_CHECK_EQ(r.status, 409);
+	LAPILLI_CHECK_EQ(r.body["code"].get<std::string>(), std::string("refresh_conflict"));
+	LAPILLI_CHECK(!r.body.contains("refreshToken"));
+	LAPILLI_CHECK_EQ(world().db.query("SELECT count(*)::text AS n FROM refresh_sessions WHERE user_id = $1 AND rotated_at IS NULL", {user_a}).at(0, "n"),
+	                 std::optional<std::string>("1"));
+
+	// 時間がたってからの古い token の再提示 → 全失効。
+	world().db.query("UPDATE refresh_sessions SET rotated_at = now() - interval '11 seconds' WHERE refresh_token = $1", {app::hash_refresh_token("rt-alice-1")});
 	r = post("/api/auth/refresh", R"({"refreshToken":"rt-alice-1"})");
 	LAPILLI_CHECK_EQ(r.status, 401);
 	LAPILLI_CHECK_EQ(error_of(r), std::string("Unauthorized: Refresh token reuse detected; all sessions revoked. Please sign in again."));

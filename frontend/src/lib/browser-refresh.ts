@@ -1,6 +1,7 @@
 /** One refresh per tab, coordinated across tabs where Web Locks are available. */
 import { clearTokens, getRefreshToken, setTokens, usesDeviceSession } from "./browser-token-store";
 const API_BASE = import.meta.env.VITE_API_BASE ?? "";
+const CONFLICT_WAIT_MS = 500;
 let pending: Promise<boolean> | null = null;
 
 async function deviceRefresh(): Promise<boolean> {
@@ -29,7 +30,14 @@ async function refresh(): Promise<boolean> {
     if (!refreshToken) return false;
     const response = await fetch(API_BASE + "/api/auth/refresh", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ refreshToken }), signal: AbortSignal.timeout(10_000) });
-    if (!response.ok) { if (response.status === 401) clearTokens(); return false; }
+    if (!response.ok) {
+      // 別の画面が同じ token を先に使った。保存し直されるのを少し待ち、替わっていればそれを使う。
+      if (response.status === 409) await new Promise(resolve => setTimeout(resolve, CONFLICT_WAIT_MS));
+      const latest = getRefreshToken();
+      if (latest && latest !== refreshToken) return true;
+      if (response.status === 401) clearTokens();
+      return false;
+    }
     const data = await response.json() as { accessToken: string; refreshToken: string };
     setTokens(data.accessToken, data.refreshToken);
     return true;
