@@ -204,3 +204,31 @@ LAPILLI_TEST("migration ごとの段を知らせ、失敗した migration の名
 	LAPILLI_CHECK_EQ(failed.events.at(failed.events.size() - 2), std::string("migration[003_c] failed statement-failed"));
 	LAPILLI_CHECK_EQ(db().query("SELECT version FROM _migrations").size(), std::size_t{2});
 }
+
+LAPILLI_TEST("1 本だけの接続は、失敗した文の後も使え、切れたらつなぎ直さない") {
+	io::PgSession session(test::env_or_empty("CR_TEST_DATABASE_URL"));
+	const auto fails = [&session](const std::string& sql) {
+		try {
+			session.query(sql);
+			return false;
+		} catch (const io::DbError&) {
+			return true;
+		}
+	};
+	const auto pid = session.query("SELECT pg_backend_pid() AS pid").at(0, "pid");
+	LAPILLI_CHECK(fails("SELECT * FROM nope") && session.alive());
+	session.exec_script("CREATE TEMP TABLE only_here (x int)");
+	try {
+		session.transaction([](io::Database& tx) {
+			tx.query("INSERT INTO only_here VALUES (1)");
+			throw std::runtime_error("stop");
+		});
+		LAPILLI_CHECK(false);
+	} catch (const std::runtime_error&) {
+	}
+	LAPILLI_CHECK(session.query("SELECT x FROM only_here").empty());
+	LAPILLI_CHECK(session.query("SELECT pg_backend_pid() AS pid").at(0, "pid") == pid);
+	db().query("SELECT pg_terminate_backend($1::int)", {pid});
+	LAPILLI_CHECK(fails("SELECT 1") && !session.alive());
+	LAPILLI_CHECK(fails("SELECT 1") && !session.alive());
+}

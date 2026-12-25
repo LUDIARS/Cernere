@@ -95,7 +95,7 @@ private:
 };
 
 Desk::Desk(Options options)
-    : options_(std::move(options)), host_(options_.host), keeper_([this](const std::stop_token& stop) { keep(stop); }), timer_([this](const std::stop_token& stop) { watch(stop); }) {}
+    : options_(std::move(options)), host_(options_.host), open_(options_.store == nullptr), keeper_([this](const std::stop_token& stop) { keep(stop); }), timer_([this](const std::stop_token& stop) { watch(stop); }) {}
 
 std::uint64_t Desk::connect(Sink sink) {
 	const std::lock_guard lock(mutex_);
@@ -120,6 +120,32 @@ bool Desk::stores() {
 	return storing_ && !closed_;
 }
 
+bool Desk::serving() {
+	const std::lock_guard lock(mutex_);
+	return open_ && !closed_;
+}
+
+void Desk::open() {
+	const std::lock_guard lock(mutex_);
+	open_ = !lost_;
+}
+
+void Desk::lose() {
+	const std::lock_guard lock(mutex_);
+	drop_records();
+}
+
+void Desk::drop_records() {
+	if (std::exchange(lost_, true)) return;
+	core::log::error("[chain] the record store is no longer held by this process; chains are refused until the server restarts");
+	open_ = false;
+	closed_ = true;
+	to_save_.clear();
+	to_forget_.clear();
+	refuse_asked(nullptr);
+	saved_.notify_all();
+}
+
 void Desk::close() {
 	const std::lock_guard lock(mutex_);
 	closed_ = true;
@@ -139,7 +165,7 @@ void Desk::restore(const std::function<const portus::ChainOperation*(std::uint16
 		}
 		durable_[record.key].saved_seq = record.envelope.seq;
 	}
-	storing_ = true;
+	open_ = storing_ = !lost_;
 	settle(out);
 }
 
@@ -148,7 +174,7 @@ portus::ChainAdmission Desk::accept(const portus::ChainPeer& peer, const portus:
 	const auto refuse = [](portus::ChainError error) { return portus::ChainAdmission{portus::ChainAdmission::Kind::refused, error}; };
 	const portus::ChainKey key{peer.service, context.chain, context.call};
 	const std::lock_guard lock(mutex_);
-	if (closed_ || (operation.durable && !storing_)) return refuse(portus::ChainError::unavailable);
+	if (!open_ || closed_ || (operation.durable && !storing_)) return refuse(portus::ChainError::unavailable);
 	const bool known = host_.tree(key) != nullptr;
 	const bool busy = !alone.empty() && std::any_of(alone_.begin(), alone_.end(), [&alone](const auto& running) { return running.second == alone; });
 	if (!known && busy) return refuse(portus::ChainError::busy);
@@ -167,6 +193,7 @@ std::optional<portus::ChainAdmission> Desk::resume(const portus::ChainPeer& peer
                                                    const std::string& digest, const portus::ChainDestination& from) {
 	{
 		const std::lock_guard lock(mutex_);
+		if (!open_) return portus::ChainAdmission{portus::ChainAdmission::Kind::refused, portus::ChainError::unavailable};
 		if (host_.tree({peer.service, context.chain, context.call}) == nullptr) return std::nullopt;
 	}
 	return accept(peer, operation, context, digest, from);
@@ -174,6 +201,7 @@ std::optional<portus::ChainAdmission> Desk::resume(const portus::ChainPeer& peer
 
 std::optional<portus::ChainError> Desk::read(const portus::ChainPeer& peer, const portus::ReadChainRequest& request, const portus::ChainDestination& from) {
 	const std::lock_guard lock(mutex_);
+	if (!open_) return portus::ChainError::unavailable;
 	portus::ChainHostOutput out;
 	const auto error = host_.read(peer, request, from, core::now_ms(), out);
 	if (!error) ask(from, {peer.service, request.chain, request.call});
@@ -194,6 +222,7 @@ void Desk::ask(const portus::ChainDestination& from, const portus::ChainKey& key
 
 portus::ChainHost::CancelResult Desk::cancel(const portus::ChainPeer& peer, const portus::CancelChainRequest& request) {
 	const std::lock_guard lock(mutex_);
+	if (!open_) return {portus::ChainError::unavailable, {}};
 	portus::ChainHostOutput out;
 	auto result = host_.cancel(peer, request, core::now_ms(), out);
 	settle(out);
@@ -252,6 +281,7 @@ ChainChange Desk::change(const portus::ChainKey& key, const std::function<ChainC
 }
 
 void Desk::settle(const portus::ChainHostOutput& out) {
+	if (lost_) return;
 	for (const auto& frame : out.frames) {
 		const auto sink = sinks_.find(frame.to.connection);
 		if (sink == sinks_.end()) continue;
@@ -295,11 +325,12 @@ void Desk::keep(const std::stop_token& stop) {
 		const auto key = *to_save_.begin();
 		to_save_.erase(to_save_.begin());
 		if (save_one(lock, key)) continue;
+		if (lost_) continue;
 		if (stop.stop_requested()) return;
 		give_up_unsaved(key);
 		constexpr auto retry_after = std::chrono::seconds(1);
 		saved_.wait_for(lock, stop, retry_after, [] { return false; });
-		to_save_.insert(key);
+		if (!lost_) to_save_.insert(key);
 	}
 }
 
@@ -307,14 +338,16 @@ bool Desk::save_one(std::unique_lock<std::mutex>& lock, const portus::ChainKey& 
 	const auto record = host_.record(key);
 	if (!record) return true;
 	lock.unlock();
-	bool written = false;
+	bool written = false, held = true;
 	try {
 		options_.store->save(*record);
 		written = true;
 	} catch (const std::exception&) {
 		core::log::error("[chain] a record could not be saved");
+		held = options_.store->held();
 	}
 	lock.lock();
+	if (!held) drop_records();
 	if (!written) return false;
 	durable_[key].saved_seq = record->envelope.seq;
 	portus::ChainHostOutput out;
@@ -340,8 +373,12 @@ void Desk::give_up_unsaved(const portus::ChainKey& key) {
 	if (found == durable_.end() || found->second.saved_seq > 0) return;
 	found->second.refused = true;
 	saved_.notify_all();
+	refuse_asked(&key);
+}
+
+void Desk::refuse_asked(const portus::ChainKey* key) {
 	for (auto asked = asked_.begin(); asked != asked_.end();) {
-		if (asked->second.key != key) {
+		if (key != nullptr && asked->second.key != *key) {
 			++asked;
 			continue;
 		}

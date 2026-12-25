@@ -58,6 +58,8 @@ struct PgPoolOptions {
 	int statement_timeout_ms = 30'000;
 	/** 1 クエリの結果全体の上限 (外部入力として先に切る)。 */
 	std::size_t max_result_bytes = 64 * 1024 * 1024;
+	/** 送ったものに相手が応えないとき、切れたとみなすまで (TCP だけ)。0 は OS の決まり。 */
+	int tcp_user_timeout_ms = 0;
 };
 
 // Thread-safety: thread-safe。1 回の呼び出しごとに接続を 1 本借りる。transaction の fn の中では、渡された tx を使う (pool を呼ぶと別の接続になる)。
@@ -85,6 +87,30 @@ private:
 	std::condition_variable cv_;
 	std::vector<std::unique_ptr<Conn>> idle_;
 	std::size_t open_ = 0;
+};
+
+/** 接続 1 本だけ。session の間だけ続くもの (advisory lock) を持つときに使う。切れたらつなぎ直さず、その後の呼び出しはすべて断る。 */
+// Thread-safety: thread-safe。1 つずつ順に実行する。transaction の fn の中では、渡された tx だけを使う。
+class PgSession final : public Database {
+public:
+	/** つながらなければ DbError。 */
+	explicit PgSession(const std::string& conninfo, PgPoolOptions options = {});
+	~PgSession() override;
+	PgSession(const PgSession&) = delete;
+	PgSession& operator=(const PgSession&) = delete;
+
+	PgRows query(std::string_view sql, const PgParams& params = {}) override;
+	void transaction(const std::function<void(Database& tx)>& fn) override;
+	void exec_script(std::string_view sql) override;
+	/** 最後に使ったとき、まだつながっていたか。 */
+	[[nodiscard]] bool alive();
+
+private:
+	void use(const std::function<void(PgPool::Conn& conn)>& fn);
+
+	const PgPoolOptions options_;
+	std::mutex mu_;
+	std::unique_ptr<PgPool::Conn> conn_; // 切れたら空にする
 };
 
 } // namespace cr::io

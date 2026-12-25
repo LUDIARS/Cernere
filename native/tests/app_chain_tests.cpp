@@ -94,7 +94,9 @@ Run run(const LineCommand& command, const Pipe& input) {
 /** 書き込みを覚える保存先。failing の間は書けない。 */
 class MemoryStore final : public app::chain::Store {
 public:
-	std::atomic<bool> failing = false;
+	std::atomic<bool> failing = false, taken = false;
+	bool open() override { return !taken; }
+	bool held() override { return !taken; }
 	void save(const portus::ChainRecord& record) override {
 		if (failing) throw std::runtime_error("no storage");
 		const std::lock_guard lock(mutex_);
@@ -193,6 +195,59 @@ LAPILLI_TEST("残す操作は、段の始まりを保存してから外に触れ
 	}, no_reason);
 	LAPILLI_CHECK(!ask.answer().error);
 	LAPILLI_CHECK_EQ(store.status("sample-run"), std::string("succeeded"));
+}
+
+LAPILLI_TEST("記録の置き場を持つまでは、記録を残さない操作も、読むのも、取り消しも断る") {
+	MemoryStore store;
+	app::chain::Desk desk({.store = &store});
+	auto operation = durable_operation();
+	operation.durable = false;
+	operation.cancellable = true;
+	portus::ReadChainRequest read;
+	read.chain = chain_id;
+	read.call = "1";
+	portus::CancelChainRequest cancel;
+	cancel.chain = chain_id;
+	cancel.call = "1";
+	cancel.cancel_id = "c1";
+	Ask early, ask;
+	LAPILLI_CHECK(!desk.serving());
+	LAPILLI_CHECK(early.begin(desk, operation).error == portus::ChainError::unavailable);
+	LAPILLI_CHECK(desk.read(screen, read, {}) == portus::ChainError::unavailable);
+	LAPILLI_CHECK(desk.cancel(screen, cancel).error == portus::ChainError::unavailable);
+	desk.open(); // 記録は読めなかったが、置き場は持っている
+	LAPILLI_CHECK(desk.serving() && !desk.stores());
+	LAPILLI_CHECK(desk.read(screen, read, {}) == portus::ChainError::not_found);
+	LAPILLI_CHECK(ask.begin(desk, operation).kind == portus::ChainAdmission::Kind::started);
+}
+
+LAPILLI_TEST("記録の置き場を失ったら、保存も答えもせず、待っている要求と後の要求を断る") {
+	MemoryStore store;
+	app::chain::Desk desk({.store = &store});
+	desk.restore([](std::uint16_t, std::uint16_t) { return nullptr; });
+	Ask ask;
+	ask.begin(desk, durable_operation());
+	bool stopped = false;
+	try {
+		desk.perform(screen_key, [&](core::Steps& steps) {
+			core::StepSequence stages(steps, steps.root(), {"first", "second"});
+			stages.next();
+			store.taken = true;
+			store.failing = true; // 接続が切れると、書くのも失敗する
+			stages.next(); // 書けなかったところで、失ったと分かる
+			return Json::object();
+		}, no_reason);
+	} catch (const core::StepStopped&) {
+		stopped = true;
+	}
+	LAPILLI_CHECK(stopped && !desk.serving());
+	LAPILLI_CHECK(ask.answer().error == portus::ChainError::unavailable);
+	store.failing = false; // もう書けても、次に持ったプロセスの記録を上書きしない
+	desk.lose();
+	Ask after;
+	LAPILLI_CHECK(after.begin(desk, durable_operation(), {}, "3f0e1c52-7b1d-4a55-9c1e-2a7f0a6d9b11").error == portus::ChainError::unavailable);
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	LAPILLI_CHECK_EQ(store.status("first"), std::string("running"));
 }
 
 LAPILLI_TEST("受付を保存できなければ、仕事を動かさずに unavailable を返す") {

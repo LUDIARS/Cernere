@@ -121,6 +121,36 @@ private:
 	const PgPoolOptions& options_;
 };
 
+std::unique_ptr<PgPool::Conn> connect(const std::string& conninfo, const PgPoolOptions& options) {
+	auto c = std::make_unique<PgPool::Conn>();
+	const char* keys[] = {"dbname", "connect_timeout", "client_encoding", "keepalives", "keepalives_idle",
+	                      "keepalives_interval", "keepalives_count", "tcp_user_timeout", nullptr};
+	const std::string timeout = std::to_string(options.connect_timeout_sec);
+	const std::string unanswered = std::to_string(options.tcp_user_timeout_ms);
+	const char* vals[] = {conninfo.c_str(), timeout.c_str(), "UTF8", "1", "30", "10", "3", unanswered.c_str(), nullptr};
+	c->pg = PQconnectdbParams(keys, vals, 1);
+	if (c->pg == nullptr || PQstatus(c->pg) != CONNECTION_OK) throw DbError("database connection failed: " + error_text(c->pg), "08001");
+	// NOTICE を標準エラーへ流さない (migration の "already exists, skipping" が大量に出る)。
+	PQsetNoticeProcessor(c->pg, [](void*, const char*) {}, nullptr);
+	run_script(c->pg, "SET TIME ZONE 'UTC'; SET statement_timeout = " + std::to_string(options.statement_timeout_ms));
+	return c;
+}
+
+void run_transaction(PGconn* pg, const PgPoolOptions& options, const std::function<void(Database&)>& fn) {
+	try {
+		run_script(pg, "BEGIN");
+		TxView tx(pg, options);
+		fn(tx);
+		run_script(pg, "COMMIT");
+	} catch (...) {
+		if (PQtransactionStatus(pg) != PQTRANS_IDLE) {
+			PGresult* r = PQexec(pg, "ROLLBACK");
+			if (r != nullptr) PQclear(r);
+		}
+		throw;
+	}
+}
+
 } // namespace
 
 PgPool::PgPool(std::string conninfo, PgPoolOptions options) : conninfo_(std::move(conninfo)), options_(options) {}
@@ -146,25 +176,8 @@ std::unique_ptr<PgPool::Conn> PgPool::acquire() {
 	}
 	++open_;
 	lock.unlock();
-	auto c = std::make_unique<Conn>();
-	const char* keys[] = {"dbname", "connect_timeout", "client_encoding", "keepalives", "keepalives_idle",
-	                      "keepalives_interval", "keepalives_count", nullptr};
-	const std::string timeout = std::to_string(options_.connect_timeout_sec);
-	const char* vals[] = {conninfo_.c_str(), timeout.c_str(), "UTF8", "1", "30", "10", "3", nullptr};
-	c->pg = PQconnectdbParams(keys, vals, 1);
-	if (c->pg == nullptr || PQstatus(c->pg) != CONNECTION_OK) {
-		const std::string msg = error_text(c->pg);
-		{
-			std::lock_guard g(mu_);
-			--open_;
-		}
-		cv_.notify_one();
-		throw DbError("database connection failed: " + msg, "08001");
-	}
-	// NOTICE を標準エラーへ流さない (migration の "already exists, skipping" が大量に出る)。
-	PQsetNoticeProcessor(c->pg, [](void*, const char*) {}, nullptr);
 	try {
-		run_script(c->pg, "SET TIME ZONE 'UTC'; SET statement_timeout = " + std::to_string(options_.statement_timeout_ms));
+		return connect(conninfo_, options_);
 	} catch (...) {
 		{
 			std::lock_guard g(mu_);
@@ -173,7 +186,6 @@ std::unique_ptr<PgPool::Conn> PgPool::acquire() {
 		cv_.notify_one();
 		throw;
 	}
-	return c;
 }
 
 void PgPool::release(std::unique_ptr<Conn> conn) {
@@ -214,16 +226,9 @@ void PgPool::exec_script(std::string_view sql) {
 void PgPool::transaction(const std::function<void(Database&)>& fn) {
 	auto c = acquire();
 	try {
-		run_script(c->pg, "BEGIN");
-		TxView tx(c->pg, options_);
-		fn(tx);
-		run_script(c->pg, "COMMIT");
+		run_transaction(c->pg, options_, fn);
 		release(std::move(c));
 	} catch (...) {
-		if (PQtransactionStatus(c->pg) != PQTRANS_IDLE) {
-			PGresult* r = PQexec(c->pg, "ROLLBACK");
-			if (r != nullptr) PQclear(r);
-		}
 		release(std::move(c));
 		throw;
 	}
@@ -236,6 +241,39 @@ bool PgPool::ping() {
 	} catch (const DbError&) {
 		return false;
 	}
+}
+
+PgSession::PgSession(const std::string& conninfo, PgPoolOptions options) : options_(options), conn_(connect(conninfo, options)) {}
+PgSession::~PgSession() = default;
+
+void PgSession::use(const std::function<void(PgPool::Conn& conn)>& fn) {
+	const std::lock_guard lock(mu_);
+	if (!conn_) throw DbError("the database session is closed", "08003");
+	try {
+		fn(*conn_);
+	} catch (...) {
+		if (PQstatus(conn_->pg) != CONNECTION_OK) conn_.reset();
+		throw;
+	}
+}
+
+PgRows PgSession::query(std::string_view sql, const PgParams& params) {
+	PgRows rows;
+	use([&](PgPool::Conn& conn) { rows = run(conn.pg, sql, params, options_); });
+	return rows;
+}
+
+void PgSession::transaction(const std::function<void(Database&)>& fn) {
+	use([&](PgPool::Conn& conn) { run_transaction(conn.pg, options_, fn); });
+}
+
+void PgSession::exec_script(std::string_view sql) {
+	use([&](PgPool::Conn& conn) { run_script(conn.pg, sql); });
+}
+
+bool PgSession::alive() {
+	const std::lock_guard lock(mu_);
+	return conn_ != nullptr;
 }
 
 } // namespace cr::io

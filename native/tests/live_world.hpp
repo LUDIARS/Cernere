@@ -58,6 +58,7 @@ struct World {
 
 	/** prepare は migration の後、サーバを動かす前に 1 回呼ぶ (設定・行・module を足す)。 */
 	explicit World(const std::function<void(World&)>& prepare = {}) {
+		config.database_url = test::env_or_empty("CR_TEST_DATABASE_URL");
 		config.jwt_secret = "live-world-secret";
 		config.frontend_url = frontend;
 		config.is_development = false;
@@ -77,6 +78,8 @@ struct World {
 		registry.on_user_closed([this](const std::string& user) { chains->desk().revoke(user); });
 		if (prepare) prepare(*this);
 		chains->start();
+		// 前のテストのプロセスが持っていた記録の置き場は、少し遅れて空く。
+		for (int i = 0; i < 100 && !chains->desk().serving(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
 		server = std::make_unique<app::WsServer>(
 		    app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, nullptr, &external, glab.get(), chains.get()});
 		port = server->listen("127.0.0.1", 0);
