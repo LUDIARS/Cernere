@@ -45,6 +45,11 @@ std::string random_uuid() {
 	return hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-" + hex.substr(12, 4) + "-" + hex.substr(16, 4) + "-" + hex.substr(20, 12);
 }
 
+std::string session_log_label(const std::string& session_id) {
+	constexpr std::size_t label_chars = 12;
+	return lapilli::crypto::sha256_hex(session_id).substr(0, label_chars);
+}
+
 Json UserFullState::to_json() const {
 	Json j = Json::object();
 	j["userId"] = user_id;

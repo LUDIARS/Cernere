@@ -86,4 +86,10 @@ private:
 /** crypto.randomUUID() (v4、RAND_bytes)。 */
 std::string random_uuid();
 
+/**
+ * 記録の中で接続を見分ける短い印。ログと operation_logs の session_id に書く。
+ * 番号の SHA-256 の先頭 12 文字 (小文字の 16 進)。
+ */
+std::string session_log_label(const std::string& session_id);
+
 } // namespace cr::app

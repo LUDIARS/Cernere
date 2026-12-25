@@ -111,7 +111,7 @@ void Dispatcher::write_operation_log(const std::string& user_id, const std::stri
 	try {
 		db_.query("INSERT INTO operation_logs (id, user_id, session_id, method, params, status, error) "
 		          "VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)",
-		          {random_uuid(), user_id, session_id, method, lapilli::json::stringify(params), status,
+		          {random_uuid(), user_id, session_log_label(session_id), method, lapilli::json::stringify(params), status,
 		           error ? io::PgValue(*error) : io::PgValue()});
 	} catch (const std::exception& e) {
 		// 監査の書き込み失敗は握り潰さず出す (commands.ts と同じ)。

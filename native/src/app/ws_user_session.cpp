@@ -76,7 +76,7 @@ void WsSession::on_open_task() {
 		core::log::error(std::string("[ws] set_user_state failed: ") + e.what());
 	}
 	send(core::ws::connected_message(id_.session_id, state.to_json()));
-	core::log::info("[ws] connect user=" + id_.user_id + " sid=" + id_.session_id);
+	core::log::info("[ws] connect user=" + id_.user_id + " session=" + session_log_label(id_.session_id));
 	auto self = self_as<WsSession>();
 	on_strand([self] { self->arm_ping(); });
 }
@@ -113,7 +113,7 @@ void WsSession::on_close_task() {
 	}
 	if (id_.is_guest) return;
 	server_->deps.registry.unregister(id_.session_id);
-	core::log::info("[ws] disconnect user=" + id_.user_id + " sid=" + id_.session_id);
+	core::log::info("[ws] disconnect user=" + id_.user_id + " session=" + session_log_label(id_.session_id));
 	// ustate は利用者 1 つの鍵なので、他に生きているセッションがあれば落とさない。
 	try {
 		server_->deps.sessions.expire_user_state(id_.user_id, [this] { return server_->deps.registry.is_online(id_.user_id); });
@@ -191,7 +191,7 @@ void WsSession::handle_module_request(const core::ws::ClientMessage& msg) {
 		Json line = Json::object();
 		line["ts"] = core::to_iso8601(core::now_ms());
 		line["userId"] = id_.user_id;
-		line["sessionId"] = id_.session_id;
+		line["session"] = session_log_label(id_.session_id);
 		line["module"] = msg.module;
 		line["action"] = msg.action;
 		for (const auto& [k, v] : ids.items()) line[k] = v;

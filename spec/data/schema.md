@@ -429,7 +429,7 @@ Volputasが所有するsurvey定義に対する、Cernere user単位の回答hea
 |---|---|---|
 | id | uuid | PK |
 | user_id | uuid | NOT NULL, FK → users.id |
-| session_id | text | NOT NULL |
+| session_id | text | NOT NULL。接続を見分ける印 (接続の番号の SHA-256 の先頭 12 文字) か、`identity:face` |
 | method | text | NOT NULL |
 | params | jsonb | NOT NULL, default `{}` |
 | status | text | NOT NULL |

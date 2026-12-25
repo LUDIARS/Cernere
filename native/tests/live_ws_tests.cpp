@@ -339,7 +339,8 @@ LAPILLI_TEST("module_request: profile.get default, set_display_name validation, 
 	LAPILLI_CHECK_EQ(c.read_skip_ping()["code"].get<std::string>(), std::string("invalid_message"));
 	c.send(Json{{"type", "module_request"}, {"module", "profile"}, {"action", "get"}});
 	c.read_skip_ping(); // 前の要求の記録が書かれた後であることを保証する
-	const auto logs = w.db.query("SELECT method, status, params::text AS params, error FROM operation_logs WHERE session_id = $1 ORDER BY created_at", {sid});
+	const auto logs = w.db.query("SELECT method, status, params::text AS params, error FROM operation_logs WHERE session_id = $1 ORDER BY created_at", {cr::app::session_log_label(sid)});
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM operation_logs WHERE session_id = $1", {sid}).empty());
 	LAPILLI_CHECK(logs.size() >= 6);
 	LAPILLI_CHECK(logs.at(0, "method") == std::optional<std::string>("Profile.Get"));
 	LAPILLI_CHECK(logs.at(1, "method") == std::optional<std::string>("Profile.Set_display_name"));
@@ -1357,7 +1358,7 @@ LAPILLI_TEST("signup_fields: pending onboarding, shared readwrite scope, revocat
 	         .empty());
 	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM operation_logs WHERE session_id=$1 AND method='Signup_fields.Save' AND "
 	                          "params->>'fields'='[REDACTED]'",
-	                          {sid})
+	                          {cr::app::session_log_label(sid)})
 	                   .empty());
 	w.db.query(
 	    R"(UPDATE managed_projects SET schema_definition=jsonb_set(schema_definition,'{data_sharing,0,access}','"read"') WHERE key='ws-source')");

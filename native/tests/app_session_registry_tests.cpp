@@ -4,6 +4,7 @@
 #include <mutex>
 
 #include "app/session_registry.hpp"
+#include "app/session_store.hpp"
 #include "lapilli/test/check.hpp"
 
 using namespace cr::app;
@@ -82,4 +83,11 @@ LAPILLI_TEST("online tracking and close_user") {
 	LAPILLI_CHECK_EQ(f.b1->closed.size(), std::size_t{1});
 	LAPILLI_CHECK_EQ(f.b1->closed[0], 1008);
 	LAPILLI_CHECK_EQ(f.reg.size(), std::size_t{2});
+}
+
+LAPILLI_TEST("記録に書く接続の印は、番号ごとに決まり、番号そのものを含まない") {
+	const std::string id = "00000000-0000-4000-8000-000000000001";
+	// server/tests/logging/session-label.test.ts と同じ値。
+	LAPILLI_CHECK_EQ(session_log_label(id), std::string("11e594f48195"));
+	LAPILLI_CHECK(session_log_label(id + "x") != session_log_label(id));
 }

@@ -16,6 +16,7 @@ import { handleGuestAuthCommand } from "./guest.js";
 import { notifyPresenceChange } from "./events.js";
 import type { ClientMessage, ServerMessage } from "./protocol.js";
 import { logUserWsConnect, logUserWsDisconnect } from "../logging/auth-logger.js";
+import { sessionLogLabel } from "../logging/session-label.js";
 import { resolveWsActionTarget } from "../auth/action-policy.js";
 import { actionProofStore, wsActionBinding } from "../auth/action-proof.js";
 import { GUEST_LIMITS, guestSlots } from "./guest-limits.js";
@@ -75,7 +76,7 @@ function send(ws: uWS.WebSocket<WsUserData>, msg: ServerMessage): void {
   }
   if (data.closed) {
     if (!config.isProduction) {
-      console.log(`[ws] send dropped: closed flag set (sid=${data.sessionId} type=${msg.type})`);
+      console.log(`[ws] send dropped: closed flag set (session=${sessionLogLabel(data.sessionId)} type=${msg.type})`);
     }
     return;
   }
@@ -85,11 +86,11 @@ function send(ws: uWS.WebSocket<WsUserData>, msg: ServerMessage): void {
       // ServerMessage は discriminated union。 module / action は module_response variant
       // にしか無いので、 type で narrow してから参照する。
       const modSuffix = msg.type === "module_response" ? ` ${msg.module}.${msg.action}` : "";
-      console.log(`[ws] sent sid=${data.sessionId} type=${msg.type}${modSuffix} ret=${ret}`);
+      console.log(`[ws] sent session=${sessionLogLabel(data.sessionId)} type=${msg.type}${modSuffix} ret=${ret}`);
     }
   } catch (err) {
     if (!config.isProduction) {
-      console.log(`[ws] send threw sid=${data.sessionId} type=${msg.type} err=${(err as Error).message}`);
+      console.log(`[ws] send threw session=${sessionLogLabel(data.sessionId)} type=${msg.type} err=${(err as Error).message}`);
     }
     data.closed = true;
   }
@@ -225,7 +226,7 @@ export async function handleWsMessage(
       send(ws, { type: "module_response", module: msg.module, action: msg.action, payload: result });
       console.log(`[action] ${JSON.stringify({
         ts: new Date().toISOString(),
-        userId: data.userId, sessionId: data.sessionId,
+        userId: data.userId, session: sessionLogLabel(data.sessionId),
         module: msg.module, action: msg.action,
         ...ids,
         status: "ok", durationMs: Date.now() - t0,
@@ -235,7 +236,7 @@ export async function handleWsMessage(
       send(ws, { type: "error", code: "command_error", message });
       console.log(`[action] ${JSON.stringify({
         ts: new Date().toISOString(),
-        userId: data.userId, sessionId: data.sessionId,
+        userId: data.userId, session: sessionLogLabel(data.sessionId),
         module: msg.module, action: msg.action,
         ...ids,
         status: "error", error: message, durationMs: Date.now() - t0,

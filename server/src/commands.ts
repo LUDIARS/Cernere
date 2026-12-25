@@ -24,6 +24,7 @@ import { userAccessCommand } from "./auth/user-access-command.js";
 import { AppError } from "./error.js";
 import { getUserState, getSession } from "./redis.js";
 import { redactSensitive } from "./lib/redact.js";
+import { sessionLogLabel } from "./logging/session-label.js";
 import { revokeFaceConsents, revokeFacilityFaceConsents } from "./identity/face-consent-store.js";
 import { deviceSessionCommand } from "./auth/device-command.js";
 import { loginAlertCommand } from "./notify/login-alert-command.js";
@@ -86,7 +87,7 @@ export async function dispatch(
       await db.insert(schema.operationLogs).values({
         id: crypto.randomUUID(),
         userId,
-        sessionId,
+        sessionId: sessionLogLabel(sessionId),
         method,
         // 機密値 (token/secret/password 等) はキー名ベースでマスクしてから記録する。
         // Rejected workload input may hide a private key in a nominally public field.
