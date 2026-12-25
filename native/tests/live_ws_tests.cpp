@@ -1195,6 +1195,12 @@ LAPILLI_TEST("/ws/project: user data, cache invalidation, shared modules, listin
 	w.db.query("INSERT INTO user_data_optouts(user_id,service_id,category_key) VALUES($1,'livews-proj','module:core')",
 	           {user_c});
 	LAPILLI_CHECK(rpc("get", who).at("payload").at("nick").is_null());
+	// 一覧も、断った module の値は渡さず、その列での絞り込みにも当てない。
+	LAPILLI_CHECK(w.db.query("SELECT nick FROM project_data_livews_proj WHERE user_id=$1", {user_c}).at(0, "nick") == "Nick");
+	result = rpc("list", query).at("payload");
+	LAPILLI_CHECK(result.size() == 1 && result.at(0).at("nick").is_null() && result.at(0).at("score") == 5);
+	LAPILLI_CHECK(rpc("list", Json{{"where", {{"nick", "Nick"}}}, {"columns", Json::array({"score"})}}).at("payload").empty());
+	LAPILLI_CHECK(rpc("list", Json{{"where", {{"nick", nullptr}}}}).at("payload").empty());
 	LAPILLI_CHECK(rpc("set", write).at("type") == "error");
 	w.redis.set_ex(cache, "{}", 300);
 	auto clear = who;

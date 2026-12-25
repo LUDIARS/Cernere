@@ -60,9 +60,20 @@ describe("listUserData (declared columns only, no service name hardcoded)", () =
     const [sqlText, params] = mockUnsafe.mock.calls[0];
     // identity claim は主のアカウントから読む (連携番号の行は account_federations で主へ引き直す)。
     expect(sqlText).toContain('FROM "project_data_somesvc" d LEFT JOIN account_federations f ON f.subject_id = d.user_id JOIN users u ON u.id = COALESCE(f.primary_user_id, d.user_id)');
-    expect(sqlText).toContain('d."available_now" = $1');
+    const refused = "EXISTS(SELECT 1 FROM user_data_optouts o WHERE o.user_id = d.user_id AND o.service_id = $1 AND o.category_key = $2)";
+    // 断った module の列は値を渡さず、その列での絞り込みにも当てない。
+    expect(sqlText).toContain(`CASE WHEN ${refused} THEN NULL ELSE d."available_now" END AS "available_now"`);
+    expect(sqlText).toContain(`NOT ${refused} AND d."available_now" = $3`);
     expect(sqlText).toContain('(d."available_until" IS NULL OR d."available_until" > now())');
-    expect(params).toEqual([true]);
+    expect(params).toEqual(["somesvc", "module:presence", true]);
+  });
+
+  it("module の無い列は、断りを見ずにそのまま返す", async () => {
+    mockManagedProjectRow.mockReturnValue(projectRow({ note: { type: "text" } }));
+    await listUserData("somesvc", { where: { note: "x" } });
+    const [sqlText, params] = mockUnsafe.mock.calls[0];
+    expect(sqlText).not.toContain("user_data_optouts");
+    expect(params).toEqual(["x"]);
   });
 
   it("未宣言のカラムは無言で無視せず拒否する", async () => {
