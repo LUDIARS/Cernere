@@ -14,6 +14,7 @@
 #include <boost/beast/http.hpp>
 
 #include "app/auth_code.hpp"
+#include "app/chain_service.hpp"
 #include "app/passkey.hpp"
 #include "app/ws_server.hpp"
 #include "core/integer.hpp"
@@ -51,6 +52,7 @@ struct World {
 	app::ProjectDispatcher project_dispatcher;
 	std::unique_ptr<app::Dispatcher> dispatcher;
 	std::unique_ptr<app::glab::Runtime> glab; // prepare で作れば webhook が使える
+	std::unique_ptr<app::chain::Service> chains; // prepare で操作を足せる
 	std::unique_ptr<app::WsServer> server;
 	unsigned short port = 0;
 
@@ -71,9 +73,12 @@ struct World {
 		dispatcher = std::make_unique<app::Dispatcher>(db, *sessions, config);
 		app::register_commands(*dispatcher);
 		app::register_project_ws_commands(project_dispatcher);
+		chains = std::make_unique<app::chain::Service>(db, config, *dispatcher);
+		registry.on_user_closed([this](const std::string& user) { chains->desk().revoke(user); });
 		if (prepare) prepare(*this);
+		chains->start();
 		server = std::make_unique<app::WsServer>(
-		    app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, nullptr, &external, glab.get()});
+		    app::ServerDeps{config, db, redis, *sessions, *dispatcher, registry, projects, project_dispatcher, nullptr, &external, glab.get(), chains.get()});
 		port = server->listen("127.0.0.1", 0);
 		server->start();
 	}

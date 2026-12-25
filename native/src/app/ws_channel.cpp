@@ -79,9 +79,11 @@ void WsChannel::enqueue(std::function<void()> task, bool counts) {
 	}
 }
 
-void WsChannel::send(const Json& message) {
+void WsChannel::send(const Json& message) { send_text(lapilli::json::stringify(message)); }
+
+void WsChannel::send_text(std::string message) {
 	if (closed_.load()) return;
-	socket().send(lapilli::json::stringify(message));
+	socket().send(std::move(message));
 }
 
 void WsChannel::on_strand(std::function<void()> fn) { asio::post(timers_, std::move(fn)); }

@@ -4,11 +4,13 @@
 // このプロセスで開いている /auth WS のセッション表 (server/src/ws/session-registry.ts)。
 // ソケットは SessionSink として持ち、送信・切断はソケット側 (ws_server) が自分の strand で行う。
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/ws_protocol.hpp"
@@ -46,6 +48,8 @@ public:
 	void send_to(const std::string& session_id, const Json& message);
 	void send_to_user(const std::string& user_id, const Json& message);
 	void close_user(const std::string& user_id, const std::string& reason);
+	/** close_user のたびに、その人の接続の有無によらず呼ぶ (画面から始めた仕事を止める)。待ち受けの前に 1 回だけ入れる。 */
+	void on_user_closed(std::function<void(const std::string& user_id)> notify) { user_closed_ = std::move(notify); }
 
 	/**
 	 * relay は同じ利用者 (と連携アカウント) のセッションにだけ届ける。宛先が範囲外なら false で、何も送らない。
@@ -61,6 +65,7 @@ private:
 	};
 	std::vector<std::shared_ptr<SessionSink>> sinks_for_user_locked(const std::string& user_id) const;
 
+	std::function<void(const std::string& user_id)> user_closed_;
 	mutable std::mutex mu_;
 	std::map<std::string, Entry> sessions_;
 	std::map<std::string, std::set<std::string>> user_sessions_;

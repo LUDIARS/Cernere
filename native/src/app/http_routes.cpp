@@ -12,6 +12,7 @@
 #include <boost/asio/post.hpp>
 
 #include "app/auth_http.hpp"
+#include "app/chain_service.hpp"
 #include "app/mfa.hpp"
 #include "app/glab.hpp"
 #include "app/oauth_link.hpp"
@@ -38,7 +39,7 @@ Response handle_http(const Config& config, const Request& request) {
 		res.headers.emplace_back("Access-Control-Allow-Origin", config.frontend_url);
 		res.headers.emplace_back("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
 		res.headers.emplace_back("Access-Control-Allow-Headers",
-		                         "Content-Type, Authorization, X-Cernere-Action-Proof, X-Cernere-Rotation-Id, X-Cernere-Step-Up");
+		                         "Content-Type, Authorization, X-Cernere-Action-Proof, X-Cernere-Rotation-Id, X-Cernere-Step-Up, X-Cernere-Chain-Key");
 		res.headers.emplace_back("Access-Control-Allow-Credentials", "true");
 		return res;
 	}
@@ -269,6 +270,20 @@ void handle_integration(const std::shared_ptr<WsServer::Impl>& server, Integrati
 	});
 }
 
+/** 画面から始めるチェーン。答えは、受付の時計か仕事のスレッドから、規定時間の中で届く。 */
+void handle_chain(const std::shared_ptr<WsServer::Impl>& server, Request&& request, const lapilli::http::Responder& responder) {
+	auto context = auth_context(server->deps.config, request);
+	auto shared = std::make_shared<Request>(std::move(request));
+	asio::post(server->pool(), [server, shared, context = std::move(context), responder] {
+		server->deps.chains->handle(*shared, context, [server, responder](portus::ChainHttpAnswer answer) {
+			Response res = json_response(server->deps.config, answer.status, nullptr);
+			res.body = std::move(answer.body);
+			res.headers.emplace_back("Cache-Control", "no-store");
+			responder.send(std::move(res));
+		});
+	});
+}
+
 } // namespace
 
 void handle_request(const std::shared_ptr<WsServer::Impl>& server, Request&& request, lapilli::http::Responder responder) {
@@ -290,6 +305,10 @@ void handle_request(const std::shared_ptr<WsServer::Impl>& server, Request&& req
 	}
 	if (const auto integration = integration_for(request)) {
 		handle_integration(server, integration, std::move(request), responder);
+		return;
+	}
+	if (server->deps.chains != nullptr && server->deps.chains->owns(request)) {
+		handle_chain(server, std::move(request), responder);
 		return;
 	}
 	if (auto action = routed_action(request)) {

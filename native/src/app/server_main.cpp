@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "app/background.hpp"
+#include "app/chain_service.hpp"
 #include "app/config.hpp"
 #include "app/dispatch.hpp"
 #include "app/external.hpp"
@@ -111,7 +112,11 @@ int main(int argc, char** argv) {
 		app::ProjectDispatcher project_dispatcher;
 		app::register_project_ws_commands(project_dispatcher);
 
-		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, &oidc_keys, &external, &glab});
+		app::chain::Service chains(db, config, dispatcher);
+		registry.on_user_closed([&chains](const std::string& user_id) { chains.desk().revoke(user_id); });
+		chains.start();
+
+		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, &oidc_keys, &external, &glab, &chains});
 		const auto port = static_cast<unsigned short>(config.listen_port);
 		if (config.listen_hosts.empty()) {
 			server.listen("0.0.0.0", port);

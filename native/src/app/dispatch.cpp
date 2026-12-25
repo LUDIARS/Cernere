@@ -34,6 +34,16 @@ std::string capitalize(const std::string& s) {
 	return out;
 }
 
+/** 監査に残す項目。本人の申告や確認番号は、名前に機密の語が無くても伏せる。 */
+Json audited_params(const std::string& module, const Json& payload) {
+	if (module == "workload_authority" || module == "mcp_device") return Json{{"redacted", true}};
+	Json params = payload.is_null() ? Json::object() : payload;
+	if (module == "login_alert" && params.contains("code")) params["code"] = "[REDACTED]";
+	if ((module == "consent" || module == "signup_fields") && params.contains("fields")) params["fields"] = "[REDACTED]";
+	if (module == "signup_fields" && params.contains("returnTo")) params["returnTo"] = "[REDACTED]";
+	return redact_sensitive(params);
+}
+
 } // namespace
 
 std::string method_name(const std::string& module, const std::string& action) {
@@ -119,18 +129,45 @@ void Dispatcher::write_operation_log(const std::string& user_id, const std::stri
 	}
 }
 
+void Dispatcher::require_approved(const std::string& user_id, const std::string& module, const std::string& action, const Json& payload) {
+	const auto user = current_user_state(db_, user_id);
+	if (user.effective_access_status != "active" && !is_allowed_while_pending(user_id, module, action, payload)) {
+		throw AppError(403, "This account is waiting for approval. Request access from Cernere.", "approval_required");
+	}
+}
+
+void Dispatcher::require_proof(const std::string& user_id, const std::string& binding, const std::string& module, const std::string& action,
+                               const Json& payload, const std::string& proof) {
+	const auto target = ws_proof_target(user_id, module, action, payload);
+	if (!target) return;
+	if (user_id.empty() || binding.empty()) throw AppError(403, "Action authentication required");
+	consume_action_proof(sessions_.redis(), proof, {user_id, binding, target->action, target->resource});
+}
+
 /** 一人の利用者が、開いている接続の全部で 1 分に頼める操作の数。画面を普通に使う分には届かない。 */
 constexpr std::int64_t operations_per_minute = 600;
+
+void Dispatcher::authorize(const HttpCall& call, const std::string& proof) {
+	sessions_.check_rate_limit("auth-operation:" + call.user_id, operations_per_minute, 60);
+	try {
+		require_approved(call.user_id, call.module, call.action, call.payload);
+		require_proof(call.user_id, call.binding, call.module, call.action, call.payload, proof);
+	} catch (const std::exception& e) {
+		record(call, std::string(e.what()));
+		throw;
+	}
+}
+
+void Dispatcher::record(const HttpCall& call, const std::optional<std::string>& error) {
+	write_operation_log(call.user_id, call.binding, method_name(call.module, call.action), audited_params(call.module, call.payload), error ? "error" : "ok", error);
+}
 
 Json Dispatcher::dispatch(const std::string& user_id, const std::string& session_id, const std::string& module,
                           const std::string& action, const Json& payload, const std::string& proof) {
 	// 上限を超えた分は、監査の表にも書かずに断る。
 	if (!user_id.empty()) sessions_.check_rate_limit("auth-operation:" + user_id, operations_per_minute, 60);
 	const std::string method = method_name(module, action);
-	Json params = payload.is_null() ? Json::object() : payload;
-	if (module == "login_alert" && params.contains("code")) params["code"] = "[REDACTED]";
-	if ((module == "consent" || module == "signup_fields") && params.contains("fields")) params["fields"] = "[REDACTED]";
-	if (module == "signup_fields" && params.contains("returnTo")) params["returnTo"] = "[REDACTED]";
+	const Json params = audited_params(module, payload);
 	try {
 		if (!user_id.empty()) {
 			const auto session = sessions_.get_session(session_id);
@@ -138,28 +175,18 @@ Json Dispatcher::dispatch(const std::string& user_id, const std::string& session
 			const auto state = sessions_.get_user_state(user_id);
 			if (!state) throw AppError(401, "Session expired. Please re-authenticate.");
 			if (state->state != "logged_in") throw AppError(403, "Session not active (state=" + state->state + ")");
-			const auto user = current_user_state(db_, user_id);
-			if (user.effective_access_status != "active" && !is_allowed_while_pending(user_id, module, action, payload)) {
-				throw AppError(403, "This account is waiting for approval. Request access from Cernere.", "approval_required");
-			}
+			require_approved(user_id, module, action, payload);
 		}
 		// 知らない操作では proof を消費しない。proof は監査の params に入れない。
 		if (implements(module, action)) {
-			if (const auto target = ws_proof_target(user_id, module, action, payload)) {
-				if (user_id.empty() || session_id.empty()) throw AppError(403, "Action authentication required");
-				consume_action_proof(sessions_.redis(), proof, {user_id, "ws:" + session_id, target->action, target->resource});
-			}
+			require_proof(user_id, session_id.empty() ? std::string() : "ws:" + session_id, module, action, payload, proof);
 		}
-		CommandContext ctx{user_id, session_id, db_, sessions_, config_, projects_, presence_};
+		CommandContext ctx = context(user_id, session_id);
 		Json result = execute(ctx, module, action, payload);
-		write_operation_log(user_id, session_id, method,
-		                    module == "workload_authority" || module == "mcp_device" ? Json{{"redacted", true}} : redact_sensitive(params),
-		                    "ok", std::nullopt);
+		write_operation_log(user_id, session_id, method, params, "ok", std::nullopt);
 		return result;
 	} catch (const std::exception& e) {
-		write_operation_log(user_id, session_id, method,
-		                    module == "workload_authority" || module == "mcp_device" ? Json{{"redacted", true}} : redact_sensitive(params),
-		                    "error", std::string(e.what()));
+		write_operation_log(user_id, session_id, method, params, "error", std::string(e.what()));
 		throw;
 	}
 }

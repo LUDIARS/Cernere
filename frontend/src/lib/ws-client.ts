@@ -113,6 +113,13 @@ class CernereWsClient {
     };
   }
 
+  /** 応答を待たずに 1 通送る。つながっていなければ、何もせずに false。 */
+  send(message: Record<string, unknown>): boolean {
+    if (!this._connected || this.ws?.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify(message));
+    return true;
+  }
+
   /**
    * WS コマンド送信。接続がまだの場合は最大 5 秒待つ。
    */

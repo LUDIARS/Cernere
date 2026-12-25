@@ -94,12 +94,12 @@ int run_lines(const LineCommand& command, int input, const std::function<void(co
 	std::optional<portus::ChainState> last; // write と同じ lock の中で書き、仕事が終わってから読む
 	Desk desk(std::move(options));
 	portus::ChainDestination to;
-	to.connection = desk.connect([&](const portus::ChainOutgoing& frame) {
+	to.connection = desk.connect({.send = [&](const portus::ChainOutgoing& frame) {
 		const auto line = portus::chain_line(frame);
 		const auto sent = portus::parse_chain_line(line);
 		if (sent.value && sent.value->envelope) last = sent.value->envelope->state;
 		write(line);
-	});
+	}});
 	to.request_id = 1;
 	to.encoding = portus::ChainEncoding::json;
 	const auto& context = start.value->context;
