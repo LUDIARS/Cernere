@@ -57,7 +57,7 @@ action proof は [ws-user.md](ws-user.md) に、本人の操作は [ws-user-acco
 
 - 組織を作る。要求: `name:文字列`、`slug:文字列` (どちらも必須)、`description?:文字列`。長さと形の検査は無い。
 - 応答: 組織の形 (`updatedAt` は無い)。
-- 拒否: `slug` が使われている。文は決めていない。別の `slug` にする。
+- 拒否: 409「Organization slug already exists」(`slug` が使われている)。別の `slug` にする。
 - ケース: 作った人が [member.list](#memberlist) に `owner` で出る。
 
 ### organization.update

@@ -177,7 +177,7 @@ access token の持ち主の情報を読む。要求の項目は無い。応答�
 | [`oidc.revoke`](#oidcrevoke) | `POST /oidc/revoke` | token を受け取った client の資格 | あり。その許可の token を全部失効させる | MCP クライアント |
 
 `oidc.register` と `oidc.refresh-challenge` は、口ごとに接続元 (IPv4 ならアドレス、IPv6 なら先頭 64 ビット) で数え、60 秒に 20 回と 120 回を
-超えると `429 slow_down`。DB か Redis の障害では、三つとも `503 server_error`。
+超えると `429 slow_down`。`oidc.revoke` は、名乗った client と接続元の組ごとに 60 秒に 600 回。DB か Redis の障害では、三つとも `503 server_error`。
 
 ### oidc.register
 
@@ -250,7 +250,7 @@ MCP の口を持つサービスが、受け取った access token が今も使�
 | `exp`、`iat` | 整数 | 期限と発行の時刻 |
 
 - **`active:false` の理由は返さない。** 期限切れ、失効、ほかのサービス宛てのほか、Cernere の DB や Redis の障害でも同じ答えになる。
-- 資格の誤りだけは `401 invalid_client`。
+- 資格の誤りは `401 invalid_client`。名乗った client と接続元の組ごとに 60 秒に 6000 回を超えると `429 slow_down`。
 
 受け入れケース:
 - 自分宛ての使える token → `active:true`。`permissions` は、今の接続で許されているものだけ

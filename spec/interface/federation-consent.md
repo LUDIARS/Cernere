@@ -44,7 +44,7 @@ QR を迎える端末が出す   invite-create  → invite-claim  → request-ap
 
 | status | `code` | 条件 | 復旧 |
 |---|---|---|---|
-| 500 | `federation_join_expired` | 期限切れ、無い、QR が使用済み | 初めからやり直す。status は 500 だが、内部の失敗ではない |
+| 410 | `federation_join_expired` | 期限切れ、無い、QR が使用済み | 初めからやり直す |
 
 | 名前 | 口 | 呼ぶ側 | 認証と認可 | 副作用 | 回数の上限 |
 |---|---|---|---|---|---|
@@ -143,7 +143,7 @@ Bearer が任意の口では、付けた Bearer が無効なら 401 になる。
 
 | 入力・状況 | 期待結果 |
 |---|---|
-| 同じ QR を 2 台で読む | 後の方は 500 `federation_join_expired` |
+| 同じ QR を 2 台で読む | 後の方は 410 `federation_join_expired` |
 | 違う番号を 3 回入れる | 400、400、409。`state` は `locked` |
 | 承認の前に `join-complete` を呼ぶ | 409。証明は使い切り |
 

@@ -82,10 +82,11 @@ token は 16 KiB まで。署名と期限のほか、project が有効で、資�
 | 応答 | 形 |
 |---|---|
 | 成功 | `{ type:"module_response", request_id?, module, action, payload }` |
-| 失敗 | `{ type:"error", request_id?, code:"command_error", message, module, action }` |
+| 失敗 | `{ type:"error", request_id?, code:"command_error", message, module, action, error:{ code, retryable } }` |
 | JSON として読めない | `{ type:"error", code:"invalid_message", message:"Failed to parse message" }`。接続は続く |
 
-- **失敗の種類は `message` でしか分からない。** status も、やり直してよいかどうかも載らない。
+- 失敗の種類は `error.code`、時間を置けば通りうるかは `error.retryable` で見分ける。`message` では分けない。値の一覧は [ws-protocol.md](ws-protocol.md) にある。
+  `retryable` は、副作用が起きていないことを保証しない。
 - object でない、`type` が違う、`module` か `action` が空の要求は、黙って捨てる。呼ぶ側は必ず待ちの上限を持つ。
 - 一つの接続の要求は、届いた順に一つずつ処理する。前の要求が長引けば、後の要求も待つ。
 - 要求のたびに、token の期限と資格の世代を確かめ直す。
@@ -206,7 +207,8 @@ project が `user_data.columns` で宣言した、利用者ごとの項目を読
 | `claims` | 文字列の配列 | 任意 | `discord_id`、`discord_username` |
 | `limit` | 整数 | 任意 | 既定 200。1〜1000 に丸める |
 
-応答は配列で、一件は `userId`、`displayName:文字列か null`、頼んだ項目、頼んだ claim。断られた claim は `null` になる。
+応答は配列で、一件は `userId`、`displayName:文字列か null`、頼んだ項目、頼んだ claim。利用者が断った module の項目と、断られた claim は `null` になる。
+断った module の項目を `where` か `activeAt` に使うと、その人は入らない。
 
 - 表に無い項目は読まない。名前を確かめて送る。
 - 並びの順は決まっていない。続きを読む方法は無く、`limit` を超えた分があることも分からない。
@@ -538,7 +540,7 @@ Discord の ID か名前から、利用者を引く。
   `expiresAt` (秒) を持つ。
 - token は `ces_` と 43 字。Cernere は token そのものを保存しない。
 - 監査の記録には、project と操作の名前だけを残す。
-- **DB や Redis の障害も、拒否と同じ形で返る** (`Enterprise authorization could not be verified`)。一度の失敗で、利用者をログアウトさせないこと。
+- DB や Redis の障害は、拒否と分けて `error.code` が `enterprise_unavailable`、`retryable:true` で返る (`Enterprise session is temporarily unavailable`)。このとき、手元のセッションを捨てないこと。
 
 | 名前 | 口 | 認証と認可 | 副作用 | 使う相手 |
 |---|---|---|---|---|
@@ -557,7 +559,7 @@ Discord の ID か名前から、利用者を引く。
 
 `単発` とする理由: ふだんは DB、Redis、暗号の計算だけで答える。外を待つのは、証明を確かめる鍵を取り直すときだけで、
 team ごとに 6 時間に一度。鍵を待つ間に渡せる途中の結果は無く、最後の結果は秘密の token なので、結果を保持して送り直す
-チェーンの仕組みには載せない。鍵を取り直す要求は、最長で 10 秒余計にかかる。一度も鍵を取れていない間は、要求のたびに取りに行く。
+チェーンの仕組みには載せない。鍵を取り直す要求は、最長で 10 秒余計にかかる。一度も鍵を取れていない間は、10 秒に 1 回だけ取りに行く。その間の要求は、待たずに断る。
 
 | `message` | 条件 | 復旧 |
 |---|---|---|

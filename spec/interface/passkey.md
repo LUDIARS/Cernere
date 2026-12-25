@@ -138,9 +138,10 @@ HTTP の口で使う組は次のとおり。WebSocket の操作で使う組は�
 | 口 | `POST /api/auth/passkey/signup-begin` |
 | 認証と認可 | 不要 |
 | 副作用 | あり。登録の記録を 300 秒置く。アカウントはまだ作らない |
-| 回数の上限 | 600 秒で、接続元ごとに 5 回、近い接続元の範囲ごとに 300 回、全体で 3000 回 |
+| 回数の上限 | 600 秒で、接続元ごとに 5 回、近い接続元の範囲ごとに 300 回、全体で 3000 回。会場の確認が済んでいれば、接続元の代わりに確認 1 件ごとに 5 回 |
 
-要求は空の `{}`。名前やメールなど、項目があれば 400。成功は `{ signupId, options }`。
+要求は空の `{}` か、[会場の確認](onsite.md#会場での新規登録)が済んだ人の `{ venueChallengeId:UUID }`。名前やメールなど、ほかの項目があれば 400。確認が済んでいない番号は
+422 `venue_challenge_invalid`。成功は `{ signupId, options }`。
 
 ### passkey.signup-finish
 
@@ -185,7 +186,7 @@ HTTP の口で使う組は次のとおり。WebSocket の操作で使う組は�
 | 409 | `This sign-in transfer is not approved yet` | まだ承認されていない | 承認を待つ |
 | 409 | `This sign-in transfer was already used`、`Sign-in transfer approval changed; start again` | 使用済み、承認した人の状態が変わった | 端末の追加をやり直す |
 | 409 | `federation_join_refused`、`federation_revision_conflict` | 連携に入れない、連携が変わった | 端末の追加をやり直す |
-| 500 | `federation_join_expired` | 端末の追加の期限切れ | 端末の追加をやり直す |
+| 410 | `federation_join_expired` | 端末の追加の期限切れ | 端末の追加をやり直す |
 
 応答を受け取れなかったときは、アカウントが出来ていることがある。新しく作り直す前に、作ったパスキーでログインを試す。
 

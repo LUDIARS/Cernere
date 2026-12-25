@@ -77,7 +77,7 @@ C++ 版 (`native/`) が外へ開く口の一覧と、共通の決まりを置く
 
 HTTP は `{ "error": "<文>", "code"?: "<語>" }`。`code` は、画面が動きを変えるために要る所にだけ付く。
 `/auth` と `/ws/project` は `{ type:"error", code, message, … }` で、詳しくは [ws-user.md](ws-user.md) と
-[ws-project.md](ws-project.md) にある。OIDC の口は標準の形に従う。やり直してよいかを示す項目は、どの口にも無い。
+[ws-project.md](ws-project.md) にある。OIDC の口は標準の形に従う。やり直してよいかを示す項目 (`error.retryable`) は、`/ws/project` だけにある。
 
 ## 共通の拒否
 
