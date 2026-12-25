@@ -42,7 +42,7 @@ import {
 } from "./http/oidc-handler.js";
 import { MCP_CHALLENGE_PATH } from "./mcp-oauth/policy.js";
 import { devLog, devError } from "./logging/dev-logger.js";
-import { AppError } from "./error.js";
+import { AppError, isDatabaseError } from "./error.js";
 import {
   handleWsOpen,
   handleWsMessage,
@@ -233,20 +233,15 @@ const STATUS_TEXT: Record<number, string> = {
   403: "403 Forbidden",
   404: "404 Not Found",
   409: "409 Conflict",
+  410: "410 Gone",
+  413: "413 Payload Too Large",
   422: "422 Unprocessable Entity",
   429: "429 Too Many Requests",
   500: "500 Internal Server Error",
+  501: "501 Not Implemented",
+  502: "502 Bad Gateway",
   503: "503 Service Unavailable",
 };
-
-/** drizzle のクエリ失敗 (DrizzleQueryError) か、pg の SQLSTATE を持つ例外か。 */
-export function isDatabaseError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  if (err.name === "DrizzleQueryError" || err.message.startsWith("Failed query")) return true;
-  const sqlState = (value: unknown) =>
-    typeof (value as { code?: unknown })?.code === "string" && /^[0-9A-Z]{5}$/.test((value as { code: string }).code);
-  return sqlState(err) || sqlState((err as { cause?: unknown }).cause);
-}
 
 export function classifyError(err: unknown): { status: string; message: string; code?: string } {
   // AppError は statusCode を明示的に持つため、メッセージ文言の正規表現マッチに

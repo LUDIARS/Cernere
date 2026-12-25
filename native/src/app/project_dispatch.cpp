@@ -4,6 +4,7 @@
 #include "app/project_schema.hpp"
 #include "app/project_dispatch.hpp"
 
+#include "app/auth_http.hpp"
 #include "app/user_session.hpp"
 #include "app/consent.hpp"
 #include "app/input_uuid.hpp"
@@ -73,9 +74,7 @@ std::optional<ProjectClaims> resolve_project_auth(io::Database& db, const Config
 std::string public_project_command_error(const std::string& module, const std::exception& error) {
 	if (module == "voluptas_survey") return "Voluptas survey command failed";
 	// Node 版は DB の文言もそのまま返していた。C++ 版は内部構造を出さない (PORTING.md §4)。
-	if (dynamic_cast<const io::DbError*>(&error) != nullptr || dynamic_cast<const io::RedisError*>(&error) != nullptr) {
-		return "Project command failed";
-	}
+	if (is_storage_failure(error)) return "Project command failed";
 	const std::string message = error.what();
 	return message.empty() ? "Project command failed" : message;
 }

@@ -382,15 +382,20 @@ Json org_write(CommandContext &ctx, const Json &p, bool create) {
 	}
 	auto slug = require_str(p, "slug");
 	Json out;
-	ctx.db.transaction([&](io::Database &tx) {
-		auto rows = tx.query("INSERT INTO organizations AS o(id,name,slug,description,created_by) "
-		                     "VALUES($1,$2,$3,$4,$5) RETURNING " + org_columns,
-		                     {id, name, slug, description.value_or(""), ctx.user_id});
-		tx.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,'owner')",
-		         {id, ctx.user_id});
-		out = org_json(rows.rows.at(0));
-		out.erase("updatedAt");
-	});
+	try {
+		ctx.db.transaction([&](io::Database &tx) {
+			auto rows = tx.query("INSERT INTO organizations AS o(id,name,slug,description,created_by) "
+			                     "VALUES($1,$2,$3,$4,$5) RETURNING " + org_columns,
+			                     {id, name, slug, description.value_or(""), ctx.user_id});
+			tx.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,'owner')",
+			         {id, ctx.user_id});
+			out = org_json(rows.rows.at(0));
+			out.erase("updatedAt");
+		});
+	} catch (const io::DbError &e) {
+		if (e.sqlstate() == "23505") throw AppError(409, "Organization slug already exists");
+		throw;
+	}
 	return out;
 }
 

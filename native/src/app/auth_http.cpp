@@ -49,10 +49,11 @@ constexpr std::int64_t service_paseto_ttl_sec = 15 * 60;
 
 const char* const retired_message = "This sign-in method has been retired. Sign in with a passkey.";
 
-// app.ts の STATUS_TEXT と未移植時の 501 をそのまま返す。
+// 投げる側が選ぶ status はそのまま返す。表に無いものは 500。
 bool known_status(int status) {
 	switch (status) {
-	case 400: case 401: case 403: case 404: case 409: case 422: case 429: case 500: case 501: case 503:
+	case 400: case 401: case 403: case 404: case 409: case 410: case 413: case 422: case 429:
+	case 500: case 501: case 502: case 503:
 		return true;
 	default:
 		return false;
@@ -838,6 +839,10 @@ TokenPair generate_token_pair(io::Database& db, const Config& config, const std:
 	return pair;
 }
 
+bool is_storage_failure(const std::exception& err) {
+	return dynamic_cast<const io::DbError*>(&err) != nullptr || dynamic_cast<const io::RedisError*>(&err) != nullptr;
+}
+
 ClassifiedError classify_error(const std::exception& err, bool is_development) {
 	if (const auto* app = dynamic_cast<const AppError*>(&err)) {
 		ClassifiedError c;
@@ -847,9 +852,7 @@ ClassifiedError classify_error(const std::exception& err, bool is_development) {
 		return c;
 	}
 	// DB の例外は文言に SQL と params (利用者の入力) を含みうる。文言で分けずに 500 + 固定文言。
-	if (dynamic_cast<const io::DbError*>(&err) != nullptr || dynamic_cast<const io::RedisError*>(&err) != nullptr) {
-		return {500, "Internal server error", {}};
-	}
+	if (is_storage_failure(err)) return {500, "Internal server error", {}};
 	const std::string msg = err.what();
 	const auto has = [&](const char* pattern) { return std::regex_search(msg, std::regex(pattern, std::regex::icase)); };
 	if (has("Unauthorized")) return {401, msg, {}};

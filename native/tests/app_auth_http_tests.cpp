@@ -15,10 +15,18 @@ LAPILLI_TEST("AppError keeps its status and code; unknown status becomes 500") {
 	LAPILLI_CHECK_EQ(c.message, std::string("Invalid or expired token"));
 	c = classify_error(AppError(401, "x", "device_revoked"), false);
 	LAPILLI_CHECK_EQ(c.code, std::string("device_revoked"));
-	// STATUS_TEXT に無い 410 は 500 (Node 版と同じ。410 は例外でなく結果として返す)。
 	c = classify_error(AppError(410, "retired", "login_method_retired"), false);
-	LAPILLI_CHECK_EQ(c.status, 500);
+	LAPILLI_CHECK_EQ(c.status, 410);
 	LAPILLI_CHECK_EQ(c.message, std::string("retired"));
+	LAPILLI_CHECK_EQ(c.code, std::string("login_method_retired"));
+	LAPILLI_CHECK_EQ(classify_error(AppError(413, "too large"), false).status, 413);
+	c = classify_error(AppError(502, "upstream detail", "alert_target_unreachable"), false);
+	LAPILLI_CHECK_EQ(c.status, 502);
+	LAPILLI_CHECK_EQ(c.message, std::string("Internal server error"));
+	LAPILLI_CHECK_EQ(c.code, std::string("alert_target_unreachable"));
+	c = classify_error(AppError(418, "teapot"), false);
+	LAPILLI_CHECK_EQ(c.status, 500);
+	LAPILLI_CHECK_EQ(c.message, std::string("teapot"));
 	c = classify_error(AppError(503, "redis down"), false);
 	LAPILLI_CHECK_EQ(c.message, std::string("Internal server error"));
 	c = classify_error(AppError(503, "redis down"), true);

@@ -1565,6 +1565,11 @@ LAPILLI_TEST("organization and member: scoped reads, atomic creation, rank limit
 	Json data{{"name", "Local"}, {"slug", "local-ws"}, {"description", "Fixture"}};
 	LAPILLI_CHECK(error_of(request(regular, "organization", "create", data)) == "System admin required");
 	auto made = request(root, "organization", "create", data).at("payload");
+	LAPILLI_CHECK(error_of(request(root, "organization", "create", data)) == "Organization slug already exists");
+	// DB が断った値の説明は、利用者へ返さない。
+	auto unstorable = data;
+	unstorable["slug"] = std::string("a\0b", 3);
+	LAPILLI_CHECK(error_of(request(root, "organization", "create", unstorable)) == "Command failed");
 	auto id = made.at("id").get<std::string>();
 	Json org{{"organizationId", id}};
 	LAPILLI_CHECK(made.size() == 6 && made.at("createdBy") == user_admin && !made.contains("updatedAt"));

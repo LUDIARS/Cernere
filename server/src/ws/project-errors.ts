@@ -1,3 +1,5 @@
+import { isDatabaseError } from "../error.js";
+
 const VOLUPTAS_SURVEY_MODULE = "voluptas_survey";
 
 export function publicProjectCommandError(
@@ -7,6 +9,7 @@ export function publicProjectCommandError(
   if (module === VOLUPTAS_SURVEY_MODULE) {
     return "Voluptas survey command failed";
   }
-  if (error instanceof Error && error.message) return error.message;
+  // DB の例外は文言を出さない。業務エラーの文言はそのまま返す。
+  if (error instanceof Error && error.message && !isDatabaseError(error)) return error.message;
   return "Project command failed";
 }

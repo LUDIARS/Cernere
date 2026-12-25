@@ -9,7 +9,7 @@
 import { getServiceProfile, updateServiceProfile } from "../project/profile-service.js";
 import { normalizeIp } from "../http/client-ip.js";
 import { rateLimitSubject } from "../http/rate-limit-subject.js";
-import { AppError } from "../error.js";
+import { AppError, isDatabaseError } from "../error.js";
 import { findConnection } from "../enterprise/connections.js";
 import { enterpriseProjectCommand } from "../enterprise/sessions.js";
 
@@ -34,6 +34,8 @@ export async function dispatchProjectCommand(
     try { return await enterpriseProjectCommand(projectKey, action, payload); }
     catch (error) {
       if (error instanceof AppError) throw error;
+      // 障害は資格の誤りと分ける。呼ぶ側は、手元のセッションを捨てずにやり直せる。
+      if (isDatabaseError(error)) throw AppError.withCode(503, "enterprise_unavailable", "Enterprise session is temporarily unavailable");
       throw AppError.unauthorized("Enterprise authorization could not be verified");
     }
   }
