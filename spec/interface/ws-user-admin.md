@@ -596,7 +596,7 @@ GitHub への 1 回の呼び出しは 10 秒で打ち切り、やり直さない
 
 | 項目 | 内容 |
 |---|---|
-| 口 | `glab_membership.sync`。`join`、`graduate`、`restore_student` も同じ木。チェーン (運び方は未確定) |
+| 口 | `POST /api/glab-membership/sync` のチェーン。`join`、`graduate`、`restore-student` も同じ形の path と同じ木。要求は `userId`。`/auth` の 4 つの操作も残す |
 | `waitMs` / `timeoutMs` | 1000 / 120000。DB の 30 秒、GitHub の 4 回で 40 秒、DB の 30 秒を足し、余裕を加えた |
 | `retainMs` / `durable` / `cancel` | 3600000 / `true` / `none` (外して入れる途中で止めない) |
 | 同時に進める数 | 同じ人につき 1 |
@@ -620,11 +620,13 @@ glab-membership-sync
 | `login` | `token` | 必須 | `login:文字列か null` | 同じ | GitHub `GET /user/{番号}` | 10 秒 |
 | `leave` | `login` | 必須 | なし | 同じ。届いたか分からなければ `unknown` | GitHub `DELETE …/memberships/{login}` | 10 秒 |
 | `enter` | `leave` | 必須 | なし | 同じ。前のチームから外れたまま残る | GitHub `PUT …/memberships/{login}` | 10 秒 |
-| `note` | `github` | 必須 | `github:object` | `database` (再試行可) | 自分 (DB) | 30 秒 |
+| `note` | `github` | 必須 | `github:object` | `database-failed` (再試行可) | 自分 (DB) | 30 秒 |
 
 - 深さは 3、単位は最大 8。連携していない人と設定の無いときは、`github` の下を作らない。先に外すのは、OB に書き込みの権限が残る時間を作らないため。
 - **GitHub の失敗では、記録を戻さず、根も失敗にしない。** `github.kind` と `githubSyncError` に理由が残り、`sync` でやり直せる。
-- `sync` の拒否: 404「No GLab membership record」。
+- 根の `data` は `/auth` の口の応答と同じ。`userId` の形と権限は受け付ける前に確かめ、400、403 で断る。
+- `/auth` の `sync` の拒否: 404「No GLab membership record」。チェーンでは `record` の `not-member` になる。
+- 期限を過ぎて途中で止まったら、`githubSyncError` に止まったことを残す。前のチームから外れただけのことがあるので、`sync` でやり直す。
 
 | 入力・状況 | 期待結果 |
 |---|---|
@@ -634,8 +636,8 @@ glab-membership-sync
 
 切り替え:
 
-- 今は、終わるまで答えない。GitHub を待つのは最長 40 秒で、その間、同じ接続のほかの操作と ping も止まる。
-- 新しい形では、1 秒で記録の結果が見え、反映の結果は push で届く。呼ぶのは組織の画面の GLab の欄だけ。画面を替えるまで今の口を残す。
+- 組織の画面の GLab の欄はチェーンを使い、チェーンの無い版のサーバーでは `/auth` の口を使う。
+- `/auth` の口は、終わるまで答えない。GitHub を待つのは最長 40 秒で、その間、同じ接続のほかの操作と ping も止まる。
 
 ### glab-membership.reconcile
 
@@ -643,7 +645,7 @@ GitHub の 2 つのチームと記録を比べ、食い違いを読む。何も�
 
 | 項目 | 内容 |
 |---|---|
-| 口 | `glab_membership.reconcile`。チェーン (運び方は未確定)。要求の項目は無い |
+| 口 | `POST /api/glab-membership/reconcile` のチェーン。`/auth` の `glab_membership.reconcile` も残す。要求の項目は無い |
 | `waitMs` / `timeoutMs` | 1000 / 600000。DB の 30 秒、token の 10 秒、並列の中で一番長い `login-batch` の 500 秒を足し、余裕を加えた |
 | `retainMs` / `durable` / `cancel` | 3600000 / `false` (副作用が無い) / `cooperative` |
 | 同時に進める数 | 全体で 1 |
@@ -663,7 +665,7 @@ glab-membership-reconcile
 
 | 単位 | `after` | 必須 | 結果 | 失敗の理由 | 実行する所 | 上限の時間 |
 |---|---|---|---|---|---|---|
-| `records` | - | 必須 | `members:整数` | `database` (再試行可) | 自分 (DB) | 30 秒 |
+| `records` | - | 必須 | `members:整数` | `database-failed` (再試行可) | 自分 (DB) | 30 秒 |
 | `github`、`read`、`logins` | `github` は `records`、`read` は `token` | 必須 | なし。子にある | `child-failed`、`unit-limit` | 自分 | 子による |
 | `token` | - | 必須 | なし (秘密) | `refused`、`unreachable` (再試行可) | GitHub | 10 秒 |
 | `login-batch`。`key` は何番目か | - | 必須 | `resolved:整数` | 同じ | GitHub `GET /user/{番号}` を最大 50 回 | 500 秒 |
@@ -672,26 +674,27 @@ glab-membership-reconcile
 
 - 深さは 5、単位は最大 17。記録が 400 件を超えたら `logins` を `unit-limit` で失敗にする。
 - 応答: `discrepancies` に `{ kind, userId, displayName, githubLogin }` の配列。無い値は `null`。
-- 拒否: 503「GitHub is not configured」、「GitHub user lookup failed (<番号>)」などの GitHub の失敗。一つでも失敗すれば、結果は返らない。
+- 拒否: 503「GitHub is not configured」。GitHub の失敗は段の理由で返る (`/auth` の口では 503 の文)。一つでも失敗すれば、結果は返らない。
 - ケース: 1 秒以内に終わる → `succeeded` と `discrepancies`。30 人で GitHub が遅い → 1 秒で `pending`、残りは push。
   GitHub が一人について 403 → その `login-batch` が失敗し、根も失敗。ほかの結果は `trace` に残る。
 
 切り替え:
 
-- 今は、GitHub を 1 件ずつ順に呼び、終わるまで答えない。回数は、GitHub の番号のある記録の数 N に、token の 1 回、
+- `/auth` の口は、GitHub を 1 件ずつ順に呼び、終わるまで答えない。回数は、GitHub の番号のある記録の数 N に、token の 1 回、
   2 チームの一覧の 2〜40 回、招待の 2 回を足したもの。上限は (N + 43) × 10 秒で、100 人なら 1430 秒。N の上限は無い。
 - その間 ping を送れないので、画面が何も送らなければ、最後の受信から 120 秒で接続が切れ、結果は届かない。
-- 新しい形では、長くかかっても結果が届き、ほかの操作を止めない。相手と、残す条件は `sync` と同じ。
+- チェーンでは、長くかかっても結果が届き、ほかの操作を止めない。相手は `sync` と同じ。
 
 ### glab-membership.apply-org-settings
 
 GitHub の組織の設定を、private のリポジトリだけを作れる決まった形にする。同じ値で上書きするので、何度送ってもよい。
 
-- 口は `glab_membership.apply_org_settings`。チェーン (運び方は未確定)。要求の項目は無い。`waitMs` は 1000、
+- 口は `POST /api/glab-membership/apply-org-settings` のチェーン。`/auth` の `glab_membership.apply_org_settings` も残す。要求の項目は無い。`waitMs` は 1000、
   `timeoutMs` は 30000 (GitHub の 2 回で 20 秒に、余裕を加えた)、`retainMs` は 600000、`durable` は `true`、`cancel` は `none`、
   同時に進める数は全体で 1。
 - 木: 根の下に `token` (10 秒)、`patch` (`after` は `token`、GitHub `PATCH /orgs/{組織}`、10 秒) の 2 つ。どちらも必須で、
   失敗は `refused` か `unreachable`。深さは 2、単位は最大 3。
-- 応答: `ok:true`。拒否: 503「GitHub is not configured」、「GitHub org settings failed (<番号>)」。
+- 応答: `ok:true`。拒否: 403「System admin required」、503「GitHub is not configured」。`/auth` の口では、GitHub の失敗も 503
+  「GitHub org settings failed (<番号>)」になる。
 - ケース: 1 秒以内 → `ok:true`。遅い → `pending` の後に push。App に権限が無い → `patch` が失敗し、設定は変わらない。
-- 切り替え: 今は終わるまで答えず、最長 20 秒待つ。画面を替えるまで今の口を残す。
+- 切り替え: `/auth` の口は終わるまで答えず、最長 20 秒待つ。画面は `sync` と同じ。

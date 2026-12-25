@@ -35,6 +35,8 @@ class GithubOrg {
 public:
 	GithubOrg(GlabConfig::Github config, Outbound fetch) : config_(std::move(config)), fetch_(std::move(fetch)) {}
 
+	/** token を取っておく (使い回せれば呼ばない)。ほかの操作も、要れば自分で取る。 */
+	void authenticate() { installation_token(); }
 	/** 数値 ID の今の login。居なければ nullopt。 */
 	std::optional<std::string> login_for(std::int64_t github_id);
 	/** 組織に未参加なら GitHub が招待を送る。 */

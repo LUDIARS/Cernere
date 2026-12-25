@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../../contexts/AuthContext";
+import { runChain } from "../../lib/chain-client";
 import { wsClient } from "../../lib/ws-client";
 import { bodyTextStyle, messageStyle, panelStyle, panelTitleStyle } from "../../components/security/panel-styles";
 import { discrepancyLabel, githubStateLabel, rowActions, statusLabel, type GlabMemberView, type GlabRowAction } from "./glab-membership-view";
 
 interface ListResult { organizationId: string; githubConfigured: boolean; members: GlabMemberView[] }
+const FAILURES: Record<string, string> = {
+  "transition-invalid": "今の区分では、この操作はできません。一覧を読み直してください。",
+  "not-member": "この人は組織にいないか、在籍の記録がありません。",
+  "unit-limit": "人数が多すぎて、一度に照合できません。",
+};
+
 interface Discrepancy { kind: string; userId: string | null; displayName: string | null; githubLogin: string | null }
 
 /**
@@ -29,7 +36,13 @@ export function GlabMembershipPanel({ organizationId }: { organizationId: string
   const run = async (action: GlabRowAction | "reconcile" | "apply_org_settings", userId?: string) => {
     setBusy(true); setError("");
     try {
-      const result = await wsClient.sendCommand<{ discrepancies?: Discrepancy[] }>("glab_membership", action, userId ? { userId } : {});
+      const fields = userId ? { userId } : {};
+      const result = await runChain<{ discrepancies?: Discrepancy[] }>({
+        path: `/api/glab-membership/${action.replace(/_/g, "-")}`,
+        fields,
+        previous: () => wsClient.sendCommand("glab_membership", action, fields),
+        messages: FAILURES,
+      });
       if (action === "reconcile") setDiscrepancies(result.discrepancies ?? []);
       else await load();
     } catch (e) {

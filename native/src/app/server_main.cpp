@@ -17,6 +17,7 @@
 #include "app/dispatch.hpp"
 #include "app/external.hpp"
 #include "app/glab.hpp"
+#include "app/glab_chain.hpp"
 #include "app/identity.hpp"
 #include "app/logging.hpp"
 #include "app/notify.hpp"
@@ -114,6 +115,7 @@ int main(int argc, char** argv) {
 
 		app::chain::Service chains(db, config, dispatcher);
 		registry.on_user_closed([&chains](const std::string& user_id) { chains.desk().revoke(user_id); });
+		app::glab::register_chains(chains, glab);
 		chains.start();
 
 		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, &oidc_keys, &external, &glab, &chains});
