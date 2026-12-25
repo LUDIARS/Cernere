@@ -18,7 +18,7 @@ status: implemented
 - どの応答にも `Cache-Control: no-store` が付く。共通の拒否は [README](README.md#共通の拒否) にある。
 - 途中の思わぬ失敗は 503 にまとめる。
 - 本文の上限は、`composite-onsite.*` が 4096 バイト、受付端末の確認と `venue-registration.*` と `onsite-kiosk.register` が
-  8192 バイト、ほかは 1024 バイト。超えると 400 になる。`composite-onsite.*` だけは 500 になる。
+  8192 バイト、ほかは 1024 バイト。超えると 400 になる。`composite-onsite.*` だけは 413 になる。
 - 回数の上限は次のとおり。会場では多くの端末が一つの接続元に見えるので、画面と受付端末の要求が同じ枠に入る。
 
 | 枠 | 上限 | 数える口 |
@@ -168,7 +168,7 @@ Cernere にログイン済みの人が、会場で本人を確かめてから GL
 | 認証と認可 | 不要 |
 | 副作用 | あり。確認の記録を 5 分置く |
 | 使う相手 | `browser` |
-| 回数の上限 | 600 秒で、接続元ごとに 20 回、近い接続元の範囲ごとに 300 回。共通の「登録」の枠にも入る |
+| 回数の上限 | 600 秒で、接続元ごとに 60 回、近い接続元の範囲ごとに 300 回。共通の「登録」の枠にも入る |
 
 要求は `{}`。成功は `{ challengeId, nonce, expiresAt, kiosks: [{ lanId, placeId, lanUrl, label }] }`。画面は `nonce` だけを、
 `lanUrl` の下の `api/venue-registration/sessions` へ送る。

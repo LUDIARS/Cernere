@@ -408,7 +408,7 @@ refresh token を新しい組に替える。
 |---|---|
 | 口 | `POST /api/auth/refresh` |
 | 認証と認可 | 本文の refresh token |
-| 副作用 | あり。古い refresh token を使用済みにし、30 日の新しいものを作る。使用済みの再提示では、その利用者の refresh session をすべて消す |
+| 副作用 | あり。古い refresh token を使用済みにし、30 日の新しいものを作る。使ってから 10 秒を過ぎた再提示では、その利用者の refresh session をすべて消す |
 | 使う相手 | `browser` (Cernere の画面)、`tirocinium` (Node 版だけ) |
 
 要求は `refreshToken:文字列`、必須。応答 (200) は `accessToken` (15 分) と `refreshToken`。
@@ -416,7 +416,8 @@ refresh token を新しい組に替える。
 | status | 条件 | 復旧 |
 |---|---|---|
 | 401 | 知らない、または期限切れの refresh token | ログインし直す |
-| 401 | 使用済みの refresh token の再提示。利用者の refresh session がすべて失効する | ログインし直す |
+| 401 | 使ってから 10 秒を過ぎた refresh token の再提示。利用者の refresh session がすべて失効する | ログインし直す |
+| 409 | `refresh_conflict`。同じ token の要求が重なった、または使ってから 10 秒以内の再提示。ほかの session は残る | 少し待ち、先に通った要求が保存した token を読み直す |
 | 401 | 発行の後に、アカウントの失効か本人確認の設定の変更があった | ログインし直す |
 
 応答を受け取れなくても、同じ refresh token を送り直さない。再提示として扱われる。
@@ -424,7 +425,9 @@ refresh token を新しい組に替える。
 | 入力 | 期待結果 |
 |---|---|
 | 有効な refresh token | 200。新しい組 |
-| 一度使った refresh token | 401。新しく受け取った方も使えなくなる |
+| 同じ refresh token を同時に 2 回 | 一つだけ 200。もう一つは 409 |
+| 使ってから 10 秒以内の refresh token | 409。新しく受け取った方は使える |
+| 使ってから 10 秒を過ぎた refresh token | 401。新しく受け取った方も使えなくなる |
 | 期限切れの refresh token | 401 |
 
 ### auth.session.logout

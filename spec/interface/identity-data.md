@@ -23,7 +23,7 @@ status: implemented
 | 形 | 通るもの | 使う口 |
 |---|---|---|
 | project の宣言 | その scope を `service_scopes` に宣言した project の token か、管理者の access token | `identity.roster.list`、`identity.passkeys.export` |
-| 道具の scope | その scope を持つ有効な tool client の token か、管理者の access token | `identity.face-consent.list`、`identity.face-consent.revoke`、`identity.face-revocations.list` |
+| project か道具の scope | その scope を `service_scopes` に宣言した project の token、その scope を持つ有効な tool client の token、管理者の access token のどれか | `identity.face-consent.list`、`identity.face-consent.revoke`、`identity.face-revocations.list` |
 | 本人 | 利用者の access token | `identity.face-consent.status`、`create`、`withdraw` |
 
 ## 施設の名簿と公開鍵
@@ -177,8 +177,8 @@ status: implemented
 | 項目 | 内容 |
 |---|---|
 | 口 | `POST /api/identity/face-consent/revoke` |
-| 認証と認可 | 道具の scope。`face-consent:revoke` |
-| 副作用 | あり。同意を失効にし、失効の指示を積む。立ち会った職員と呼んだ道具を、監査の記録に残す |
+| 認証と認可 | project か道具の scope。`face-consent:revoke` |
+| 副作用 | あり。同意を失効にし、失効の指示を積む。立ち会った職員と、呼んだサービスか道具を、対象の人の操作の記録に残す |
 | 使う相手 | `ostiarius` |
 
 | 要求 | 型 | 必須 | 値域 |
@@ -208,7 +208,7 @@ status: implemented
 | 項目 | 内容 |
 |---|---|
 | 口 | `GET /api/identity/face-consents` |
-| 認証と認可 | 道具の scope。`face-consent:read` |
+| 認証と認可 | project か道具の scope。`face-consent:read` |
 | 副作用 | あり。この施設で 365 日を過ぎた同意を失効にし、失効の指示を積む。監査の記録を残す |
 | 使う相手 | `ostiarius` |
 
@@ -217,8 +217,8 @@ status: implemented
 
 | 入力 | 期待結果 |
 |---|---|
-| scope を持つ tool client の token | 200 |
-| scope を持たない token | 403 |
+| scope を宣言した project か、scope を持つ tool client の token | 200 |
+| scope の無い token | 403 |
 
 ### identity.face-revocations.list
 
@@ -227,7 +227,7 @@ status: implemented
 | 項目 | 内容 |
 |---|---|
 | 口 | `GET /api/identity/face-revocations` |
-| 認証と認可 | 道具の scope。`face-revocation:read` |
+| 認証と認可 | project か道具の scope。`face-revocation:read` |
 | 副作用 | あり。30 日を過ぎた指示を消し、監査の記録を残す |
 | 使う相手 | `ostiarius` |
 
@@ -243,4 +243,4 @@ status: implemented
 |---|---|
 | `since` なし | 200。30 日以内の指示 |
 | `since` が ISO 8601 でない | 400 |
-| scope の無い tool client の token | 403 |
+| scope の無い token | 403 |
