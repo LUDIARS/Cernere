@@ -87,12 +87,15 @@ bool requires_approval(MaybeTime guild_joined_at, std::int64_t now, int window_d
 	return !guild_joined_at || now - *guild_joined_at < window_days * day_ms;
 }
 
+/** Discord はコマンドの答えを 3 秒しか待たない。文面を返す時間を残して、照会はその手前で諦める。 */
+constexpr int member_lookup_timeout_ms = 2000;
+
 std::optional<Member> fetch_member(const Outbound& fetch, const VobConfig& config, const std::string& discord_user_id) {
 	if (!is_snowflake(discord_user_id)) return std::nullopt;
 	OutboundRequest request;
 	request.url = "https://discord.com/api/v10/guilds/" + config.guild_id + "/members/" + discord_user_id;
 	request.headers = {{"Authorization", "Bot " + config.bot_token}};
-	request.timeout_ms = 5000;
+	request.timeout_ms = member_lookup_timeout_ms;
 	const auto res = fetch(request);
 	if (res.status == 404) return std::nullopt;
 	if (!res.ok()) throw std::runtime_error("Discord guild member lookup failed (" + std::to_string(res.status) + ")");

@@ -124,7 +124,7 @@ export interface RequestCtx {
 // 登録とログインを区別しない入口 (SPEC-PASSKEY-CONTINUE)。名前は初回ログインの後に入れ
 // (SPEC-DISPLAY-NAME-DEFERRED)、メールは登録時に集めない (SPEC-EMAIL-OPTIONAL-MFA)。
 // 旧クライアントが name/email を送ってきたら黙って捨てず 400 にする。
-const signupBeginSchema = z.object({}).strict();
+const signupBeginSchema = z.object({ venueChallengeId: z.string().uuid().optional() }).strict();
 
 /** 名前を入れる前の表示名の出所。画面はこの値のユーザーを名前入力へ送る。 */
 export const DISPLAY_NAME_SOURCE_UNSET = "unset";
@@ -313,11 +313,14 @@ function signupKey(signupId: string): string {
 async function signupBegin(p: Record<string, unknown>, ctx: RequestCtx): Promise<RouteResult> {
   const parsed = signupBeginSchema.safeParse(p);
   if (!parsed.success) throw AppError.badRequest("Passkey sign-up takes no name or email; set your name after signing in");
-  await checkRateLimit(`passkey-signup:${passkeyAnonymousRateLimitScope(ctx)}`, 5, 600);
   // アカウント量産の上限。IP を変えて回す相手には広いまとまり (IPv4 /24・IPv6 /48) で効かせる。
   // 全体で 1 枠にすると 1 人で全員の登録を止められるので、全体は非常止めとして桁を上げる。
   await checkRateLimit(`passkey-signup:wide:${wideRateLimitSubject(ctx.ip)}`, 300, 600);
   await checkRateLimit("passkey-signup:global", 3000, 600);
+  // 会場の Wi-Fi では大勢が同じ接続元になる。会場の確認が済んだ人は、接続元ではなく確認 1 件ごとに数える。
+  const venue = await precheckVenueSignup(parsed.data.venueChallengeId);
+  const subject = venue.kind === "venue" ? `venue:${parsed.data.venueChallengeId?.toLowerCase()}` : passkeyAnonymousRateLimitScope(ctx);
+  await checkRateLimit(`passkey-signup:${subject}`, 5, 600);
 
   const userId = crypto.randomUUID();
   // 認証器のアカウント選択に出る名前。利用者の名前はまだ無いので、ID の先頭で区別できるようにする。

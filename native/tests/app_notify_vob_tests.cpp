@@ -182,6 +182,16 @@ LAPILLI_TEST("サーバーの参加の確認は、確かめられないときに
 	}
 }
 
+LAPILLI_TEST("サーバーの参加の確認は、Discord が答えを待つ 3 秒の手前で諦める") {
+	int timeout_ms = 0;
+	const app::Outbound fetch = [&timeout_ms](const app::OutboundRequest& request) {
+		timeout_ms = request.timeout_ms;
+		return app::OutboundResponse{404, {}, "{}"};
+	};
+	LAPILLI_CHECK(!app::vob::fetch_member(fetch, vob_config(), "123456789012345678"));
+	LAPILLI_CHECK(timeout_ms > 0 && timeout_ms < 3000);
+}
+
 LAPILLI_TEST("/register への応答・トークンの中身・知らせは Node 版と同じ") {
 	const auto now = data().at("now").get<std::int64_t>();
 	for (const auto& sample : data().at("interactions")) {

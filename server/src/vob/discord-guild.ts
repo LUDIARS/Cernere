@@ -6,6 +6,8 @@
  */
 
 const API = "https://discord.com/api/v10";
+/** Discord はコマンドの答えを 3 秒しか待たない。文面を返す時間を残して、照会はその手前で諦める。 */
+const MEMBER_LOOKUP_TIMEOUT_MS = 2_000;
 
 export interface GuildMembership {
   discordUserId: string;
@@ -24,7 +26,7 @@ export async function fetchGuildMember(botToken: string, guildId: string, discor
     method: "GET",
     redirect: "error",
     headers: { Authorization: `Bot ${botToken}` },
-    signal: AbortSignal.timeout(5_000),
+    signal: AbortSignal.timeout(MEMBER_LOOKUP_TIMEOUT_MS),
   });
   if (res.status === 404) return null;
   if (!res.ok) throw new GuildLookupError(`Discord guild member lookup failed (${res.status})`);

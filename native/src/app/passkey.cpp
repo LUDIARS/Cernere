@@ -199,18 +199,6 @@ Json registration_options(AuthDeps &d, const std::string &id, const Json &existi
 	            {"extensions", {{"credProps", true}}},
 	            {"hints", Json::array()}};
 }
-Json signup_begin(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
-	if (!p.is_object() || !p.empty())
-		throw AppError(400, "Passkey sign-up takes no name or email; set your name after signing in");
-	d.sessions.check_rate_limit("passkey-signup:" + core::rate_limit_subject(ctx.ip), 5, 600);
-	d.sessions.check_rate_limit("passkey-signup:wide:" + core::wide_rate_limit_subject(ctx.ip), 300, 600);
-	d.sessions.check_rate_limit("passkey-signup:global", 3000, 600);
-	auto user = random_uuid(), id = random_uuid(), label = "Cernere " + user.substr(0, 8);
-	auto options = registration_options(d, user, Json::array(), label, label);
-	Json pending{{"challenge", options.at("challenge")}, {"userId", user}};
-	d.sessions.redis().set_ex("passkey:signup:" + id, pending.dump(), ttl);
-	return Json{{"signupId", id}, {"options", options}};
-}
 void venue_signup(io::Database &db, const std::string &id, const std::string &user = {}) {
 	// Precheck before GETDEL. At commit, lock the current kiosk and organization too.
 	std::string sql =
@@ -233,6 +221,27 @@ void venue_signup(io::Database &db, const std::string &id, const std::string &us
 	         {place, user});
 	db.query("INSERT INTO access_decisions(id,target_user_id,expected_revision,before_status,after_status,reason_code) "
 	         "VALUES($1,$2,0,'pending','active','venue_registration')", {random_uuid(), user});
+}
+Json signup_begin(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
+	const bool venue = p.is_object() && p.size() == 1 && p.contains("venueChallengeId");
+	if (!p.is_object() || (!p.empty() && !venue))
+		throw AppError(400, "Passkey sign-up takes no name or email; set your name after signing in");
+	d.sessions.check_rate_limit("passkey-signup:wide:" + core::wide_rate_limit_subject(ctx.ip), 300, 600);
+	d.sessions.check_rate_limit("passkey-signup:global", 3000, 600);
+	// 会場の Wi-Fi では大勢が同じ接続元になる。会場の確認が済んだ人は、接続元ではなく確認 1 件ごとに数える。
+	auto subject = core::rate_limit_subject(ctx.ip);
+	if (venue) {
+		const auto ticket = str(p, "venueChallengeId");
+		if (!is_input_uuid(ticket)) throw AppError(400, "venueChallengeId must be a UUID");
+		venue_signup(d.db, ticket);
+		subject = "venue:" + lapilli::text::ascii_lower(ticket);
+	}
+	d.sessions.check_rate_limit("passkey-signup:" + subject, 5, 600);
+	auto user = random_uuid(), id = random_uuid(), label = "Cernere " + user.substr(0, 8);
+	auto options = registration_options(d, user, Json::array(), label, label);
+	Json pending{{"challenge", options.at("challenge")}, {"userId", user}};
+	d.sessions.redis().set_ex("passkey:signup:" + id, pending.dump(), ttl);
+	return Json{{"signupId", id}, {"options", options}};
 }
 bool is_vob_token(const std::string &token) {
 	return token.size() >= 20 && token.size() <= 200 &&

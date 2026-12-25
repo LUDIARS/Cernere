@@ -2107,6 +2107,36 @@ LAPILLI_TEST("schema-export: scoped metadata only, active list and explicit inac
 	LAPILLI_CHECK(get(path, project).status == 401);
 }
 
+LAPILLI_TEST("会場の確認が済んだ人の登録は、同じ接続元からでも確認 1 件ごとに数える") {
+	auto &w = world();
+	const auto user = app::random_uuid(), place = app::random_uuid(), lan = app::random_uuid();
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status) VALUES($1,'crowdadmin','Crowd','admin','active')", {user});
+	w.db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'Crowd','crowd-site',$2)", {place, user});
+	w.db.query("INSERT INTO onsite_kiosks(lan_id,place_id,public_key_pem,lan_url,status) VALUES($1,$2,'unused','https://crowd.test','active')",
+	           {lan, place});
+	const auto begin = [&](const Json &p) {
+		return request(http::verb::post, "/api/auth/passkey/signup-begin", p.dump(), "", "", "", "", "", "192.0.2.77").status;
+	};
+	const auto challenge = [&](const char *verified) {
+		const auto id = app::random_uuid();
+		w.db.query("INSERT INTO venue_registration_challenges(id,nonce_hash,expires_at,verified_at,lan_id,place_id) "
+		           "VALUES($1,$2,now()+interval '5 minutes',CASE WHEN $3='yes' THEN clock_timestamp() END,$4,$5)",
+		           {id, lapilli::crypto::sha256_hex(id), std::string(verified), lan, place});
+		return Json{{"venueChallengeId", id}};
+	};
+	for (int i = 0; i < 5; ++i) LAPILLI_CHECK_EQ(begin(Json::object()), 200);
+	LAPILLI_CHECK_EQ(begin(Json::object()), 429);
+	for (int i = 0; i < 30; ++i) LAPILLI_CHECK_EQ(begin(challenge("yes")), 200);
+	const auto same = challenge("yes");
+	for (int i = 0; i < 5; ++i) LAPILLI_CHECK_EQ(begin(same), 200);
+	LAPILLI_CHECK_EQ(begin(same), 429);
+	// 確認の済んでいない番号・知らない番号では広がらない。
+	LAPILLI_CHECK_EQ(begin(challenge("no")), 422);
+	LAPILLI_CHECK_EQ(begin(Json{{"venueChallengeId", app::random_uuid()}}), 422);
+	LAPILLI_CHECK_EQ(begin(Json{{"venueChallengeId", "x"}}), 400);
+	w.db.query("DELETE FROM onsite_kiosks WHERE lan_id=$1", {lan});
+}
+
 LAPILLI_TEST("composite/allowed-origins: active projects only, and whether a device proof is possible") {
 	auto &w = world();
 	w.db.query(R"(INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition,is_active)
