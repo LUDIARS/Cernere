@@ -12,6 +12,7 @@
 #include <boost/asio/steady_timer.hpp>
 
 #include "app/session_registry.hpp"
+#include "app/ws_chain_link.hpp"
 #include "app/ws_channel.hpp"
 #include "core/ws_protocol.hpp"
 
@@ -51,6 +52,10 @@ private:
 
 	void handle_module_request(const core::ws::ClientMessage& msg);
 	void handle_relay(const core::ws::ClientMessage& msg);
+	/** チェーンの続きの読み取りと取り消し。ほかの知らないメッセージは読み飛ばす。 */
+	void handle_chain(const std::string& text);
+	/** チェーンの答えと続きを並べる。届ける直前にセッションを再検証し、確かめられなければ接続を切る (画面は読み直せる)。 */
+	void deliver_chain(std::string message);
 	/**
 	 * 連携しているアカウントのセッションも同じ利用者として届ける (account-federation §3)。
 	 * Node 版 (handler.ts) と同じく subject は serviceSubjectId、宛先は accountIdsForSubjectOrUser:
@@ -64,6 +69,7 @@ private:
 	boost::asio::steady_timer guest_timer_;
 	// 開いた後は変えない。guest_source だけは worker の待ち行列の中で返す。
 	Identity id_;
+	std::unique_ptr<chain::ScreenLink> chains_; // 最初に使ったときに作る (処理待ち行列の中だけで触る)
 };
 
 } // namespace cr::app::front

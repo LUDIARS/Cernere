@@ -80,6 +80,7 @@ void SessionRegistry::close_user(const std::string& user_id, const std::string& 
 		sinks = sinks_for_user_locked(user_id);
 	}
 	for (auto& s : sinks) s->close(1008, reason);
+	if (user_closed_) user_closed_(user_id);
 }
 
 bool SessionRegistry::relay(const std::string& from_session, const std::string& from_user,

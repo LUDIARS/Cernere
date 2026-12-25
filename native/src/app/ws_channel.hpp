@@ -68,6 +68,8 @@ protected:
 
 	/** 送信 (どのスレッドからでも。並べた順に書く)。閉じた後・close_with の後は捨てる。 */
 	void send(const Json& message);
+	/** 組み立て済みの JSON を、そのまま送る。 */
+	void send_text(std::string message);
 
 	/** タイマーの strand の上で動かす (タイマーの設定など)。 */
 	void on_strand(std::function<void()> fn);

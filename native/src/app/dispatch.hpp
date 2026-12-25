@@ -50,7 +50,28 @@ public:
 	Json dispatch(const std::string& user_id, const std::string& session_id, const std::string& module,
 	              const std::string& action, const Json& payload, const std::string& proof = {});
 
+	/** HTTP で始める操作。/auth WS のセッションの代わりに、検証済みの access token が利用者を示す。 */
+	struct HttpCall {
+		const std::string& user_id;
+		const std::string& binding; // 操作の証明と監査が使う、token の見分け (token そのものではない)
+		const std::string& module;
+		const std::string& action;
+		const Json& payload;
+	};
+	/** dispatch と同じ確かめ (回数の上限・許可待ち・操作の証明)。通らなければ、監査に残して AppError。 */
+	void authorize(const HttpCall& call, const std::string& proof);
+	/** authorize を通った操作の結果を、監査に残す。 */
+	void record(const HttpCall& call, const std::optional<std::string>& error);
+	/** 確かめを通った後の、操作ごとの権限の確かめに渡すもの。 */
+	[[nodiscard]] CommandContext context(const std::string& user_id, const std::string& session_id) {
+		return {user_id, session_id, db_, sessions_, config_, projects_, presence_};
+	}
+
 private:
+	/** 許可待ちの利用者に許した操作か。 */
+	void require_approved(const std::string& user_id, const std::string& module, const std::string& action, const Json& payload);
+	void require_proof(const std::string& user_id, const std::string& binding, const std::string& module, const std::string& action, const Json& payload,
+	                   const std::string& proof);
 	[[nodiscard]] bool implements(const std::string& module, const std::string& action) const;
 	Json execute(CommandContext& ctx, const std::string& module, const std::string& action, const Json& payload);
 	void write_operation_log(const std::string& user_id, const std::string& session_id, const std::string& method,

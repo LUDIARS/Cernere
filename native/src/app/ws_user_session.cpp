@@ -108,6 +108,7 @@ bool WsSession::session_is_active() {
 }
 
 void WsSession::on_close_task() {
+	chains_.reset();
 	if (id_.guest_source) {
 		server_->guests.release(*id_.guest_source);
 		id_.guest_source.reset();
@@ -165,8 +166,28 @@ void WsSession::handle_text(const std::string& text) {
 	case Type::relay:
 		return handle_relay(*msg);
 	case Type::unknown:
-		return;
+		return handle_chain(text);
 	}
+}
+
+void WsSession::handle_chain(const std::string& text) {
+	if (server_->deps.chains == nullptr) return;
+	if (!chains_) {
+		chains_ = std::make_unique<chain::ScreenLink>(*server_->deps.chains, id_.user_id, [weak = weak_from_this()](std::string message) {
+			if (const auto self = weak.lock()) std::static_pointer_cast<WsSession>(self)->deliver_chain(std::move(message));
+		});
+	}
+	if (!chains_->handle(text)) close(1008, "Unknown chain message");
+}
+
+void WsSession::deliver_chain(std::string message) {
+	enqueue([self = self_as<WsSession>(), message = std::move(message)]() mutable {
+		try {
+			if (!self->closed_.load() && self->session_is_active()) self->send_text(std::move(message));
+		} catch (const std::exception&) {
+			self->close(1011, "Session could not be verified");
+		}
+	}, false);
 }
 
 void WsSession::handle_guest_auth(const core::ws::ClientMessage& msg) {

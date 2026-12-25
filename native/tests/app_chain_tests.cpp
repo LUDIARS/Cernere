@@ -4,7 +4,10 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <latch>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -12,6 +15,7 @@
 
 #include "app/chain_desk.hpp"
 #include "app/chain_lines.hpp"
+#include "app/work_pool.hpp"
 #include "lapilli/test/check.hpp"
 #include "portus/chain_json.hpp"
 
@@ -87,7 +91,196 @@ Run run(const LineCommand& command, const Pipe& input) {
 	return out;
 }
 
+/** 書き込みを覚える保存先。failing の間は書けない。 */
+class MemoryStore final : public app::chain::Store {
+public:
+	std::atomic<bool> failing = false;
+	void save(const portus::ChainRecord& record) override {
+		if (failing) throw std::runtime_error("no storage");
+		const std::lock_guard lock(mutex_);
+		records_[record.key] = portus::to_json(record).dump();
+	}
+	void forget(const portus::ChainKey& key) override {
+		const std::lock_guard lock(mutex_);
+		records_.erase(key);
+	}
+	std::vector<portus::ChainRecord> load() override {
+		if (failing) throw std::runtime_error("no storage");
+		std::vector<portus::ChainRecord> out;
+		const std::lock_guard lock(mutex_);
+		for (const auto& [key, text] : records_) out.push_back(portus::parse_chain_record(portus::Json::parse(text)).value.value());
+		return out;
+	}
+	/** 保存された、その段の状態。 */
+	std::string status(const std::string& name) {
+		for (const auto& record : load()) {
+			for (const auto& row : record.envelope.trace) {
+				if (row.name == name) return portus::to_string(row.status);
+			}
+		}
+		return "(none)";
+	}
+
+private:
+	std::mutex mutex_;
+	std::map<portus::ChainKey, std::string> records_;
+};
+
+const portus::ChainPeer screen{"browser", "user-1"};
+const portus::ChainKey screen_key{"browser", chain_id, "1"};
+
+portus::ChainOperation durable_operation() {
+	portus::ChainOperation operation;
+	operation.operation = 7;
+	operation.root_name = "sample-run";
+	operation.timeout_ms = 60'000;
+	operation.durable = true;
+	return operation;
+}
+
+/** 1 回の要求。答えが来るまで待てる。受付より先に消えてもよいように、届いた答えは共有で持つ。 */
+class Ask {
+public:
+	portus::ChainAdmission begin(app::chain::Desk& desk, const portus::ChainOperation& operation, const std::string& alone = {}, const std::string& chain = chain_id) {
+		portus::ChainDestination to;
+		to.connection = desk.connect({.send = [inbox = inbox_](const portus::ChainOutgoing& frame) {
+			                              const std::lock_guard lock(inbox->mutex);
+			                              inbox->frames.push_back(frame);
+			                              inbox->arrived.notify_all();
+		                              },
+		                              .once = true});
+		to.request_id = 1;
+		to.encoding = portus::ChainEncoding::json;
+		to.answer_only = true;
+		portus::ChainContext context;
+		context.chain = chain;
+		return desk.accept(screen, operation, context, portus::chain_request_digest(operation.operation, 1, portus::Json::object()), to, alone);
+	}
+	portus::ChainOutgoing answer() {
+		std::unique_lock lock(inbox_->mutex);
+		LAPILLI_CHECK(inbox_->arrived.wait_for(lock, std::chrono::seconds(5), [this] { return !inbox_->frames.empty(); }));
+		return inbox_->frames.front();
+	}
+
+private:
+	struct Inbox {
+		std::mutex mutex;
+		std::condition_variable arrived;
+		std::vector<portus::ChainOutgoing> frames;
+	};
+	std::shared_ptr<Inbox> inbox_ = std::make_shared<Inbox>();
+};
+const auto no_reason = [](const std::exception&) { return core::StepFailure{"internal"}; };
+
 } // namespace
+
+LAPILLI_TEST("残す操作は、段の始まりを保存してから外に触れ、保存した所までを答える") {
+	MemoryStore store;
+	app::chain::Desk desk({.store = &store});
+	Ask early;
+	LAPILLI_CHECK(early.begin(desk, durable_operation()).error == portus::ChainError::unavailable); // 前の記録を読むまでは断る
+	LAPILLI_CHECK(!desk.stores());
+	desk.restore([](std::uint16_t, std::uint16_t) { return nullptr; });
+	LAPILLI_CHECK(desk.stores());
+	Ask ask;
+	LAPILLI_CHECK(ask.begin(desk, durable_operation()).kind == portus::ChainAdmission::Kind::started);
+	desk.perform(screen_key, [&store](core::Steps& steps) {
+		core::StepSequence stages(steps, steps.root(), {"charge"});
+		stages.next();
+		LAPILLI_CHECK_EQ(store.status("charge"), std::string("running"));
+		stages.finish(std::nullopt, core::StepEffect::committed);
+		return Json{{"ok", true}};
+	}, no_reason);
+	LAPILLI_CHECK(!ask.answer().error);
+	LAPILLI_CHECK_EQ(store.status("sample-run"), std::string("succeeded"));
+}
+
+LAPILLI_TEST("受付を保存できなければ、仕事を動かさずに unavailable を返す") {
+	MemoryStore store;
+	app::chain::Desk desk({.store = &store});
+	desk.restore([](std::uint16_t, std::uint16_t) { return nullptr; });
+	store.failing = true;
+	Ask ask;
+	LAPILLI_CHECK(ask.begin(desk, durable_operation()).kind == portus::ChainAdmission::Kind::started);
+	LAPILLI_CHECK(ask.answer().error == portus::ChainError::unavailable);
+	store.failing = false; // 後から書けるようになっても、断ったと答えた仕事は動かさない
+	bool ran = false;
+	bool stopped = false;
+	try {
+		desk.perform(screen_key, [&ran](core::Steps&) {
+			ran = true;
+			return Json::object();
+		}, no_reason);
+	} catch (const core::StepStopped&) {
+		stopped = true;
+	}
+	LAPILLI_CHECK(stopped && !ran);
+}
+
+LAPILLI_TEST("同じ名前の仕事は、前の仕事が終わるまで断る") {
+	MemoryStore store;
+	app::chain::Desk desk({.store = &store});
+	desk.restore([](std::uint16_t, std::uint16_t) { return nullptr; });
+	const std::string second = "3f0e1c52-7b1d-4a55-9c1e-2a7f0a6d9b11";
+	Ask one, two, three;
+	LAPILLI_CHECK(one.begin(desk, durable_operation(), "person-1").kind == portus::ChainAdmission::Kind::started);
+	LAPILLI_CHECK(two.begin(desk, durable_operation(), "person-1", second).error == portus::ChainError::busy);
+	desk.perform(screen_key, [](core::Steps&) { return Json::object(); }, no_reason);
+	LAPILLI_CHECK(three.begin(desk, durable_operation(), "person-1", second).kind == portus::ChainAdmission::Kind::started);
+}
+
+LAPILLI_TEST("閉じた受付は、途中の仕事に次の段を始めさせず、途中のまま残す") {
+	MemoryStore store;
+	{
+		app::chain::Desk desk({.store = &store});
+		desk.restore([](std::uint16_t, std::uint16_t) { return nullptr; });
+		Ask ask;
+		ask.begin(desk, durable_operation());
+		try {
+			desk.perform(screen_key, [&desk](core::Steps& steps) {
+				core::StepSequence stages(steps, steps.root(), {"first", "second"});
+				stages.next();
+				desk.close();
+				stages.next();
+				return Json::object();
+			}, no_reason);
+			LAPILLI_CHECK(false);
+		} catch (const core::StepStopped&) {
+		}
+	}
+	LAPILLI_CHECK_EQ(store.status("first"), std::string("succeeded"));
+	LAPILLI_CHECK_EQ(store.status("sample-run"), std::string("running"));
+	const auto operation = durable_operation();
+	app::chain::Desk next({.store = &store});
+	next.restore([&operation](std::uint16_t, std::uint16_t) { return &operation; });
+	LAPILLI_CHECK(next.state(screen_key) == portus::ChainState::failed);
+}
+
+LAPILLI_TEST("並べた仕事は全部終えてから戻り、最初の失敗を知らせる") {
+	app::WorkPool pool(3);
+	std::atomic<int> done = 0;
+	std::vector<std::function<void()>> jobs;
+	for (int i = 0; i < 20; ++i) {
+		jobs.emplace_back([&done, i] {
+			++done;
+			if (i == 4) throw std::runtime_error("four");
+		});
+	}
+	std::string failure;
+	std::latch finished{1};
+	// pool の仕事の中から呼んでも止まらない。
+	pool.post([&] {
+		try {
+			pool.run_all(jobs, jobs.size());
+		} catch (const std::exception& error) {
+			failure = error.what();
+		}
+		finished.count_down();
+	});
+	finished.wait();
+	LAPILLI_CHECK_EQ(done.load(), 20);
+	LAPILLI_CHECK_EQ(failure, std::string("four"));
+}
 
 LAPILLI_TEST("すぐ終わる仕事は、段の結果と data を 1 行で返す") {
 	Pipe input;

@@ -26,6 +26,10 @@
 #include "app/session_store.hpp"
 #include "core/guest_slots.hpp"
 
+namespace cr::app::chain {
+class Service;
+}
+
 namespace cr::app {
 
 struct ServerLimits {
@@ -63,6 +67,8 @@ struct ServerDeps {
 	External* external = nullptr;
 	/** GLab の GitHub 組織への口。未設定なら webhook は 503。 */
 	glab::Runtime* glab = nullptr;
+	/** 画面から始めるチェーン。無ければ、その経路は 404。 */
+	chain::Service* chains = nullptr;
 };
 
 class WsServer {

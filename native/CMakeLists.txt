@@ -125,6 +125,8 @@ cr_boundary_target(cr_io)
 add_library(cr_app STATIC
   src/app/chain_desk.cpp
   src/app/chain_lines.cpp
+  src/app/chain_service.cpp
+  src/app/chain_store.cpp
   src/app/config.cpp
   src/app/logging.cpp
   src/app/user_session.cpp
@@ -163,6 +165,7 @@ add_library(cr_app STATIC
   src/app/preflight.cpp
   src/app/site_data.cpp
   src/app/vob.cpp
+  src/app/work_pool.cpp
   src/app/workload.cpp
   src/app/workload_listener.cpp
   src/app/vob_settings.cpp
@@ -182,12 +185,13 @@ add_library(cr_app STATIC
   src/app/http_reply.cpp
   src/app/http_routes.cpp
   src/app/http_upgrade.cpp
+  src/app/ws_chain_link.cpp
   src/app/ws_channel.cpp
   src/app/ws_inbox.cpp
   src/app/ws_project_session.cpp
   src/app/ws_server.cpp
   src/app/ws_user_session.cpp)
-target_link_libraries(cr_app PUBLIC cr_io Lapilli::net PRIVATE portus::portus)
+target_link_libraries(cr_app PUBLIC cr_io Lapilli::net portus::portus)
 cr_target(cr_app)
 
 add_library(cr_outbound STATIC src/app/outbound.cpp)
@@ -221,7 +225,6 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
     cr_target(${name}_tests)
     add_test(NAME cernere.${name}_tests COMMAND ${name}_tests)
   endforeach()
-  target_link_libraries(app_chain_tests PRIVATE portus::portus)
   # 実際の Redis / Postgres を使うテスト。CR_TEST_REDIS_URL / CR_TEST_DATABASE_URL が無ければ skip (77)。
   foreach(name live_redis live_pg live_ws live_http live_oidc live_external live_glab live_notify_vob live_operator live_site_data live_parity live_workload)
     add_executable(${name}_tests tests/${name}_tests.cpp)
