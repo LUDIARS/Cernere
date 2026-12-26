@@ -14,6 +14,8 @@ status: implemented
 ほかの二つの WebSocket を含む型の全体は [ws-protocol.md](ws-protocol.md)、接続の登録簿と管理画面への見え方は
 [project-connection-registry.md](../feature/project-connection-registry.md) にある。
 
+ここの操作は、[サービス間の接続](service-link.md#service-linkcommand)からも同じ結果で頼める。新しく組み込むサービスはそちらを使う。
+
 どの操作も `単発` で、答えは要求ごとに一つだけ返る。外のサービスを待つのは `enterprise-session.login` の鍵の取り直しだけである。
 
 ## 接続

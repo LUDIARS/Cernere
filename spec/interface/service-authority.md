@@ -15,7 +15,7 @@ status: implemented
   [大きな本文の受け渡し](../feature/composite-bounded-upload.md)、[本人の情報](../feature/composite-scoped-identity.md)
 
 口はすべて `POST /api/auth/service/<動作>` で、`単発`。データベースと Redis と署名の検証だけで答え、外のサービスは待たない。
-共通の拒否は [README](./README.md#共通の拒否) にある。
+共通の拒否は [README](./README.md#共通の拒否) にある。どの口も、[サービス間の接続](service-link.md#service-linkcommand)からも同じ結果で頼める。
 
 実装: `native/src/app/service.cpp` (本人の情報は `native/src/app/identity.cpp` も使う)
 

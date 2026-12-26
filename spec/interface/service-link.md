@@ -9,18 +9,21 @@ status: implemented
 # サービス間の接続の API
 
 サービスどうしが直につながるときに、相手がだれかを確かめるための口を定める。Cernere は、サービスの公開鍵と、つないでよい組の
-登録を持ち、各サービスへ、相手の一覧と、ほかのサービスを呼ぶための短い資格を渡す。
+登録を持ち、各サービスへ、相手の一覧と、ほかのサービスを呼ぶための短い資格を渡す。サービスが自分の資格で呼ぶ Cernere の操作も、
+同じ接続で受ける。
 
 運び方は AIFormat の [サービス間 transport](https://github.com/LUDIARS/AIFormat/blob/main/protocol/service-transport.md)
 (共通の実装は LUDIARS/Celeritas) に従う。受ける側の確かめ方は、Portus の `ServiceTrust` と `ServiceSession` に実装がある。
 
-実装: `native/src/wire/service_link.cpp`、`native/src/wire/service_book.cpp`、`native/src/app/service_keys.cpp`
+実装: `native/src/wire/service_link.cpp`、`native/src/wire/service_book.cpp`、`native/src/wire/service_commands.cpp`、
+`native/src/app/service_keys.cpp`
 
 | 名前 | 口 | 答え方 | `waitMs` / `timeoutMs` | 副作用 | 使う相手 |
 |---|---|---|---|---|---|
 | [service-link.session.open](#service-linksessionopen) | `0x0501` | 単発 | 5000 / - | あり | 鍵を登録したサービス |
 | [service-link.credential.issue](#service-linkcredentialissue) | `0x0502` | 単発 | 1000 / - | なし | 同上 |
 | [service-link.register.wait](#service-linkregisterwait) | `0x0503` | 単発 | 11000 / - | なし | 同上 |
+| [service-link.command](#service-linkcommand) | `0x0504` | 単発 | 30000 / - | 操作による | 同上 |
 | [service-link.key.register](#service-linkkeyregister) | `/auth` の `service_link.register_key` | 単発 | 1000 / - | あり | `browser` |
 | [service-link.key.revoke](#service-linkkeyrevoke) | `/auth` の `service_link.revoke_key` | 単発 | 1000 / - | あり | `browser` |
 | [service-link.pair.allow](#service-linkpairallow) | `/auth` の `service_link.allow` | 単発 | 1000 / - | あり | `browser` |
@@ -154,6 +157,8 @@ options.verify = [&](const celeritas::Credentials& c) -> std::optional<celeritas
 | `0x0506` | `SESSION_BUSY` | 1 | 接続ごとの要求の上限 | 時間を置く |
 | `0x0507` | `SESSION_UNAVAILABLE` | 1 | 登録を 5 秒より長く読めていない | 時間を置いて開き直す |
 
+| `0x0508` | `SESSION_COMMAND_FAILED` | 操作による | `service-link.command` で動かした操作が失敗した | 診断の `code` で分ける |
+
 内部の失敗でも `SESSION_UNAVAILABLE` を返し、そのときの `retryable` は 0 とする。
 
 ## セッション
@@ -228,6 +233,54 @@ options.verify = [&](const celeritas::Credentials& c) -> std::optional<celeritas
 | 今の版。何も変わらない | 10 秒ほどで空の map |
 | 古い版 | すぐに今の一覧 |
 | 登録を読めない間 | `SESSION_UNAVAILABLE`、`retryable` は 1 |
+
+### service-link.command
+
+サービスが自分の資格で呼ぶ操作を動かす。処理は今の口と同じものを使うので、許可も、副作用も、結果も同じになる。
+
+| 項目 | 内容 |
+|---|---|
+| 口 | `0x0504` |
+| 認証と認可 | `serviceAuth` は Cernere 宛ての資格。登録が今も有効で、世代が同じことを、要求ごとに DB で確かめる。その後の許可は、各操作の定義に従う |
+| 副作用 | 各操作の定義に従う |
+
+| 要求 | 型 | 必須 | 値域 |
+|---|---|---|---|
+| `module`、`action` | 文字列 | 必須 | 下の表の名前。256 文字まで |
+| `payload` | 文字列 | 任意 | 操作の入力を書いた JSON。省くと `{}` |
+
+| `module` | `action` | 定義 |
+|---|---|---|
+| `managed_project`、`profile`、`managed_relay`、`enterprise`、`voluptas_survey` など | `/ws/project` の `action` | [ws-project.md](ws-project.md)。`payload` も同じ |
+| `service` | `POST /api/auth/service/<action>` の最後の部分 | [service-authority.md](service-authority.md)。`payload` は HTTP の本文 |
+| `identity` | `roster`、`passkey-export`、`face-consents`、`face-revocations`、`face-consent/policy` | [identity-data.md](identity-data.md)。`payload` は query の項目で、値はすべて文字列 |
+| `identity` | `face-consent/revoke` | 同上。`payload` は HTTP の本文 |
+
+応答は `result` だけで、操作の答えを書いた JSON の文字列。`payload` と `result` を文字列で運ぶのは、利用者のデータに小数があり、
+CBOR の規則では表せないからである。答えが 1000000 bytes を超えたら断る。
+
+失敗は `SESSION_COMMAND_FAILED` で、診断に `code` を持つ map が一つ入る。値は `/ws/project` の
+[`error.code`](ws-protocol.md) と同じ。`retryable` も同じ意味で、副作用が起きていないことを保証しない。
+
+| 診断の `code` | 条件 | 復旧 |
+|---|---|---|
+| `unknown_command`、`not_found` | 知らない操作。対象が無いときの `not_found` もある | 名前を直す |
+| `invalid_request` | `payload` が JSON でない、または入力の形が違う | 要求を直す |
+| `unauthenticated` | 登録が止められた、世代が変わった、または渡した利用者のセッションが無効 | セッションを開き直す。続くなら利用者に入り直してもらう |
+| `forbidden` | 登録の宣言に、その操作の許可が無い | 管理者が宣言を足す |
+| `too_large` | 答えが大きすぎる。書き込みなら、済んでいる | 範囲を絞る |
+| `unavailable` | DB か Redis の障害 | 時間を置く。書き込みは、結果を読み直してから決める |
+
+- 同時に動かすのは 6 つまでで、残りは順に待つ。先に頼んだものが先に終わるとは限らないので、順が要るときは答えを待ってから次を出す。
+- 接続が切れても、受けた操作は止めない。
+- 利用者が自分で呼ぶ口 (`face-consent/status` など) は、ここからは呼べない。
+
+| 入力 | 期待結果 |
+|---|---|
+| `/ws/project` で通る要求 | 同じ値の `result` |
+| `/ws/project` で断られる要求 | 同じ `code` と `retryable` と文言 |
+| scope の無いサービスの `identity` / `roster` | `forbidden` |
+| ほかのサービス宛ての資格 | `SESSION_UNAUTHENTICATED`。操作は動かない |
 
 ## 登録と失効
 

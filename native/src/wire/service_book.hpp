@@ -22,6 +22,7 @@ namespace cr::wire {
 inline constexpr const char* own_service = "cernere";
 
 struct LinkedService {
+	std::string project_key, client_id;
 	std::int64_t generation = 0; // client secret を入れ替えるたびに上がる
 	std::vector<std::string> keys;
 	std::vector<std::string> scopes;

@@ -14,6 +14,7 @@ status: implemented
 
 - すべて `単発` で、データベースだけで答える。応答は `Cache-Control: no-store`。
 - 共通の拒否は [README](./README.md#共通の拒否) にある。回数の上限はどの口にも無い。
+- project の token で呼べる口は、[サービス間の接続](service-link.md#service-linkcommand)からも同じ結果で頼める。
 - `facilityId` は組織の ID (UUID)。日時は ISO 8601 の文字列で、数値 (エポックからのミリ秒) ではない。
 
 実装: `native/src/app/identity.cpp`
