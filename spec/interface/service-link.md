@@ -34,7 +34,6 @@ status: implemented
 | [service-link.list](#service-linklist) | `/auth` の `service_link.list` | 単発 | 1000 / - | なし | `browser` |
 
 番号は AIFormat の [台帳](https://github.com/LUDIARS/AIFormat/blob/main/protocol/README.md#番号の割り当て)に従う。
-操作の `0x0505` 〜 `0x0508` と、error の `0x0509`、`0x050a` は、台帳へ登録するまでの仮の割り当てである。
 
 ## 待受
 
