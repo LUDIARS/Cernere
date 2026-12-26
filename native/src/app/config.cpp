@@ -235,9 +235,14 @@ std::optional<WorkloadTls> read_workload_tls(const core::EnvSource& env, int lis
 std::optional<ServiceLinkConfig> read_service_link(const core::EnvSource& env, int listen_port, const std::optional<WorkloadTls>& workload) {
 	ServiceLinkConfig out{.private_key_pem = read_pem(env, "CERNERE_SERVICE_LINK_KEY"), .port = {}};
 	const auto port = lapilli::text::js_trim(env("CERNERE_SERVICE_LINK_PORT").value_or(""));
+	out.host = lapilli::text::js_trim(env("CERNERE_SERVICE_LINK_HOST").value_or(""));
+	if (!out.host.empty() && port.empty()) throw core::ConfigError("CERNERE_SERVICE_LINK_HOST requires CERNERE_SERVICE_LINK_PORT");
 	if (out.private_key_pem.empty()) {
 		if (!port.empty()) throw core::ConfigError("CERNERE_SERVICE_LINK_PORT requires CERNERE_SERVICE_LINK_KEY");
 		return std::nullopt;
+	}
+	if (!out.host.empty() && !core::is_internal_ip(out.host)) {
+		throw core::ConfigError("CERNERE_SERVICE_LINK_HOST must be one loopback, private or tailnet IP address");
 	}
 	if (port.empty()) return out;
 	out.port = read_port(port, "CERNERE_SERVICE_LINK_PORT");

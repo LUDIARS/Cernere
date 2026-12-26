@@ -17,6 +17,7 @@
 
 コンテナはホストのネットワークを使い、呼び出した利用者の権限で動く。書けるのは記録のフォルダだけ
 (`--read-only`・`--cap-drop ALL`・`no-new-privileges`)。秘密の値はコマンドの引数に出さない。
+サービス間の接続を開くときだけ、同じ機械のサービスとつなぐ口のフォルダも書ける (§4)。
 
 ## 2. 切り替え
 
@@ -46,7 +47,7 @@
    壊れている・コミットが違う・CPU の種類が違うときは、読み込まずに止まる。最後に出た `CERNERE_IMAGE=sha256:…` を控え、
    以後は名前ではなくこの ID を使う (名前は次の読み込みで付け替わる)。前に使った image は、戻すときのために消さない。
    本番が arm64 なら、いまの x64 の image は使えない。CI の `container` を `ubuntu-24.04-arm` でも動かすように足す。
-3. **本番の設定で点検する。** 動いている Node 版はそのままで、何も書かず、待ち受けもしない。
+3. **本番の設定で点検する。** 動いている Node 版はそのままで、DB にも Redis にも書かず、要求も受けない。
    Excubitor が `cernere` に渡すのと同じ環境変数で流す。
    ```sh
    CERNERE_IMAGE=<ID> sh native/deploy/cernere-container.sh check
@@ -116,8 +117,17 @@ catalog の `command` を `node --run start:server` に戻して deploy する�
 | 鍵 | `CERNERE_SECRET_KEY` `CERNERE_PASETO_*` `CERNERE_OIDC_*` `CERNERE_AUTH_SESSION_KEY*` `CERNERE_RECOVERY_CODE_KEY*` | その機能が止まる。違う値だと、保存済みの値を読めない |
 | 外部 | `GITHUB_*` `GOOGLE_*` `DISCORD_*` `CERNERE_DISCORD_ALERT_BOT_TOKEN` `CERNERE_GLAB_*` | その連携だけ使えない |
 | workload | `CERNERE_TLS_CERT_FILE` `CERNERE_TLS_KEY_FILE` `CERNERE_WORKLOAD_TLS_PORT` | 3 つとも無ければ待ち受けない。一部だけなら起動しない |
-| サービス間の接続 | `CERNERE_SERVICE_LINK_KEY` `CERNERE_SERVICE_LINK_PORT` | 受け口を開かない。Node 版には無い |
+| サービス間の接続 | `CERNERE_SERVICE_LINK_KEY` `CERNERE_SERVICE_LINK_PORT` `CERNERE_SERVICE_LINK_HOST` | 受け口を開かない。Node 版には無い |
 | 切り替えで足す | `CERNERE_IMAGE` | 起動しない |
+
+サービス間の接続 ([service-link.md](../../spec/interface/service-link.md#待受)) を開くとき:
+
+- 切り替えとは別の日にする。鍵を足す前に、足した設定で `check` を流し、`ok    service link: opens on …` が出ることを見る。
+- 同じ機械のサービスとつなぐ口は、`XDG_RUNTIME_DIR` があればその下の `celeritas`、無ければ `/tmp/celeritas-<uid>` に出来る。
+  つなぐサービスは、Cernere を起動する利用者と同じ利用者で、同じ `XDG_RUNTIME_DIR` で動かす。違うと、互いに見つけられない。
+  揃えられないサービスは、`CERNERE_SERVICE_LINK_PORT` の口へつなぐ。
+- `XDG_RUNTIME_DIR` のフォルダは、その利用者のログインが全部終わると消えることがある。常駐させる利用者では、消えないようにしておく
+  (`loginctl enable-linger`) か、Cernere とつなぐサービスの両方で `XDG_RUNTIME_DIR` を外す。
 
 Node 版との違い:
 

@@ -94,12 +94,12 @@ LAPILLI_TEST("サービス間の接続の設定: 鍵が無ければ開かず、p
 		};
 		try {
 			const auto link = app::read_service_link(env, 8080, app::WorkloadTls{"cert", "key", 8443});
-			return link ? link->private_key_pem + "|" + std::to_string(link->port.value_or(0)) : std::string("closed");
+			return link ? link->private_key_pem + "|" + std::to_string(link->port.value_or(0)) + (link->host.empty() ? "" : "|" + link->host) : std::string("closed");
 		} catch (const core::ConfigError& e) {
 			return std::string(e.what());
 		}
 	};
-	const std::string key = "CERNERE_SERVICE_LINK_KEY", port = "CERNERE_SERVICE_LINK_PORT";
+	const std::string key = "CERNERE_SERVICE_LINK_KEY", port = "CERNERE_SERVICE_LINK_PORT", host = "CERNERE_SERVICE_LINK_HOST";
 	LAPILLI_CHECK_EQ(read({}), std::string("closed"));
 	LAPILLI_CHECK_EQ(read({{key, " "}, {port, ""}}), std::string("closed"));
 	LAPILLI_CHECK_EQ(read({{key, "a\\nb\\n"}}), std::string("a\nb|0"));
@@ -108,5 +108,12 @@ LAPILLI_TEST("サービス間の接続の設定: 鍵が無ければ開かず、p
 	LAPILLI_CHECK_EQ(read({{key, "a"}, {port, "70000"}}), std::string("CERNERE_SERVICE_LINK_PORT must be an integer port between 1 and 65535"));
 	for (const std::string taken : {"8080", "8443"}) {
 		LAPILLI_CHECK_EQ(read({{key, "a"}, {port, taken}}), std::string("CERNERE_SERVICE_LINK_PORT must differ from the other listeners"));
+	}
+	LAPILLI_CHECK_EQ(read({{key, "a"}, {host, "127.0.0.1"}}), std::string("CERNERE_SERVICE_LINK_HOST requires CERNERE_SERVICE_LINK_PORT"));
+	for (const std::string inside : {"127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.254", "192.168.0.9", "100.64.0.1", "100.127.255.254", "::1", "fd7a:115c:a1e0::1"}) {
+		LAPILLI_CHECK_EQ(read({{key, "a"}, {port, "9000"}, {host, " " + inside + " "}}), "a|9000|" + inside);
+	}
+	for (const std::string outside : {"0.0.0.0", "::", "203.0.113.5", "172.32.0.1", "100.63.0.1", "100.128.0.1", "192.169.0.1", "2001:db8::1", "::ffff:10.0.0.1", "localhost", "10.0.0.1,10.0.0.2", "10.0.0"}) {
+		LAPILLI_CHECK_EQ(read({{key, "a"}, {port, "9000"}, {host, outside}}), std::string("CERNERE_SERVICE_LINK_HOST must be one loopback, private or tailnet IP address"));
 	}
 }

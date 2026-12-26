@@ -42,11 +42,17 @@ status: implemented
 | 経路 | 開く条件 | 名前 |
 |---|---|---|
 | 同じ PC (共有メモリ) | 鍵を設定したとき | `cernere` |
-| 別の PC (wss) | さらに `CERNERE_SERVICE_LINK_PORT` を設定したとき | 設定した port。`LISTEN_HOST` の先頭のアドレスで受ける |
+| 別の PC (wss) | さらに `CERNERE_SERVICE_LINK_PORT` を設定したとき | 設定した port。アドレスは `CERNERE_SERVICE_LINK_HOST`、無ければ `LISTEN_HOST` の先頭 |
 
 - 接続は TLS 1.3 の相互認証で確かめる。示した鍵が登録に無い相手とは、つながらない。TLS を終端する中継を通さない。
 - 起動の記録に、Cernere 自身の鍵の指紋を出す。各サービスは、この指紋を設定で受け取る。
-- 鍵が読めない、PASETO の署名鍵が無い、port がほかの待受と重なるときは、起動しない。
+- `CERNERE_SERVICE_LINK_HOST` に書けるのは、loopback、私設の網、tailnet (`100.64.0.0/10`) のアドレス一つだけ。
+  全部のアドレス (`0.0.0.0`、`::`) と、インターネットのアドレスは断る。
+- 同じ PC の口は、OS の利用者ごとのフォルダに出来る。Linux では、`XDG_RUNTIME_DIR` があればその下の `celeritas`、無ければ
+  `/tmp/celeritas-<uid>`。つなぐサービスは、同じ利用者、同じ `XDG_RUNTIME_DIR` で動かす。コンテナで動かすときも同じ場所に出来る
+  ([CUTOVER.md](../../native/deploy/CUTOVER.md#4-設定))。
+- 鍵が読めない、PASETO の署名鍵が無い、port がほかの待受と重なる、口を開けないときは、起動しない。
+  [`cernere-server --check`](admin-cli.md#servercheck) で、前もって確かめられる。
 
 ## 鍵と名前
 

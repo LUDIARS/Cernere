@@ -29,14 +29,16 @@ struct WorkloadTls {
 /** 3 つとも無ければ nullopt。一部だけ・不正なポート・ふつうの待受と同じポートは ConfigError。 */
 std::optional<WorkloadTls> read_workload_tls(const core::EnvSource& env, int listen_port);
 
-/** サービス間の接続の受け口 (CERNERE_SERVICE_LINK_KEY・CERNERE_SERVICE_LINK_PORT)。 */
+/** サービス間の接続の受け口 (CERNERE_SERVICE_LINK_KEY・_PORT・_HOST)。 */
 struct ServiceLinkConfig {
 	/** 自分の鍵 (Ed25519、PEM)。秘匿値。 */
 	std::string private_key_pem;
 	/** 別の PC から受ける port。無ければ同じ PC からだけ受ける。 */
 	std::optional<int> port;
+	/** 別の PC から受けるアドレス。空なら LISTEN_HOST の先頭。 */
+	std::string host{};
 };
-/** 鍵が無ければ nullopt (受け口を開かない)。port だけがある・不正・ほかの待受と同じなら ConfigError。 */
+/** 鍵が無ければ nullopt (受け口を開かない)。鍵の無い port、port の無い host、不正な値、ほかの待受と同じ port は ConfigError。 */
 std::optional<ServiceLinkConfig> read_service_link(const core::EnvSource& env, int listen_port, const std::optional<WorkloadTls>& workload);
 
 /** GLab の在籍管理 (CERNERE_GLAB_*)。GitHub の値が 1 つでも欠けていれば、記録だけ行い反映は保留する。 */

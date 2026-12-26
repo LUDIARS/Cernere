@@ -34,7 +34,7 @@ bool stored_signing_key(io::Database& db, const Config& config, const PreflightL
 } // namespace
 
 bool preflight(const Config& config, const core::EnvSource& env, io::Database& db, const std::function<bool()>& redis_ping,
-               const std::filesystem::path& migrations, const PreflightLog& log) {
+               const std::filesystem::path& migrations, const PreflightLog& log, const std::function<std::string()>& try_service_link) {
 	bool ok = true;
 	const auto step = [&](const std::string& name, const std::function<bool()>& run) {
 		try {
@@ -78,7 +78,14 @@ bool preflight(const Config& config, const core::EnvSource& env, io::Database& d
 	feature("discord alerts", !config.discord_alert_bot_token.empty(), "CERNERE_DISCORD_ALERT_BOT_TOKEN");
 	feature("glab", config.glab.has_value(), "CERNERE_GLAB_ORGANIZATION_ID");
 	feature("workload tls", config.workload_tls.has_value(), "CERNERE_TLS_* / CERNERE_WORKLOAD_TLS_PORT");
-	feature("service link", config.service_link.has_value(), "CERNERE_SERVICE_LINK_KEY");
+	if (config.service_link) {
+		step("service link", [&] {
+			log("ok    service link: opens on " + try_service_link());
+			return true;
+		});
+	} else {
+		feature("service link", false, "CERNERE_SERVICE_LINK_KEY");
+	}
 	log(ok ? "check passed" : "check failed");
 	return ok;
 }

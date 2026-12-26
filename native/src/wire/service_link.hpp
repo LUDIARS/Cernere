@@ -46,4 +46,10 @@ private:
 	std::unique_ptr<Impl> impl_;
 };
 
+/**
+ * config の service_link で受け口を開けるかを、別の名前と空いている port で確かめ、すぐに閉じる。だれもつながせない。
+ * 動いている Cernere の隣で使える。返すのは開いた場所 (表示用)。決めた port が空いているかは見ない。開けなければ例外 (文に秘密は入らない)。
+ */
+std::string try_service_link(const app::Config& config);
+
 } // namespace cr::wire
