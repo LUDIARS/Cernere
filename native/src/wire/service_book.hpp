@@ -27,6 +27,7 @@ struct LinkedService {
 	std::vector<std::string> keys;
 	std::vector<std::string> scopes;
 	std::set<std::string, std::less<>> calls; // 呼んでよい相手
+	std::string definition;                   // 登録の定義の指紋。定義が変わると変わる
 	bool operator==(const LinkedService&) const = default;
 };
 

@@ -142,7 +142,8 @@ status: implemented
 ## 自分のデータへの操作
 
 `authorize` で許可を受け、`consume` で使い切ってから、サービスが自分のデータを変える。
-操作の一覧 (`service_operations`) は、管理者が project の定義に登録する。
+操作の一覧 (`service_operations`) は、管理者が project の定義に登録する。ほかのサービスから
+[利用者の証明](service-link.md#利用者の証明)で受けてよい操作は、`session_operations` にも名前を書く。
 
 ### service.operation.authorize
 

@@ -212,7 +212,8 @@ cr_target(cr_outbound)
 add_library(cr_wire STATIC
   src/wire/service_book.cpp
   src/wire/service_commands.cpp
-  src/wire/service_link.cpp)
+  src/wire/service_link.cpp
+  src/wire/subject_ledger.cpp)
 target_link_libraries(cr_wire PUBLIC cr_app portus::portus PRIVATE Celeritas::celeritas)
 cr_target(cr_wire)
 
@@ -239,7 +240,7 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
   target_link_libraries(cr_fetch_mock PUBLIC cr_outbound portus::portus)
   cr_target(cr_fetch_mock)
   # 外部サービスに繋がないテスト。
-  foreach(name app_consent app_oidc app_external app_glab app_logging app_notify_vob app_operator app_site_data app_workload core_webauthn core_jwt core_paseto core_bcrypt core_secret_box core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry app_ws_inbox app_auth_http app_auth_code app_mfa app_commands app_chain)
+  foreach(name app_consent app_oidc app_external app_glab app_logging app_notify_vob app_operator app_site_data app_workload core_webauthn core_jwt core_paseto core_bcrypt core_secret_box core_sql_split core_ws_protocol core_guest_slots core_client_ip core_env app_session_registry app_ws_inbox app_auth_http app_auth_code app_mfa app_commands app_chain wire_subject_ledger)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     target_compile_definitions(${name}_tests PRIVATE CR_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
@@ -247,7 +248,7 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
     add_test(NAME cernere.${name}_tests COMMAND ${name}_tests)
   endforeach()
   # 実際の Redis / Postgres を使うテスト。CR_TEST_REDIS_URL / CR_TEST_DATABASE_URL が無ければ skip (77)。
-  foreach(name live_redis live_pg live_ws live_http live_oidc live_external live_glab live_glab_chain live_notify_vob live_operator live_site_data live_parity live_workload live_service_link live_service_command)
+  foreach(name live_redis live_pg live_ws live_http live_oidc live_external live_glab live_glab_chain live_notify_vob live_operator live_site_data live_parity live_workload live_service_link live_service_command live_service_subject)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     target_compile_definitions(${name}_tests PRIVATE CR_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
@@ -261,7 +262,8 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
     target_link_libraries(${name}_tests PRIVATE cr_fetch_mock)
   endforeach()
   target_link_libraries(live_operator_tests PRIVATE cr_outbound)
-  foreach(name live_service_link live_service_command)
+  target_link_libraries(wire_subject_ledger_tests PRIVATE cr_wire)
+  foreach(name live_service_link live_service_command live_service_subject)
     target_link_libraries(${name}_tests PRIVATE cr_wire Celeritas::celeritas)
   endforeach()
   # 利用者から届くものを読む所の fuzz (RULE_CODE_CPP §C3.8)。置いてある入力は、どの環境でも全件流す。

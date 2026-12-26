@@ -10,13 +10,13 @@ status: implemented
 
 サービスどうしが直につながるときに、相手がだれかを確かめるための口を定める。Cernere は、サービスの公開鍵と、つないでよい組の
 登録を持ち、各サービスへ、相手の一覧と、ほかのサービスを呼ぶための短い資格を渡す。サービスが自分の資格で呼ぶ Cernere の操作も、
-同じ接続で受ける。
+同じ接続で受ける。サービスが利用者の代わりにほかのサービスを呼ぶときの[利用者の証明](#利用者の証明)も、ここで出し、失効を知らせる。
 
 運び方は AIFormat の [サービス間 transport](https://github.com/LUDIARS/AIFormat/blob/main/protocol/service-transport.md)
 (共通の実装は LUDIARS/Celeritas) に従う。受ける側の確かめ方は、Portus の `ServiceTrust` と `ServiceSession` に実装がある。
 
 実装: `native/src/wire/service_link.cpp`、`native/src/wire/service_book.cpp`、`native/src/wire/service_commands.cpp`、
-`native/src/app/service_keys.cpp`
+`native/src/wire/subject_ledger.cpp`、`native/src/app/service.cpp`、`native/src/app/service_keys.cpp`
 
 | 名前 | 口 | 答え方 | `waitMs` / `timeoutMs` | 副作用 | 使う相手 |
 |---|---|---|---|---|---|
@@ -24,12 +24,17 @@ status: implemented
 | [service-link.credential.issue](#service-linkcredentialissue) | `0x0502` | 単発 | 1000 / - | なし | 同上 |
 | [service-link.register.wait](#service-linkregisterwait) | `0x0503` | 単発 | 11000 / - | なし | 同上 |
 | [service-link.command](#service-linkcommand) | `0x0504` | 単発 | 30000 / - | 操作による | 同上 |
+| [service-link.subject.issue](#service-linksubjectissue) | `0x0505` | 単発 | 1000 / - | なし | 同上 |
+| [service-link.subject.check](#service-linksubjectcheck) | `0x0506` | 単発 | 1000 / - | あり | 同上 |
+| [service-link.subject.wait](#service-linksubjectwait) | `0x0507` | 単発 | 11000 / - | あり | 同上 |
+| [service-link.subject.end](#service-linksubjectend) | `0x0508` | 単発 | 1000 / - | あり | 同上 |
 | [service-link.key.register](#service-linkkeyregister) | `/auth` の `service_link.register_key` | 単発 | 1000 / - | あり | `browser` |
 | [service-link.key.revoke](#service-linkkeyrevoke) | `/auth` の `service_link.revoke_key` | 単発 | 1000 / - | あり | `browser` |
 | [service-link.pair.allow](#service-linkpairallow) | `/auth` の `service_link.allow` | 単発 | 1000 / - | あり | `browser` |
 | [service-link.list](#service-linklist) | `/auth` の `service_link.list` | 単発 | 1000 / - | なし | `browser` |
 
-契約の番号 `0x05` と、操作と error の番号は、AIFormat の台帳へ登録するまでの仮の割り当てである。
+番号は AIFormat の [台帳](https://github.com/LUDIARS/AIFormat/blob/main/protocol/README.md#番号の割り当て)に従う。
+操作の `0x0505` 〜 `0x0508` と、error の `0x0509`、`0x050a` は、台帳へ登録するまでの仮の割り当てである。
 
 ## 待受
 
@@ -69,11 +74,12 @@ status: implemented
 - `service-link.register.wait` が error で終わった、または一覧の形が違う。
 
 切れている間も、最後に受け取った一覧と、期限の内の資格で、サービスどうしの呼び出しは続けてよい。資格は 15 分で切れるので、
-Cernere が止まり続ければ、長くて 15 分で全部止まる。利用者の証明が付いた要求は、切れている間は断る。
+Cernere が止まり続ければ、長くて 15 分で全部止まる。[利用者の証明](#利用者の証明)が付いた要求は、切れている間は断る。
 
 Cernere の側のセッションは、一つのサービスに一つ。もう一度開くと前のものは終わる。次のときにも終わる。
 
 - 答えた後、15 秒たっても次の `service-link.register.wait` が来ない。
+- 見張っているログインがあるのに、15 秒たっても次の `service-link.subject.wait` が来ない。
 - 鍵の失効か期限切れ、client secret の入れ替え、登録の停止。
 - Cernere の再起動。
 
@@ -98,7 +104,7 @@ Cernere の指紋だけは設定で持つ。`inbound` と `outbound` がどち�
 **操作の許可**: 上を通った後で、相手のサービスに許す操作を、受ける側の表で決める。`peers[].scopes` は、Cernere に登録した
 相手の権限 (`資源:動作`) で、足りなければ、その契約の権限の error で断る。資格の中の `scope` ではなく、一覧の方を見る。
 
-Portus と Celeritas を使う C++ のサービスは、次のように組み立てる。`ServiceTrust` は `Node` より先に宣言する。
+Portus と Celeritas を使う C++ のサービスは、次のように組み立てる。`ServiceTrust` は `Node` より先に宣言する。下は、利用者の証明を受けないサービスの形である。
 
 ```cpp
 portus::ServiceTrust trust{"example", {.service = "cernere", .keys = {cernere_fingerprint}}};
@@ -154,10 +160,11 @@ options.verify = [&](const celeritas::Credentials& c) -> std::optional<celeritas
 | `0x0503` | `SESSION_INVALID_ARGUMENT` | 0 | 項目が足りない、型が違う、知らない項目がある | 要求を直す |
 | `0x0504` | `SESSION_FORBIDDEN` | 0 | 呼んでよい相手でない、または `key` が登録に無い | 管理者が組か鍵を登録する |
 | `0x0505` | `SESSION_CLOSED` | 0 | そのセッションは終わっている | 開き直す |
-| `0x0506` | `SESSION_BUSY` | 1 | 接続ごとの要求の上限 | 時間を置く |
-| `0x0507` | `SESSION_UNAVAILABLE` | 1 | 登録を 5 秒より長く読めていない | 時間を置いて開き直す |
-
+| `0x0506` | `SESSION_BUSY` | 1 | 接続ごとの要求の上限、見張りの上限、発行の回数の上限 | 時間を置く |
+| `0x0507` | `SESSION_UNAVAILABLE` | 1 | 登録を 5 秒より長く読めていない。ログインの状態を読めない | 時間を置いて開き直す |
 | `0x0508` | `SESSION_COMMAND_FAILED` | 操作による | `service-link.command` で動かした操作が失敗した | 診断の `code` で分ける |
+| `0x0509` | `SESSION_SUBJECT_UNAUTHENTICATED` | 0 | 渡した利用者のログインを認めない | 利用者に入り直してもらう |
+| `0x050a` | `SESSION_SUBJECT_FORBIDDEN` | 0 | 委ねる操作の登録か、利用者の同意が足りない | 管理者が操作を登録するか、利用者が同意する |
 
 内部の失敗でも `SESSION_UNAVAILABLE` を返し、そのときの `retryable` は 0 とする。
 
@@ -281,6 +288,170 @@ CBOR の規則では表せないからである。答えが 1000000 bytes を超
 | `/ws/project` で断られる要求 | 同じ `code` と `retryable` と文言 |
 | scope の無いサービスの `identity` / `roster` | `forbidden` |
 | ほかのサービス宛ての資格 | `SESSION_UNAUTHENTICATED`。操作は動かない |
+
+## 利用者の証明
+
+サービス A が、利用者の指示をそのままサービス B へ伝えるときに、要求の `subjectAuth` に入れる。Cernere が出し、A が運び、B が
+確かめる。B が確かめることと、失効を受け取った後にすることは、AIFormat の
+[サービス間 transport](https://github.com/LUDIARS/AIFormat/blob/main/protocol/service-transport.md) に従う。
+
+PASETO v4.public で、署名の鍵は[資格](#資格)と同じ。
+
+| 項目 | 内容 |
+|---|---|
+| `kind` | `user_for_service`。資格や、利用者がサービスに入るときの token と、これで見分ける |
+| `sub` | 利用者の ID。Cernere がサービスに渡す `user.id` と同じもの |
+| `aud`、`act` | 呼ばれる側と、呼ぶ側のサービスの名前 |
+| `actions` | 委ねた操作の名前の配列 |
+| `login` | 呼ぶ側での、この利用者の一回のログインの番号。`aud` ごとに違う値で、元の番号は分からない |
+| `cnf.spki`、`gen` | 呼ぶ側の接続の鍵の指紋と、登録の世代 |
+| `iat`、`exp`、`jti` | 発行時刻、期限、証明の番号。期限は 5 分か、ログインの残りの短い方 |
+
+- 渡せるのは一段だけ。発行に要るのは呼ぶ側が自分で持つログインなので、受け取った証明からは、次の証明を作れない。
+- 5 分の間は何度でも使える。元に戻せない操作には使わず、下の `session_operations` にも入れない。
+
+### 委ねてよい操作の登録
+
+管理者が、両方の登録の定義 ([service-authority.md](service-authority.md)) に書く。`<相手>` は、相手の登録の `key`。
+
+| 登録 | 項目 | 書くこと |
+|---|---|---|
+| 呼ぶ側 | `service_operations` | `delegate.<相手>.<操作>`。[一回限りの委譲](service-authority.md)と同じ宣言 |
+| 呼ばれる側 | `service_operations` | その操作。`risk` は、呼ぶ側の宣言と同じにする |
+| 呼ばれる側 | `session_operations` | その操作の名前。この証明で受けてよいという宣言で、無い操作は断る |
+
+利用者は、両方の宣言にある権限の全部に、明示の同意をしている必要がある。`risk` が `read` の操作でも同じ。
+
+`session_operations` は、操作の名前の配列で、`service_operations` にあって `upload` の無い名前だけを、500 個まで書ける。
+Node 版はこの項目を読まず、Node 版で登録を保存すると消える。消えれば、証明は出なくなる。
+
+### 失効
+
+Cernere は、相手が見張っているログインを 1 秒ごとに読み直し、次のどれかになったら知らせる。
+
+- 呼ぶ側でのログアウト。[service-link.subject.end](#service-linksubjectend) か、ログインの期限 (15 分) の内なら
+  [service.session.revoke](service-authority.md#servicesessionrevoke)。
+- 利用者の停止と承認の取消、role や認証の設定の変更、端末の失効、アカウントの連携の変更。
+- 呼ぶ側か呼ばれる側への同意の取消と、同意のし直し。
+- 委ねた操作の宣言の変更、組の取消、呼ぶ側の登録の停止、世代の変更。
+- 呼ぶ側の、Cernere とのセッションの終わり。
+
+証明とログインの期限切れは、失効ではない。見張られている間は、期限が過ぎてもログインの記録を残し、上の変化を見続ける。
+
+ふだんは、見張っている全員の状態をまとめて読み、変わった人だけを確かめ直す。手元の測定 (同じ PC の DB、最適化あり) では、4096 人を
+まとめて読むのに 0.14 秒、一人の確かめ直しに 3 ミリ秒かかった。登録の定義を変えると、その組で見張っている全員を確かめ直す。
+それに 5 秒より長くかかる人数 (およそ 1500 人) では、`service-link.subject.wait` が `SESSION_UNAVAILABLE` になり、セッションの開き直しになる。
+
+一度失効したログインには、理由がなくなっても、もう証明を出さない。同じ利用者が入り直せば、別のログインになる。
+
+### service-link.subject.issue
+
+| 項目 | 内容 |
+|---|---|
+| 口 | `0x0505` |
+| 認証と認可 | `serviceAuth` は Cernere 宛ての資格。`audience` を呼んでよい組、[委ねてよい操作の登録](#委ねてよい操作の登録)、利用者の同意が全部あること |
+| 副作用 | なし |
+| 回数の上限 | 一つのサービスの、一人の利用者で 60 秒に 300 回。`POST /api/auth/service` の操作と合わせて数える。超えると `SESSION_BUSY` |
+
+| 要求 | 型 | 必須 | 値域 |
+|---|---|---|---|
+| `session` | 文字列 | 必須 | 今のセッションの番号 |
+| `audience` | 文字列 | 必須 | 呼ぶ相手の名前。`cernere` と自分は不可 |
+| `projectToken`、`sessionBinding` | 文字列 | 必須 | [セッションの証明](service-authority.md)。`bind` で結び付けたもの |
+| `actions` | 文字列の配列 | 必須 | 相手の操作の名前。1〜32 個。重なりは不可 |
+
+応答は、[資格](#資格)と同じ形の `token` と `expiresInMs`。同じログイン、相手、操作の証明は、期限の 1 分前まで使い回してよい。
+
+| 入力 | 期待結果 |
+|---|---|
+| 結び付けたログインと、登録と同意のある操作 | 証明 |
+| 終わったログイン、期限切れ、結び付けていないログイン、ほかのサービスのログイン、受け取った利用者の証明 | どれも `SESSION_SUBJECT_UNAUTHENTICATED` |
+| 今のセッションを開くより前のログイン | `SESSION_SUBJECT_UNAUTHENTICATED` |
+| 登録か同意が一つでも足りない | `SESSION_SUBJECT_FORBIDDEN`。足りる分だけの証明は出さない |
+| 組の無い相手、登録に無い名前、`cernere`、自分 | `SESSION_FORBIDDEN` |
+
+### service-link.subject.check
+
+受けた側が、見張っていない `login` の証明を初めて見たときに聞く。
+
+| 項目 | 内容 |
+|---|---|
+| 口 | `0x0506` |
+| 認証と認可 | `serviceAuth` は Cernere 宛ての資格。確かめられるのは、自分に宛てた証明だけ |
+| 副作用 | あり。有効なら、そのログインを、聞いたサービスの見張りに入れてから答える |
+
+要求は `session` と `token` (受け取った証明)。どちらも文字列で必須。
+
+| 応答 | 型 | 内容 |
+|---|---|---|
+| `valid` | 真偽 | 今、受けてよいか。`false` の理由は返さない |
+| `watch` | 整数 | 見張りの番号。`valid` が `true` のときだけ。同じログインをもう一度聞くと、新しい番号になる |
+
+署名、期限、宛先、組、登録、同意、ログインの状態を、全部その場で確かめ直す。失効の知らせが、この答えより先に届くことがある。
+そのときは、知らせの方に従う。
+
+| 入力 | 期待結果 |
+|---|---|
+| 有効な証明 | `valid: true` と `watch` |
+| ログアウトした後の証明、ほかのサービス宛ての証明、証明でない文字列 | `valid: false` |
+| 見張りが 4096 人分ある | `SESSION_BUSY`。受けた側は、その要求を断る |
+
+### service-link.subject.wait
+
+| 項目 | 内容 |
+|---|---|
+| 口 | `0x0507` |
+| 認証と認可 | `serviceAuth` は Cernere 宛ての資格 |
+| 副作用 | あり。受け取りの済んだ失効と、`release` の見張りを消す |
+
+| 要求 | 型 | 必須 | 値域 |
+|---|---|---|---|
+| `session` | 文字列 | 必須 | 今のセッションの番号 |
+| `after` | 整数 | 必須 | 最後に受け取った `seq`。初めは 0 |
+| `release` | 整数の配列 | 任意 | やめる見張りの `watch`。4096 個まで |
+
+| 応答 | 型 | 内容 |
+|---|---|---|
+| `seq` | 整数 | ここまでの失効の番号 |
+| `revoked` | 文字列の配列 | `after` より後に失効した `login`。古い順 |
+
+`after` より後の失効があれば、すぐに答える。無ければ、出るまで待ち、10 秒出なければ空の `revoked` を返す。受け取ったら、すぐ
+次を出す。同じセッションで二つ出すと、前のものには空の `revoked` を返す。見張りが無い間も出し続けてよい。
+
+- 失効には、1 から始まる続きの番号が付く。`seq` は、いつも `after` と `revoked` の数の和になる。合わなければ、セッションを開き直す。
+- 次の要求の `after` で受け取りが分かるまで、同じ失効を返し続ける。答えを受け損ねたら、同じ `after` で出し直せばよい。
+- `release` は番号で指す。やめた後に同じログインをもう一度聞けば番号が変わるので、二つが行き違っても、新しい見張りは消えない。
+- セッションを開き直すと、見張りも番号も初めからになる。
+
+| 入力 | 期待結果 |
+|---|---|
+| 見張っているログインが、待つ間に失効する | 1 秒ほどで、その `login` |
+| 同じ `after` を二度出す | 同じ失効がもう一度届く |
+| 前の番号の `release` と、同じログインの新しい `subject.check` | 見張りは続く |
+| 今の `seq` より大きい `after`、前の要求より小さい `after` | `SESSION_INVALID_ARGUMENT` |
+| ログインの状態を 5 秒より長く読めていない | `SESSION_UNAVAILABLE`、`retryable` は 1 |
+
+### service-link.subject.end
+
+利用者が呼ぶ側でログアウトしたことを知らせる。ログインの期限が過ぎた後でも効く。
+
+| 項目 | 内容 |
+|---|---|
+| 口 | `0x0508` |
+| 認証と認可 | `serviceAuth` は Cernere 宛ての資格。終わらせられるのは、今のセッションで自分が証明を受け取ったログインだけ |
+| 副作用 | あり。そのログインで出した証明を、全部の相手で失効させる。元に戻せない |
+
+要求は `session` と、`sessionBinding` (ログインを結び付けたときの値)。どちらも文字列で必須。応答は空の map。二度目も、
+終わらせるログインが無いときも、同じ答えになる。
+
+利用者がログアウトしたら、いつも出す。ログインの期限の内なら `service.session.revoke` も出す。この口が止めるのは、出した証明だけで、
+ログインそのものは終わらせない。
+
+| 入力 | 期待結果 |
+|---|---|
+| 期限の過ぎたログインで始めた仕事が、相手で続いている | 相手に、すぐ失効が届く |
+| 証明を受け取った後、相手がまだ聞いていない | その後の `subject.check` は `valid: false` |
+| ほかのサービスのログインの `sessionBinding` | 空の map。何も起きない |
 
 ## 登録と失効
 

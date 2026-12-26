@@ -351,7 +351,7 @@ Discord の ID か名前から、利用者を引く。
 
 応答は `message:"Schema updated"`、`key`、`columnsAdded` (足した項目の配列)、`adminOwnedFieldsPreserved`
 (送られたが、管理者のものなので変えなかった項目の配列。無ければ欄が無い)。管理者のものは `data_sharing`、`identity_claims`、`service_scopes`、`profile_access`、`onsite_mfa`、`consent_mode`、
-`composite_origins`、`hub_url`、`service_operations`。
+`composite_origins`、`hub_url`、`service_operations`、`session_operations`。
 
 | `message` | 条件 | 復旧 |
 |---|---|---|

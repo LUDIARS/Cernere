@@ -178,7 +178,7 @@ CompositeProject project_composite_target(io::Database& db, const Config& config
 
 std::string registered_hub_url(const Json& definition, std::string_view project_key, bool development) {
 	const Json value = definition.is_object() && definition.contains("hub_url") ? definition["hub_url"] : Json(nullptr);
-	if (!is_composite_origin(value, project_key, development)) throw std::runtime_error("Composite hub_url is not registered");
+	if (!is_composite_origin(value, project_key, development)) throw UnregisteredHub();
 	return value.get<std::string>();
 }
 

@@ -40,7 +40,7 @@ ServiceBook ServiceBook::load(io::Database& db) {
 		if (name == own_service) continue; // 自分の名前を名乗る登録は、相手として扱わない
 		names.emplace(row.at("key").get<std::string>(), name);
 		book.services_.emplace(name, LinkedService{row.at("key").get<std::string>(), row.at("client").get<std::string>(), row.at("generation").get<std::int64_t>(), texts(row.at("keys")),
-		                                          texts(app::declared_service_scopes(row.at("schema"))), {}});
+		                                          texts(app::declared_service_scopes(row.at("schema"))), {}, portus::hex(portus::sha256(row.at("schema").dump()))});
 	}
 	const auto allow = [&](const std::string& from, const std::string& to) {
 		const auto caller = names.find(from), callee = names.find(to);
