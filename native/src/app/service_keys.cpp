@@ -37,16 +37,16 @@ void lock_project(io::Database& tx, const std::string& key) {
 	if (tx.query("SELECT 1 FROM managed_projects WHERE key = $1 AND is_active FOR UPDATE", {key}).empty()) throw AppError(404, "Project not found");
 }
 
-Json register_key(CommandContext& ctx, const Json& p) {
-	require_only(p, {"projectKey", "publicKeyPem"});
-	const auto project = cmd::require_str(p, "projectKey"), given = cmd::require_str(p, "publicKeyPem");
+} // namespace
+
+Json register_key(io::Database& db, const std::string& project, const std::string& given, const std::optional<std::string>& by) {
 	// 秘密鍵を送られても、公開鍵として読めないので断る。
 	const auto fingerprint = given.size() <= 4096 ? portus::tls_public_key_sha256(given) : std::nullopt;
 	if (!fingerprint) throw AppError(400, "An Ed25519 public key (PEM) is required");
 	const auto pem = normalize_ed25519_public_key(given);
 	const auto id = random_uuid();
 	Json out{{"id", id}, {"fingerprint", *fingerprint}};
-	ctx.db.transaction([&](io::Database& tx) {
+	db.transaction([&](io::Database& tx) {
 		lock_project(tx, project);
 		if (!tx.query("SELECT 1 FROM service_transport_keys WHERE fingerprint = $1", {*fingerprint}).empty()) throw AppError(409, "The key is already registered");
 		if (tx.query("SELECT 1 FROM service_transport_keys WHERE project_key = $1 AND revoked_at IS NULL AND expires_at > now()", {project}).size() >= usable_keys) {
@@ -55,29 +55,22 @@ Json register_key(CommandContext& ctx, const Json& p) {
 		const auto rows = tx.query("INSERT INTO service_transport_keys (id, project_key, fingerprint, public_key_pem, created_by, expires_at) "
 		                           "VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6::int)) RETURNING " +
 		                               cmd::iso("expires_at"),
-		                           {id, project, *fingerprint, pem, ctx.user_id, std::to_string(lasts_days)});
+		                           {id, project, *fingerprint, pem, by, std::to_string(lasts_days)});
 		out["expiresAt"] = *rows.rows[0][0];
 	});
 	return out;
 }
 
-Json revoke_key(CommandContext& ctx, const Json& p) {
-	require_only(p, {"id"});
-	const auto id = cmd::require_str(p, "id");
-	if (!is_input_uuid(id) ||
-	    ctx.db.query("UPDATE service_transport_keys SET revoked_at = coalesce(revoked_at, now()) WHERE id = $1 RETURNING id", {id}).empty()) {
-		throw AppError(404, "Key not found");
-	}
-	return Json{{"revoked", true}};
+std::string revoke_key(io::Database& db, const std::string& id) {
+	if (!is_input_uuid(id)) throw AppError(404, "Key not found");
+	const auto rows = db.query("UPDATE service_transport_keys SET revoked_at = coalesce(revoked_at, now()) WHERE id = $1 RETURNING project_key", {id});
+	if (rows.empty()) throw AppError(404, "Key not found");
+	return *rows.rows[0][0];
 }
 
-/** from が to を呼んでよいか。逆向きは別に決める。前からある双方向の行は、向きごとの 2 行に分けてから変える。 */
-Json allow(CommandContext& ctx, const Json& p) {
-	require_only(p, {"from", "to", "allowed"});
-	const auto from = cmd::require_str(p, "from"), to = cmd::require_str(p, "to");
-	const bool allowed = flag(p, "allowed");
+void allow(io::Database& db, const std::string& from, const std::string& to, bool allowed) {
 	if (from == to) throw AppError(400, "from and to must differ");
-	ctx.db.transaction([&](io::Database& tx) {
+	db.transaction([&](io::Database& tx) {
 		for (const auto& key : {std::min(from, to), std::max(from, to)}) lock_project(tx, key);
 		const auto set = [&tx](const std::string& a, const std::string& b, bool active) {
 			tx.query("INSERT INTO relay_pairs (from_project_key, to_project_key, bidirectional, is_active) VALUES ($1, $2, false, $3) "
@@ -90,12 +83,10 @@ Json allow(CommandContext& ctx, const Json& p) {
 		if (!both.empty()) set(to, from, true);
 		set(from, to, allowed);
 	});
-	return Json{{"allowed", allowed}};
 }
 
-Json list(CommandContext& ctx, const Json& p) {
-	require_only(p, {});
-	const auto rows = ctx.db.query(
+Json list(io::Database& db) {
+	const auto rows = db.query(
 	    "SELECT coalesce(jsonb_agg(jsonb_build_object('id', id, 'projectKey', project_key, 'fingerprint', fingerprint, 'createdAt', " + cmd::iso("created_at") +
 	    ", 'expiresAt', " + cmd::iso("expires_at") + ", 'revokedAt', " + cmd::iso("revoked_at") +
 	    ", 'usable', revoked_at IS NULL AND expires_at > now()) ORDER BY project_key, created_at), '[]')::text, "
@@ -103,8 +94,6 @@ Json list(CommandContext& ctx, const Json& p) {
 	    "ORDER BY from_project_key, to_project_key), '[]') FROM relay_pairs WHERE is_active)::text FROM service_transport_keys");
 	return Json{{"keys", cmd::parse_jsonb(rows.rows.at(0)[0])}, {"pairs", cmd::parse_jsonb(rows.rows.at(0)[1])}};
 }
-
-} // namespace
 
 void register_commands(Dispatcher& d) {
 	d.declare_module("service_link", "Unknown service link action", false);
@@ -114,10 +103,25 @@ void register_commands(Dispatcher& d) {
 			return handler(ctx, p);
 		});
 	};
-	admin("register_key", register_key);
-	admin("revoke_key", revoke_key);
-	admin("allow", allow);
-	admin("list", list);
+	admin("register_key", [](CommandContext& ctx, const Json& p) {
+		require_only(p, {"projectKey", "publicKeyPem"});
+		return register_key(ctx.db, cmd::require_str(p, "projectKey"), cmd::require_str(p, "publicKeyPem"), ctx.user_id);
+	});
+	admin("revoke_key", [](CommandContext& ctx, const Json& p) {
+		require_only(p, {"id"});
+		revoke_key(ctx.db, cmd::require_str(p, "id"));
+		return Json{{"revoked", true}};
+	});
+	admin("allow", [](CommandContext& ctx, const Json& p) {
+		require_only(p, {"from", "to", "allowed"});
+		const bool allowed = flag(p, "allowed");
+		allow(ctx.db, cmd::require_str(p, "from"), cmd::require_str(p, "to"), allowed);
+		return Json{{"allowed", allowed}};
+	});
+	admin("list", [](CommandContext& ctx, const Json& p) {
+		require_only(p, {});
+		return list(ctx.db);
+	});
 }
 
 } // namespace cr::app::service_keys

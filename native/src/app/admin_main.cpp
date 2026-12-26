@@ -77,8 +77,8 @@ int main(int argc, char** argv) {
 	try {
 		if (const auto* command = json_command(arguments)) return run_json(*command, env);
 		const auto message = operators::run(arguments, env, app::make_loopback_outbound()).message;
-		if (arguments[0] == "register-oidc-client") {
-			std::cout << message << std::endl; // 秘密を含むので、記録には残さない
+		if (arguments[0] == "register-oidc-client" || arguments[0] == "list-service-links") {
+			std::cout << message << std::endl; // 秘密を含むものと、見るだけの一覧は、記録に残さない
 			return 0;
 		}
 		const app::FileLogs logs(env);

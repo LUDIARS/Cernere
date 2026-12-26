@@ -32,7 +32,7 @@ status: implemented
 
 - 段のある操作は、[`--json`](#段の様子を受け取る) でも動かせる。
 - 引数は `--名前 値` か `--名前=値`。知らない名前、値の無い名前、重ねた名前は、何もせずに使い方を出して 1 で終わる。
-- **秘密を画面に出すのは `admin.oidc-client.register` だけ。** その文は記録のファイルに残さない。
+- **秘密を画面に出すのは `admin.oidc-client.register` だけ。** その文は記録のファイルに残さない。見るだけの `admin.service-link.list` も残さない。
 - 想定していない失敗は `Script operation failed; values are not displayed` とだけ出す。DB の障害もこれになる。
 
 ### 段の様子を受け取る
@@ -76,7 +76,7 @@ Ctrl+C か終了の合図 (SIGINT、SIGTERM) を受けると、`[site-data] inte
 ## 単発のコマンド
 
 DB の読み書きだけで終わる。足りない設定を受け取るときだけ、最長で 10 秒余計にかかる。
-実装: `native/src/app/operator_tools.cpp`、`project_schema.cpp`、`oidc_clients.cpp`
+実装: `native/src/app/operator_tools.cpp`、`project_schema.cpp`、`oidc_clients.cpp`、`service_keys.cpp`
 
 ### admin.admin-role.grant
 
@@ -155,6 +155,91 @@ Cernere でログインさせる外のサービスを登録する。
 
 - `--redirect` を二つ → 0。二つとも登録される。記録のファイルに `client_secret` は無い
 - `--redirect http://app.example/cb` → 1。client は作られない
+
+### admin.service-key.register
+
+[サービス間の接続](service-link.md#登録と失効)に使う、サービスの公開鍵を登録する。
+
+| 項目 | 内容 |
+|---|---|
+| 口 | `cernere-admin register-service-key` |
+| 副作用 | あり。公開鍵を一つ登録する。Cernere が次に登録を読んだとき (1 秒以内) から使える |
+
+| 引数 | 必須 | 値域 |
+|---|---|---|
+| `--project` | 必須 | 有効な登録の `key` |
+| `--public-key-file` | 必須 | Ed25519 の公開鍵 (`BEGIN PUBLIC KEY`) のファイル。4096 バイトまで。秘密鍵は受けない |
+
+成功の文は `service key registered: <project> (id: …; fingerprint: …; expires: …)`。期限は 400 日後。
+`fingerprint` を、鍵を作った PC の側で出した指紋と見比べる。合わなければ、`id` を使ってすぐに失効させる。
+コンテナで動かすときは、ファイルのあるフォルダを `CERNERE_ADMIN_DIR` に書く。
+
+| 失敗 | 条件 | 復旧 |
+|---|---|---|
+| `The public key file cannot be read` | ファイルが読めない | 場所と権限を直す |
+| `An Ed25519 public key (PEM) is required` | 公開鍵として読めない | 公開鍵だけのファイルを渡す |
+| `Project not found` | 登録が無い、止められている | `key` を確かめる |
+| `The key is already registered` | 同じ鍵がある (失効したものも含む) | 新しい鍵を作る |
+| `Revoke an old key first` | 使える鍵が 2 つある | 古い鍵を失効させる |
+
+受け入れケース:
+
+- 公開鍵 → 0。サービスはその鍵で接続できる
+- 秘密鍵のファイル → 1。登録されず、中身は画面にも記録にも出ない
+
+### admin.service-key.revoke
+
+サービスの公開鍵を失効させる。
+
+| 項目 | 内容 |
+|---|---|
+| 口 | `cernere-admin revoke-service-key --id <鍵の番号>` |
+| 副作用 | あり。元に戻せない。その鍵で張ってある接続も切れる |
+
+`id` は登録のときの番号で、[一覧](#adminservice-linklist)でも見られる。成功の文は `service key revoked: <project> (id: …)`。
+もう失効していても同じ文で 0。無ければ `Key not found` で 1。
+
+受け入れケース:
+
+- 使っている鍵 → 0。1 秒以内に、そのサービスの接続が切れる
+
+### admin.service-link.allow
+
+一方のサービスが、もう一方を呼んでよいかを決める。
+
+| 項目 | 内容 |
+|---|---|
+| 口 | `cernere-admin allow-service-link` |
+| 副作用 | あり。[つないでよい組](service-link.md#service-linkpairallow)を変える |
+
+| 引数 | 必須 | 値域 |
+|---|---|---|
+| `--from`、`--to` | 必須 | 呼ぶ側と、呼ばれる側の `key` |
+| `--allowed` | 必須 | `true` か `false` |
+
+逆向きは変えない。両方から呼ぶときは、向きごとに二回実行する。成功の文は `service link allowed: <from> -> <to>`、
+`false` なら `service link refused: <from> -> <to>`。どちらかの登録が無ければ `Project not found`、
+同じ `key` なら `from and to must differ` で 1。
+
+受け入れケース:
+
+- `--allowed true` → 0。張ってある接続のまま、その向きだけ呼べるようになる
+
+### admin.service-link.list
+
+登録した鍵と、つないでよい組を見る。
+
+| 項目 | 内容 |
+|---|---|
+| 口 | `cernere-admin list-service-links` |
+| 副作用 | なし。記録のファイルにも残さない |
+
+`keys:` の後に鍵を一行ずつ (`usable`、`expired`、`revoked` のどれか、`key`、`id`、`fingerprint`、期限)、
+`pairs:` の後に組を一行ずつ (`<from> -> <to>`。前からある双方向の組は `<->`) 出す。公開鍵そのものは出さない。
+
+受け入れケース:
+
+- 鍵も組も無い → 0。`keys:` と `pairs:` だけ
 
 ## project の資格を作るコマンド
 

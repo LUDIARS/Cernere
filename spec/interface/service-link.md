@@ -464,6 +464,10 @@ Cernere は、相手が見張っているログインを 1 秒ごとに読み直
 [本人の操作の確認](passkey.md#本人の操作の確認)が要る。共通の拒否は `403 System admin required`、知らない項目があれば `400 Unknown field`。
 変更は、Cernere が次に登録を読んだとき (1 秒以内) から効く。
 
+画面はまだ無い。サーバーに入れる運用者は、同じことを `cernere-admin` でできる
+([登録](admin-cli.md#adminservice-keyregister)、[失効](admin-cli.md#adminservice-keyrevoke)、
+[組](admin-cli.md#adminservice-linkallow)、[一覧](admin-cli.md#adminservice-linklist))。
+
 ### service-link.key.register
 
 | 項目 | 内容 |

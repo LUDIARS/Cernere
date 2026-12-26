@@ -513,6 +513,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
     同じ PC の Excubitor から受け取る規則と、秘密を Vault にだけ渡す規則は Node 版と同じ。
   - Vault への配送は DB の取引の最後に行う (Node 版は DB に書く前)。届かなければ DB は変わらず、定義の誤りで Vault だけが変わることも無い。
   - 引数は全部の操作で厳しく見る (知らない名前・重なり・値の無い名前は使い方を出して終わる)。入力の誤りの理由は画面に出す。
+  - `register-service-key`・`revoke-service-key`・`allow-service-link`・`list-service-links` は C++ 版で足した (Node 版に無い)。
   - `export-data`・`import-data` (`app/site_data`): 拠点の間のデータ移行の道具。bundle の形・手順・設定・失敗の種類は Node 版と同じで、互いのファイルを読める。
     書き出すファイルは本人だけが読める (0600)。Excubitor が呼ぶ入口 (`scripts/site/*-data.mjs`) は Node 版のまま。切り替えるときに `cernere-admin` へ向ける。
 - `GET /api/auth/composite/allowed-origins`: origin は project の key の順に並べる (Node 版は DB の並びのまま)。
