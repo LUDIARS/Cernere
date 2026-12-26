@@ -2,14 +2,16 @@
 # C++ 版の Cernere をコンテナで動かす。Excubitor が起動する 1 つのプロセスとして振る舞う (前面で動き、SIGTERM で止まる)。
 #
 #   CERNERE_IMAGE=<image の ID か digest> sh native/deploy/cernere-container.sh serve    migration を流してから起動する
-#   CERNERE_IMAGE=... sh native/deploy/cernere-container.sh check                       設定の点検だけ (書き込まず、待ち受けもしない)
+#   CERNERE_IMAGE=... sh native/deploy/cernere-container.sh check                       設定の点検だけ (DB にも Redis にも書かず、要求も受けない)
 #   CERNERE_IMAGE=... sh native/deploy/cernere-container.sh migrate                     migration だけ
 #   CERNERE_IMAGE=... sh native/deploy/cernere-container.sh admin <cernere-admin の引数>
 #
 # - 設定は呼び出し元の環境変数から、下の一覧の名前だけを渡す。値は引数に出さない (ps で読めない)。
 # - Postgres / Redis は同じ機械の loopback なので、ネットワークはホストのものを使う。
 # - CERNERE_SMTP_HOST は使わない。check が、SES へ移し忘れた設定を知らせるために見る。
-# - 呼び出した利用者の権限で動き、書けるのは記録のフォルダだけ。
+# - 呼び出した利用者の権限で動き、書けるのは記録のフォルダだけ。CERNERE_SERVICE_LINK_KEY があるときは、
+#   同じ機械のサービスとつなぐ口のフォルダも書ける。場所はコンテナの外のサービスが探す所と同じで、
+#   XDG_RUNTIME_DIR があればその下の celeritas、無ければ /tmp/celeritas-<uid>。
 set -eu
 
 NAMES="
@@ -28,7 +30,7 @@ DISCORD_CLIENT_ID DISCORD_CLIENT_SECRET DISCORD_REDIRECT_URI CERNERE_DISCORD_ALE
 CERNERE_GLAB_ORGANIZATION_ID CERNERE_GLAB_GITHUB_ORG CERNERE_GLAB_GITHUB_STUDENT_TEAM CERNERE_GLAB_GITHUB_ALUMNI_TEAM
 CERNERE_GLAB_GITHUB_APP_ID CERNERE_GLAB_GITHUB_APP_PRIVATE_KEY CERNERE_GLAB_GITHUB_INSTALLATION_ID CERNERE_GLAB_GITHUB_WEBHOOK_SECRET
 CERNERE_TLS_CERT_FILE CERNERE_TLS_KEY_FILE CERNERE_WORKLOAD_TLS_PORT
-CERNERE_SERVICE_LINK_KEY CERNERE_SERVICE_LINK_PORT
+CERNERE_SERVICE_LINK_KEY CERNERE_SERVICE_LINK_PORT CERNERE_SERVICE_LINK_HOST
 EXCUBITOR_URL EXCUBITOR_PORT EXCUBITOR_AGENT_TOKEN EXCUBITOR_AGENT_TOKEN_PATH
 "
 # 中身を読むファイル。同じ場所に読み取り専用で見せる。
@@ -72,6 +74,19 @@ run() {
   done
   if [ "$command" = admin ] && [ -n "${CERNERE_ADMIN_DIR:-}" ]; then # 定義のファイルなどを読み書きするフォルダ
     set -- --mount "type=bind,src=$CERNERE_ADMIN_DIR,dst=$CERNERE_ADMIN_DIR" "$@"
+  fi
+  if [ -n "${CERNERE_SERVICE_LINK_KEY:-}" ] && { [ "$command" = serve ] || [ "$command" = check ]; }; then
+    case ${XDG_RUNTIME_DIR:-} in
+      /*) link=$XDG_RUNTIME_DIR/celeritas ;;
+      *) link=/tmp/celeritas-$(id -u) ;;
+    esac
+    [ -e "$link" ] || mkdir -m 700 "$link"
+    if [ -L "$link" ] || [ ! -d "$link" ] || [ ! -O "$link" ]; then
+      echo "$link must be a folder that belongs to $(id -un)" >&2
+      exit 1
+    fi
+    # 見せるのはこのフォルダだけ。XDG_RUNTIME_DIR のほかの中身は見せない。
+    set -- --mount "type=bind,src=$link,dst=/run/cernere/celeritas" -e XDG_RUNTIME_DIR=/run/cernere "$@"
   fi
   $launch "$docker" run --rm --name "$container" --network host --read-only --cap-drop ALL --security-opt no-new-privileges \
     --user "$(id -u):$(id -g)" --mount "type=bind,src=$logs,dst=/app/logs" "$@"

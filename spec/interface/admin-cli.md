@@ -497,12 +497,12 @@ migrate
 
 ### server.check
 
-同じ設定で起動できるかを、何も書かずに調べる。`単発`。
+同じ設定で起動できるかを、DB にも Redis にも書かずに調べる。`単発`。
 
 | 項目 | 内容 |
 |---|---|
 | 口 | `cernere-server --check` |
-| 副作用 | なし。待ち受けもしない |
+| 副作用 | なし。利用者やサービスの要求は受けない。[サービス間の接続](service-link.md#待受)の設定があれば、口を別の名前と空いている port で一瞬だけ開けて閉じる。だれもつながせない |
 | 使う相手 | `cli`、`native/deploy/cernere-container.sh check` |
 
 調べた項目を一行ずつ `ok`、`warn`、`error` で標準出力に出し、最後に `check passed` か `check failed`。
@@ -513,3 +513,5 @@ migrate
 
 - 全部揃っている → 0。最後の行は `check passed`
 - `DATABASE_URL` が無い → 1。`error settings: …` と `check failed`
+- サービス間の接続の口を開けない (フォルダに書けない、この機械に無いアドレス) → 1。`error service link: …`。
+  決めた port がもう使われているかは見ない (動いている Cernere の隣で流せるようにするため)

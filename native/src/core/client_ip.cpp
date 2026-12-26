@@ -85,6 +85,17 @@ std::vector<std::string> read_listen_hosts(std::string_view raw) {
 	return out;
 }
 
+bool is_internal_ip(std::string_view ip) {
+	const std::string text(ip);
+	unsigned char v4[4];
+	if (inet_pton(AF_INET, text.c_str(), v4) == 1) {
+		return v4[0] == 127 || v4[0] == 10 || (v4[0] == 172 && (v4[1] & 0xf0) == 16) || (v4[0] == 192 && v4[1] == 168) ||
+		       (v4[0] == 100 && (v4[1] & 0xc0) == 64); // 100.64.0.0/10 は tailnet
+	}
+	in6_addr v6{};
+	return inet_pton(AF_INET6, text.c_str(), &v6) == 1 && (IN6_IS_ADDR_LOOPBACK(&v6) || (v6.s6_addr[0] & 0xfe) == 0xfc);
+}
+
 namespace {
 
 std::string subject_prefix(const std::optional<std::string>& ip, bool wide) {

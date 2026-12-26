@@ -1,6 +1,9 @@
 // Domain: service-link
 // サービス間の接続の受け口を端から端まで (実際の Postgres / Redis、Celeritas の接続)。鍵はその場で作る使い捨て。
 
+#include <cstdlib>
+#include <filesystem>
+
 #include "live_link_world.hpp"
 
 using namespace cr;
@@ -235,4 +238,50 @@ LAPILLI_TEST("次を待たないサービスのセッションは終わり、台
 	LAPILLI_CHECK(wait_until([&] {
 		return alpha.link(Operation::issue_service_auth, opened.at("token").as_string(), Fields::object({{"session", opened.at("session")}, {"audience", "beta"}})) == "ok";
 	}));
+}
+
+LAPILLI_TEST("別の PC から受けるアドレスを選べ、ほかのアドレスでは受けない") {
+	reset();
+	auto& chosen = world().config.service_link->host;
+	chosen = "127.0.0.2";
+	{
+		const auto running = stage().open();
+		Service here("alpha", stage().keys.at("alpha"), true, "127.0.0.2"), elsewhere("beta", stage().keys.at("beta"), true);
+		LAPILLI_CHECK_EQ(here.open_session(), "ok");
+		LAPILLI_CHECK_EQ(elsewhere.open_session(), "lost");
+	}
+	chosen.clear();
+	const auto running = stage().open();
+	Service beta("beta", stage().keys.at("beta"), true);
+	LAPILLI_CHECK_EQ(beta.open_session(), "ok"); // 選ばなければ、一般の待受の先頭
+}
+
+LAPILLI_TEST("起動の前の点検は、動いている受け口の隣で試せて、開けない理由を知らせる") {
+	reset();
+	auto config = world().config;
+	const auto tried = [&config] {
+		try {
+			return wire::try_service_link(config);
+		} catch (const std::exception& error) {
+			return std::string(error.what());
+		}
+	};
+	const std::filesystem::path folder = std::filesystem::temp_directory_path() / ("crl-" + app::random_uuid().substr(0, 8)); // 口の path には長さの上限がある
+	::setenv("XDG_RUNTIME_DIR", folder.c_str(), 1); // まだ無いフォルダ
+	LAPILLI_CHECK(tried().starts_with("cannot listen for services: the folder for services on this machine"));
+	std::filesystem::create_directory(folder);
+	{
+		const auto running = stage().open();
+		for (int i = 0; i < 2; ++i) LAPILLI_CHECK_EQ(tried(), "this machine and 127.0.0.1 (port 0 is not tried)");
+		Service alpha("alpha", stage().keys.at("alpha"));
+		LAPILLI_CHECK_EQ(alpha.open_session(), "ok"); // 点検は、動いている受け口に触れない
+	}
+	config.service_link->host = "10.255.255.254"; // この PC に無いアドレス
+	LAPILLI_CHECK(tried().contains("cannot use 10.255.255.254 (CERNERE_SERVICE_LINK_HOST"));
+	config.service_link->port.reset();
+	LAPILLI_CHECK_EQ(tried(), "this machine");
+	config.service_link->private_key_pem = "not a key";
+	LAPILLI_CHECK(!tried().starts_with("this machine"));
+	::unsetenv("XDG_RUNTIME_DIR");
+	std::filesystem::remove_all(folder);
 }

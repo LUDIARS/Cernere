@@ -129,7 +129,7 @@ inline void reset() {
 /** サービスの代わり。各サービスが書くのと同じ組み立てで Cernere につなぐ。 */
 class Service {
 public:
-	Service(std::string name, const KeyPair& key, bool remote = false)
+	Service(std::string name, const KeyPair& key, bool remote = false, const std::string& host = "127.0.0.1")
 	    : name_(std::move(name)), key_(key), trust(name_, {.service = "cernere", .keys = {stage().own.fingerprint}}) {
 		celeritas::NodeOptions options;
 		options.service = name_;
@@ -154,7 +154,7 @@ public:
 		celeritas::PeerAddress address{.service = "cernere", .local_name = local_name("cernere")};
 		if (remote) {
 			address.local = false;
-			address.url = "wss://127.0.0.1:" + std::to_string(stage().link->remote_port());
+			address.url = "wss://" + host + ":" + std::to_string(stage().link->remote_port());
 		}
 		static_cast<void>(node->peer(address));
 	}

@@ -9,9 +9,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { connect as connectTls } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -22,7 +23,7 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const work = join(tmpdir(), "cernere-rehearsal-" + randomBytes(4).toString("hex"));
 mkdirSync(work);
 
-const PORT = 18086, WEB = 15173, PG = 55532, REDIS = 56479;
+const PORT = 18086, LINK = 18087, WEB = 15173, PG = 55532, REDIS = 56479;
 const backend = `http://127.0.0.1:${PORT}`, web = `http://127.0.0.1:${WEB}`, publicUrl = "https://id.rehearsal.example";
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -54,6 +55,29 @@ const settings = {
   GOOGLE_CLIENT_ID: "rehearsal", GOOGLE_CLIENT_SECRET: "rehearsal", GOOGLE_REDIRECT_URI: `${publicUrl}/auth/google/callback`,
 };
 
+// サービス間の接続の受け口は C++ 版だけにある。口は、コンテナの外のサービスが探すフォルダに出来る。
+const linkKey = generateKeyPairSync("ed25519"), runtime = join(work, "run");
+mkdirSync(runtime, { mode: 0o700 });
+const link = { CERNERE_SERVICE_LINK_KEY: linkKey.privateKey.export({ type: "pkcs8", format: "pem" }), CERNERE_SERVICE_LINK_PORT: String(LINK), CERNERE_SERVICE_LINK_HOST: "127.0.0.2", XDG_RUNTIME_DIR: runtime };
+const linkSocket = join(runtime, "celeritas", "cernere.sock");
+/** 別の PC のサービスから見える鍵の指紋。 */
+const linkFingerprint = () => new Promise((resolve, reject) => {
+  const socket = connectTls({ host: link.CERNERE_SERVICE_LINK_HOST, port: LINK, rejectUnauthorized: false }, () => {
+    const spki = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
+    socket.destroy();
+    resolve(sha256(spki).toString("hex"));
+  });
+  socket.setTimeout(10_000, () => socket.destroy(new Error("the service link did not answer")));
+  socket.on("error", reject);
+});
+async function verifyLink(output) {
+  const expected = sha256(linkKey.publicKey.export({ type: "spki", format: "der" })).toString("hex");
+  for (let i = 0; !output().includes("service link open"); ++i) { assert(i < 100, "the service link did not open"); await sleep(50); }
+  assert(output().includes(expected));
+  assert.equal(await linkFingerprint(), expected);
+  assert(existsSync(linkSocket), "no endpoint for the services on this machine");
+}
+
 // ── 2 つの版の起動と停止 ──
 const outputs = {};
 let running; // いま動いている版
@@ -66,7 +90,7 @@ function launch(label, command, args, cwd, env) {
 }
 const versions = {
   node: () => launch("node", process.execPath, ["dist/bootstrap.js"], join(options.node, "server"), settings),
-  native: () => launch("native", "sh", [join(root, "native/deploy/cernere-container.sh"), "serve"], root, { ...settings, CERNERE_IMAGE: process.env.CERNERE_IMAGE, CERNERE_CONTAINER_NAME: "rh-cernere", VESTIGIUM_LOGS_DIR: join(work, "vestigium"), LOG_DIR: join(work, "auth") }),
+  native: () => launch("native", "sh", [join(root, "native/deploy/cernere-container.sh"), "serve"], root, { ...settings, ...link, CERNERE_IMAGE: process.env.CERNERE_IMAGE, CERNERE_CONTAINER_NAME: "rh-cernere", VESTIGIUM_LOGS_DIR: join(work, "vestigium"), LOG_DIR: join(work, "auth") }),
 };
 async function start(version) {
   const child = versions[version](), begun = Date.now();
@@ -256,6 +280,11 @@ try {
   assert(passed.code === 0 && /migrations: none pending/.test(passed.output) && /stored signing key is readable/.test(passed.output), passed.output);
   const wrong = await check({ DATABASE_URL: settings.DATABASE_URL.replace(secrets.pg, "wrong-password") });
   assert(wrong.code !== 0 && /error database/.test(wrong.output) && !wrong.output.includes("wrong-password"), wrong.output);
+  assert(/service link: off/.test(passed.output), passed.output);
+  const linked = await check(link);
+  assert(linked.code === 0 && /ok +service link: opens on this machine and 127\.0\.0\.2/.test(linked.output), linked.output);
+  const unreachable = await check({ ...link, CERNERE_SERVICE_LINK_HOST: "10.255.255.254" }); // この機械に無いアドレス
+  assert(unreachable.code !== 0 && /error service link/.test(unreachable.output), unreachable.output);
   assert.equal(state(), initial);
   console.log("ok check runs beside node");
   const steps = ["node", "native", "node", "native"];
@@ -264,6 +293,11 @@ try {
     if (index > 0) running = await swap(running, version, open);
     open = await verify(`${version} ${index + 1}`);
     assert.equal(state(), initial, "migrations or shared tables changed"); // どちらの版で起動しても DB の形は変わらない
+    if (version === "native") {
+      await verifyLink(() => outputs.native);
+      assert.equal((await check(link)).code, 0); // 動いている受け口の隣でも点検できる
+      await verifyLink(() => outputs.native);
+    }
     console.log(`ok ${index + 1} ${version}: resident ${resident(running)}`);
   }
 
@@ -273,14 +307,16 @@ try {
   running = await start("native");
   ok(await call("/api/auth/me", { token: history.at(-1).login.accessToken }));
   console.log("ok 5 native restarts after its launcher was killed");
+  await verifyLink(() => outputs.native); // 残っていた口も引き継ぐ
   assert.equal(await stop(running), 0);
+  assert(!existsSync(linkSocket));
   running = undefined;
 
   // 設定が足りなければ起動しない。
   const refused = launch("refused", "sh", [join(root, "native/deploy/cernere-container.sh"), "serve"], root, { ...settings, LISTEN_HOST: "", CERNERE_IMAGE: process.env.CERNERE_IMAGE, CERNERE_CONTAINER_NAME: "rh-cernere" });
   assert.notEqual(await refused.done, 0);
   console.log("ok 6 native refuses to start without LISTEN_HOST in production");
-  const secretsSeen = Object.values(outputs).join("").match(new RegExp([secrets.pg, secrets.redis, settings.JWT_SECRET, projectSecret].join("|")));
+  const secretsSeen = Object.values(outputs).join("").match(new RegExp(["PRIVATE KEY", secrets.pg, secrets.redis, settings.JWT_SECRET, projectSecret].join("|")));
   assert.equal(secretsSeen, null, "a secret reached the output");
   console.log(`rehearsal passed (reconnected ${reconnects} times)`);
 } catch (error) {

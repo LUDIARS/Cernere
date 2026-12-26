@@ -189,13 +189,14 @@ LAPILLI_TEST("起動の前の点検は、何も書かずに足りないものを
 	const std::filesystem::path migrations = test::env_or_empty("CR_MIGRATIONS_DIR");
 	app::Config config = w.config;
 	std::string out;
+	std::function<std::string()> link = [] { return std::string("this machine"); };
 	const auto check = [&](const std::string& skip, bool redis = true) {
 		out.clear();
 		const core::EnvSource settings = [&skip](const std::string& name) -> std::optional<std::string> {
 			if (name == "CERNERE_MIGRATIONS_SKIP") return skip;
 			return std::nullopt;
 		};
-		return app::preflight(config, settings, w.db, [redis] { return redis; }, migrations, [&out](const std::string& line) { out += line + "\n"; });
+		return app::preflight(config, settings, w.db, [redis] { return redis; }, migrations, [&out](const std::string& line) { out += line + "\n"; }, link);
 	};
 	const auto count = [&](const std::string& table) { return *w.db.query("SELECT count(*)::text AS n FROM " + table).at(0, "n"); };
 	const auto has = [&](const std::string& text) { return out.find(text) != std::string::npos; };
@@ -216,6 +217,14 @@ LAPILLI_TEST("起動の前の点検は、何も書かずに足りないものを
 	LAPILLI_CHECK(!check(kFreshDbSkip) && has("error oidc: stored signing key is not readable"));
 	config.secret_key = secret;
 	LAPILLI_CHECK(count("oidc_signing_keys") == "1" && count("_migrations") == applied);
+
+	// サービス間の接続は、設定があるときだけ試し、開けなければ点検が通らない。
+	LAPILLI_CHECK(check(kFreshDbSkip) && has("warn  service link: off (CERNERE_SERVICE_LINK_KEY)"));
+	config.service_link = app::ServiceLinkConfig{.private_key_pem = "unused", .port = {}};
+	LAPILLI_CHECK(check(kFreshDbSkip) && has("ok    service link: opens on this machine"));
+	link = []() -> std::string { throw std::runtime_error("no folder"); };
+	LAPILLI_CHECK(!check(kFreshDbSkip) && has("error service link: no folder") && has("check failed"));
+	config.service_link.reset();
 
 	// 改名の前の記録だけがある DB でも、流し直すことにはならない。
 	const auto renames = io::renamed_migrations_in(migrations);

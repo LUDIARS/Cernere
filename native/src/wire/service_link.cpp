@@ -180,10 +180,34 @@ std::string diagnosis(const std::string& code) {
 	return encoded(list);
 }
 
-/** 一般の待受と同じ機械の口で受ける。 */
+/** 別の PC から受けるアドレス。決めていなければ、一般の待受の先頭と同じ。 */
 std::string listen_address(const app::Config& config) {
+	if (!config.service_link->host.empty()) return config.service_link->host;
 	if (config.listen_hosts.empty()) return "0.0.0.0";
 	return config.listen_hosts.front() == "localhost" ? "127.0.0.1" : config.listen_hosts.front();
+}
+
+/** 自分の鍵と、受ける場所。 */
+celeritas::NodeOptions endpoint(const app::Config& config, std::uint16_t port) {
+	celeritas::NodeOptions out;
+	out.service = own_service;
+	out.identity.private_key_pem = config.service_link->private_key_pem;
+	out.identity.certificate_pem = portus::tls_self_signed(out.identity.private_key_pem);
+	if (config.service_link->port) out.remote = celeritas::RemoteListener{.address = listen_address(config), .port = port};
+	return out;
+}
+std::unique_ptr<celeritas::Node> listening(celeritas::NodeOptions options) {
+	const auto address = options.remote ? options.remote->address : std::string();
+	auto started = celeritas::Node::start(std::move(options));
+	if (started.node) return std::move(started.node);
+	std::string why(celeritas::to_string(started.error));
+	if (started.error == celeritas::SetupError::Local) {
+		why = "the folder for services on this machine ($XDG_RUNTIME_DIR/celeritas, or /tmp/celeritas-<uid>) must be writable and belong only to this user, "
+		      "and no other Cernere may be using it";
+	} else if (started.error == celeritas::SetupError::Remote) {
+		why = "cannot use " + address + " (CERNERE_SERVICE_LINK_HOST, or the first LISTEN_HOST) with CERNERE_SERVICE_LINK_PORT";
+	}
+	throw std::runtime_error("cannot listen for services: " + why);
 }
 
 struct Waiter {
@@ -232,11 +256,8 @@ struct ServiceLink::Impl {
 	    : db(deps.db), store(deps.sessions), config(deps.config), commands(deps, dispatcher), limits(link_limits), subjects(link_limits.watches) {
 		if (deps.projects == nullptr || deps.external == nullptr) throw std::logic_error("service link: projects and external are required");
 		if (!config.service_link || !config.paseto) throw std::runtime_error("service link: the key and the PASETO keys are required");
-		celeritas::NodeOptions options;
-		options.service = own_service;
+		auto options = endpoint(config, static_cast<std::uint16_t>(config.service_link->port.value_or(0)));
 		options.local_name = std::move(local_name);
-		options.identity.private_key_pem = config.service_link->private_key_pem;
-		options.identity.certificate_pem = portus::tls_self_signed(options.identity.private_key_pem);
 		key_sha256 = portus::tls_key_sha256(options.identity.certificate_pem).value();
 		options.peer_check = [this](const celeritas::PeerKey& key) { return trust.service_for_key(key.sha256); };
 		options.verify = [this](const celeritas::Credentials& credentials) { return verify(credentials); };
@@ -248,15 +269,9 @@ struct ServiceLink::Impl {
 		add(options, check_subject, [this](const Request& request, const Reply& reply) { check(request, reply); });
 		add(options, wait_subject, [this](const Request& request, const Reply& reply) { wait_revoked(request, reply); });
 		add(options, end_subject, [this](const Request& request, const Reply& reply) { end_login(request, reply); });
-		if (config.service_link->port) {
-			options.remote = celeritas::RemoteListener{.address = listen_address(config),
-			                                           .port = static_cast<std::uint16_t>(*config.service_link->port)};
-		}
 		options.log = [](const std::string& line) { core::log::warn("[service-link] " + line); };
 		reload();
-		auto started = celeritas::Node::start(std::move(options));
-		if (!started.node) throw std::runtime_error("service link: cannot listen: " + std::string(celeritas::to_string(started.error)));
-		node = std::move(started.node);
+		node = listening(std::move(options));
 		ticker = std::jthread([this](const std::stop_token& stop) {
 			repeat(stop, "the register", [this] {
 				if (reload()) node->recheck_peers();
@@ -771,5 +786,13 @@ ServiceLink::ServiceLink(const app::AuthDeps& deps, const app::ProjectDispatcher
 ServiceLink::~ServiceLink() = default;
 std::uint16_t ServiceLink::remote_port() const { return impl_->node->remote_port(); }
 const std::string& ServiceLink::key_sha256() const { return impl_->key_sha256; }
+
+std::string try_service_link(const app::Config& config) {
+	auto options = endpoint(config, 0);
+	options.local_name = std::string(own_service) + "-check";
+	options.peer_check = [](const celeritas::PeerKey&) { return std::nullopt; };
+	listening(std::move(options))->stop();
+	return config.service_link->port ? "this machine and " + listen_address(config) + " (port " + std::to_string(*config.service_link->port) + " is not tried)" : "this machine";
+}
 
 } // namespace cr::wire

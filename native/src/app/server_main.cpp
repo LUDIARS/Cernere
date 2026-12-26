@@ -3,7 +3,7 @@
 // cernere-server: C++ 版の常駐サーバ (段階 1 の範囲は PORTING.md §5)。
 // 起動順は index.ts に合わせる: 設定 (足りなければ拒否) → Postgres / Redis の疎通 → 待受。
 // migration は起動時には流さない (cernere-migrate を先に。Node 版との並行稼働中に二重に適用しないため)。
-// `cernere-server --check` は、同じ設定で起動できるかを点検して終わる (何も書かず、待ち受けもしない)。
+// `cernere-server --check` は、同じ設定で起動できるかを点検して終わる (DB にも Redis にも書かず、要求を受けない)。
 
 #include <chrono>
 #include <iostream>
@@ -38,7 +38,6 @@
 #include "io/migrate.hpp"
 #include "io/pg.hpp"
 #include "io/redis.hpp"
-#include "portus/tls_mutual.hpp"
 #include "wire/service_link.hpp"
 
 namespace {
@@ -58,8 +57,10 @@ int check() {
 			app::SessionStore sessions(redis, db, config);
 			const app::workload::WorkloadListener certificate(db, sessions, config); // 証明書と鍵を読むだけ
 		}
-		if (config.service_link) static_cast<void>(portus::tls_self_signed(config.service_link->private_key_pem)); // 鍵を読むだけ
-		return app::preflight(config, env, db, [&redis] { return redis.ping(); }, io::resolve_migrations_dir(std::filesystem::current_path()), say) ? 0 : 1;
+		return app::preflight(config, env, db, [&redis] { return redis.ping(); }, io::resolve_migrations_dir(std::filesystem::current_path()), say,
+		                      [&config] { return wire::try_service_link(config); })
+		           ? 0
+		           : 1;
 	} catch (const std::exception& e) {
 		say(std::string("error settings: ") + e.what());
 		say("check failed");
