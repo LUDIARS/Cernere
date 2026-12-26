@@ -165,7 +165,7 @@ int main(int argc, char** argv) {
 		// サービス間の接続。登録した鍵を示したサービスだけがつながる。
 		std::optional<wire::ServiceLink> link;
 		if (config.service_link) {
-			link.emplace(db, sessions, config);
+			link.emplace(app::AuthDeps{db, sessions, config, &projects, &registry, &external}, project_dispatcher);
 			core::log::info("[cernere] service link open (key " + link->key_sha256() +
 			                (config.service_link->port ? ", port " + std::to_string(link->remote_port()) : ", this machine only") + ")");
 		}

@@ -1,7 +1,7 @@
 // Domain: service-link
 // @spec サービス間の接続の API
 #pragma once
-// サービス間の接続の受け口。登録した鍵を示した相手だけとつながり、相手の一覧と、ほかのサービスを呼ぶための資格を渡す。
+// サービス間の接続の受け口。登録した鍵を示した相手だけとつながり、相手の一覧と、ほかのサービスを呼ぶための資格を渡し、サービスの資格で呼ぶ操作を受ける。
 //
 // - セッションは 1 つのサービスに 1 つ。開くときだけ client id と secret を確かめ、その後は短い token で確かめる。
 // - 登録・鍵・組の変化は DB を見て知る (Node 版や運用のコマンドが変えた分も同じ)。変わったら、待っている要求にすぐ答え、張ってある接続を見直す。
@@ -13,9 +13,8 @@
 #include <optional>
 #include <string>
 
-#include "app/config.hpp"
-#include "app/session_store.hpp"
-#include "io/pg.hpp"
+#include "app/auth_http.hpp"
+#include "app/project_dispatch.hpp"
 
 namespace cr::wire {
 
@@ -29,8 +28,8 @@ struct LinkTimes {
 // Thread-safety: thread-safe。作るときに待ち受けを始め、壊すときに止める。
 class ServiceLink {
 public:
-	/** config.service_link と config.paseto が要る。待ち受けられなければ std::runtime_error。 */
-	ServiceLink(io::Database& db, app::SessionStore& sessions, const app::Config& config, LinkTimes times = {}, std::string local_name = {});
+	/** config の service_link と paseto、deps の projects と external が要る。待ち受けられなければ std::runtime_error。 */
+	ServiceLink(const app::AuthDeps& deps, const app::ProjectDispatcher& dispatcher, LinkTimes times = {}, std::string local_name = {});
 	~ServiceLink();
 	ServiceLink(const ServiceLink&) = delete;
 	ServiceLink& operator=(const ServiceLink&) = delete;

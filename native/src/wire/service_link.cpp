@@ -15,7 +15,7 @@
 
 #include <celeritas/node.hpp>
 
-#include "app/auth_http.hpp"
+#include "app/work_pool.hpp"
 #include "core/bcrypt.hpp"
 #include "core/integer.hpp"
 #include "core/log.hpp"
@@ -25,6 +25,7 @@
 #include "portus/service_trust.hpp"
 #include "portus/tls_mutual.hpp"
 #include "wire/service_book.hpp"
+#include "wire/service_commands.hpp"
 
 namespace cr::wire {
 
@@ -35,6 +36,7 @@ using Clock = std::chrono::steady_clock;
 using celeritas::Reply;
 using celeritas::Request;
 using Operation = portus::ServiceLinkOperation;
+constexpr auto command_operation = static_cast<Operation>(0x0504); // セッションの操作ではないので、Portus の一覧には無い
 
 /** 契約の error (spec/interface/service-link.md)。 */
 enum class Code : std::uint16_t {
@@ -45,6 +47,7 @@ enum class Code : std::uint16_t {
 	closed = 0x0505,
 	busy = 0x0506,
 	unavailable = 0x0507,
+	command_failed = 0x0508,
 };
 constexpr std::uint16_t number(Code code) { return static_cast<std::uint16_t>(code); }
 
@@ -57,6 +60,7 @@ struct Refused {
 
 constexpr std::int64_t open_failures = 10, open_window_secs = 60; // 1 つのサービスが、間違えた資格で開こうとしてよい回数
 constexpr std::size_t max_text = 256;
+constexpr std::size_t command_threads = 6; // 操作を同時に動かす数。DB の接続 (10) を使い切らない
 
 /** 決めた項目だけの、文字列の入力。 */
 std::vector<std::string> texts(const Json& params, std::initializer_list<const char*> keys) {
@@ -70,10 +74,36 @@ std::vector<std::string> texts(const Json& params, std::initializer_list<const c
 	return out;
 }
 
+/** module か action の名前。 */
+std::string name(const Json& params, const char* key) {
+	const auto* value = params.find(key);
+	if (value == nullptr || !value->is_string() || value->as_string().empty() || value->as_string().size() > max_text ||
+	    !std::ranges::all_of(value->as_string(), [](char c) { return c > ' ' && c < '\x7f'; })) {
+		throw Refused{Code::invalid_argument, "bad params"};
+	}
+	return value->as_string();
+}
+
+CommandRequest command_request(const Json& params) {
+	CommandRequest out{name(params, "module"), name(params, "action"), {}};
+	const auto* payload = params.find("payload");
+	if (payload != nullptr && !payload->is_string()) throw Refused{Code::invalid_argument, "bad params"};
+	if (params.members().size() != (payload == nullptr ? 2U : 3U)) throw Refused{Code::invalid_argument, "bad params"};
+	if (payload != nullptr) out.payload = payload->as_string();
+	return out;
+}
+
 std::string encoded(const Json& body) {
 	auto bytes = portus::cbor_encode(body);
 	if (!bytes.bytes) throw std::runtime_error("cannot encode an answer");
 	return *std::move(bytes.bytes);
+}
+
+/** 失敗の種類を 1 つだけ入れた診断。 */
+std::string diagnosis(const std::string& code) {
+	auto list = Json::array();
+	list.push_back(Json::object({{"code", code}}));
+	return encoded(list);
 }
 
 /** 一般の待受と同じ機械の口で受ける。 */
@@ -100,6 +130,7 @@ struct ServiceLink::Impl {
 	io::Database& db;
 	app::SessionStore& store;
 	const app::Config& config;
+	const ServiceCommands commands;
 	const LinkTimes times;
 	std::string key_sha256{};
 	portus::ServiceTrust trust{own_service};
@@ -109,10 +140,12 @@ struct ServiceLink::Impl {
 	Clock::time_point read_at{};                              // mutex。最後に DB を読めた時刻
 	std::map<std::string, Session, std::less<>> sessions{};   // mutex。サービス → 今のセッション
 	std::unique_ptr<celeritas::Node> node{};
+	app::WorkPool pool{command_threads}; // 接続を受ける糸と分け、長い操作が、ほかのサービスのセッションを待たせないようにする
 	std::jthread ticker{}; // 最後に作り、最初に止める
 
-	Impl(io::Database& database, app::SessionStore& session_store, const app::Config& settings, LinkTimes link_times, std::string local_name)
-	    : db(database), store(session_store), config(settings), times(link_times) {
+	Impl(const app::AuthDeps& deps, const app::ProjectDispatcher& dispatcher, LinkTimes link_times, std::string local_name)
+	    : db(deps.db), store(deps.sessions), config(deps.config), commands(deps, dispatcher), times(link_times) {
+		if (deps.projects == nullptr || deps.external == nullptr) throw std::logic_error("service link: projects and external are required");
 		if (!config.service_link || !config.paseto) throw std::runtime_error("service link: the key and the PASETO keys are required");
 		celeritas::NodeOptions options;
 		options.service = own_service;
@@ -125,6 +158,7 @@ struct ServiceLink::Impl {
 		add(options, Operation::open_session, [this](const Request& request, const Reply& reply) { open(request, reply); });
 		add(options, Operation::issue_service_auth, [this](const Request& request, const Reply& reply) { issue(request, reply); });
 		add(options, Operation::wait_register, [this](const Request& request, const Reply& reply) { wait(request, reply); });
+		add(options, command_operation, [this](const Request& request, const Reply& reply) { command(request, reply); });
 		if (config.service_link->port) {
 			options.remote = celeritas::RemoteListener{.address = listen_address(config),
 			                                           .port = static_cast<std::uint16_t>(*config.service_link->port)};
@@ -259,6 +293,24 @@ struct ServiceLink::Impl {
 		if (changed) reply.finish(encoded(*changed));
 	}
 
+	void command(const Request& request, const Reply& reply) {
+		CommandCaller caller;
+		{
+			const std::lock_guard lock(mutex);
+			const auto& found = known(request.caller.service);
+			caller = {found.project_key, found.client_id, found.generation};
+		}
+		pool.post([this, reply, caller = std::move(caller), asked = command_request(request.params)] {
+			const auto outcome = commands.run(caller, asked);
+			if (outcome.ok()) {
+				reply.finish(encoded(Json::object({{"result", outcome.result}})));
+			} else {
+				reply.refuse({.code = number(Code::command_failed), .retryable = outcome.retryable, .message = outcome.message,
+				              .diagnostics = diagnosis(outcome.code)});
+			}
+		});
+	}
+
 	/** 今の登録。mutex の中で呼ぶ。DB をしばらく読めていなければ、古い登録で答えない。 */
 	const LinkedService& known(const std::string& service) {
 		if (Clock::now() - read_at > times.stale) throw unavailable;
@@ -364,8 +416,8 @@ struct ServiceLink::Impl {
 	}
 };
 
-ServiceLink::ServiceLink(io::Database& db, app::SessionStore& sessions, const app::Config& config, LinkTimes times, std::string local_name)
-    : impl_(std::make_unique<Impl>(db, sessions, config, times, std::move(local_name))) {}
+ServiceLink::ServiceLink(const app::AuthDeps& deps, const app::ProjectDispatcher& dispatcher, LinkTimes times, std::string local_name)
+    : impl_(std::make_unique<Impl>(deps, dispatcher, times, std::move(local_name))) {}
 ServiceLink::~ServiceLink() = default;
 std::uint16_t ServiceLink::remote_port() const { return impl_->node->remote_port(); }
 const std::string& ServiceLink::key_sha256() const { return impl_->key_sha256; }

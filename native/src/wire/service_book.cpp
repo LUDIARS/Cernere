@@ -27,7 +27,7 @@ portus::Json json_texts(const std::vector<std::string>& values) {
 ServiceBook ServiceBook::load(io::Database& db) {
 	// 1 つの文で読むので、登録・鍵・組はどれも同じ時点のもの。
 	const auto rows = db.query(
-	    "SELECT (SELECT coalesce(jsonb_agg(jsonb_build_object('key', p.key, 'service', p.storage_slug, 'generation', p.credential_generation, "
+	    "SELECT (SELECT coalesce(jsonb_agg(jsonb_build_object('key', p.key, 'client', p.client_id, 'service', p.storage_slug, 'generation', p.credential_generation, "
 	    "'schema', p.schema_definition, 'keys', k.fingerprints)), '[]') FROM managed_projects p JOIN "
 	    "(SELECT project_key, jsonb_agg(fingerprint ORDER BY fingerprint) AS fingerprints FROM service_transport_keys "
 	    "WHERE revoked_at IS NULL AND expires_at > now() GROUP BY project_key) k ON k.project_key = p.key WHERE p.is_active)::text, "
@@ -39,7 +39,7 @@ ServiceBook ServiceBook::load(io::Database& db) {
 		const auto name = row.at("service").get<std::string>();
 		if (name == own_service) continue; // 自分の名前を名乗る登録は、相手として扱わない
 		names.emplace(row.at("key").get<std::string>(), name);
-		book.services_.emplace(name, LinkedService{row.at("generation").get<std::int64_t>(), texts(row.at("keys")),
+		book.services_.emplace(name, LinkedService{row.at("key").get<std::string>(), row.at("client").get<std::string>(), row.at("generation").get<std::int64_t>(), texts(row.at("keys")),
 		                                          texts(app::declared_service_scopes(row.at("schema"))), {}});
 	}
 	const auto allow = [&](const std::string& from, const std::string& to) {

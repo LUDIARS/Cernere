@@ -141,6 +141,8 @@ std::string generate_tool_token(const Config& config, const std::string& tool_id
 	return core::jwt::sign_hs256(c, config.jwt_secret, core::now_ms() / 1000, service_token_seconds);
 }
 
+} // namespace
+
 std::string generate_project_token(const Config& config, const std::string& client_id, const std::string& project_key,
                                    std::int64_t credential_generation) {
 	Json c = Json::object();
@@ -150,6 +152,8 @@ std::string generate_project_token(const Config& config, const std::string& clie
 	c["tokenType"] = "project";
 	return core::jwt::sign_hs256(c, config.jwt_secret, core::now_ms() / 1000, service_token_seconds);
 }
+
+namespace {
 
 void log_project_login_failed(const std::optional<std::string>& client_id, const std::string& error, const AuthRequestCtx& ctx) {
 	Json f = Json::object();
