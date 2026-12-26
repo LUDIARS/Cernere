@@ -66,8 +66,9 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 | OpenSSL 3 | システム (Ubuntu 24.04: 3.0.13) | `find_package(OpenSSL 3)` |
 | libpq | システム (16.x) | `find_package(PostgreSQL)` |
 | libxcrypt (`libcrypt`) | システム (Ubuntu 24.04: 4.4.36) | `find_library(crypt)`。bcrypt だけに使う (Linux。Windows には無い → §7-10) |
-| Lorica | `8ca65b83061d828f2b4cb044c50e0ba20214e64e` | Lapilli が固定する版。Portus も同じものを使う |
-| Portus C++ | `4db217d0001663c44a9a75243d57fb59940292a8` | FetchContent か `-DFETCHCONTENT_SOURCE_DIR_PORTUS=<checkout>`。HTTPS |
+| Lorica | `bf6e494bb709b9c567e1f73c40968e35553dffe1` | Celeritas が求める、契約つきの版。Portus と Lapilli も同じものを使う |
+| Celeritas | `e59ac62f2c1635d1f325eebc95b90a10e45600d0` | FetchContent か `-DFETCHCONTENT_SOURCE_DIR_CELERITAS`。サービス間の接続 (`src/wire`) だけが使う |
+| Portus C++ | `5c5d259b47c8e0c135123b909f6c19663d59f1b5` | FetchContent か `-DFETCHCONTENT_SOURCE_DIR_PORTUS=<checkout>`。HTTPS |
 | Lapilli native | `33c28e78dea6d89ffecc83e1b7732b8b772da4bf` (HTTP サーバの WebSocket・複数アドレスの待受を含む) | FetchContent か `-DLAPILLI_SOURCE_DIR` |
 
 hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない (bcrypt は OS の libxcrypt を使う) (前例と同じ「外から取ってくるコードは入れない」)。
@@ -780,7 +781,7 @@ RFC 5903 §8.1 の公開の試験値を使う。
 # 依存: CMake 3.24+、Ninja、GCC 13 以降 (Linux だけ。§7-10)、OpenSSL 3・libpq・libxcrypt の開発パッケージ
 # (Ubuntu: libssl-dev libpq-dev libcrypt-dev)
 cmake -S native -B native/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  [-DLAPILLI_SOURCE_DIR=<Lapilli>] [-DLORICA_SOURCE_DIR=<Lorica@8ca65b8>] \
+  [-DLAPILLI_SOURCE_DIR=<Lapilli>] [-DLORICA_SOURCE_DIR=<Lorica@bf6e494>] \
   [-DFETCHCONTENT_SOURCE_DIR_BOOST=<boost-1.87.0>] [-DFETCHCONTENT_SOURCE_DIR_JSON=<json>]
 cmake --build native/build
 # 外部に繋がないテスト + (あれば) 実際の Redis / Postgres を使うテスト

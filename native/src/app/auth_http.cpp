@@ -45,7 +45,6 @@ constexpr std::int64_t access_token_seconds = 15 * 60;
 constexpr int refresh_conflict_seconds = 10;
 constexpr std::int64_t service_token_seconds = 60 * 60;
 constexpr std::int64_t refresh_token_days = 30;
-constexpr std::int64_t service_paseto_ttl_sec = 15 * 60;
 
 const char* const retired_message = "This sign-in method has been retired. Sign in with a passkey.";
 

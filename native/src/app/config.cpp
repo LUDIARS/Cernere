@@ -191,10 +191,30 @@ Config load_config(const core::EnvSource& env) {
 	c.discord = load_oauth_client(env, "DISCORD", c.discord);
 	c.glab = read_glab_config(env);
 	c.workload_tls = read_workload_tls(env, c.listen_port);
+	c.service_link = read_service_link(env, c.listen_port, c.workload_tls);
+	if (c.service_link && !c.paseto) throw core::ConfigError("CERNERE_SERVICE_LINK_KEY requires the CERNERE_PASETO_* keys (they sign the credentials between services)");
 	c.discord_alert_bot_token = core::env_string(env, "CERNERE_DISCORD_ALERT_BOT_TOKEN", std::string());
 	c.google_hosted_domains = core::env_string(env, "GOOGLE_OIDC_HOSTED_DOMAINS", std::string());
 	return c;
 }
+
+namespace {
+
+/** 空でない値を port として読む。 */
+int read_port(const std::string& raw, const std::string& name) {
+	const int port = raw.size() <= 5 && raw.find_first_not_of("0123456789") == std::string::npos ? core::require_integer<int>(raw) : 0;
+	if (port < 1 || port > 65535) throw core::ConfigError(name + " must be an integer port between 1 and 65535");
+	return port;
+}
+
+/** Vault や環境変数で、改行を \n の 2 文字で渡した PEM を戻す。 */
+std::string read_pem(const core::EnvSource& env, const char* key) {
+	std::string pem = env(key).value_or("");
+	for (std::size_t at = 0; (at = pem.find("\\n", at)) != std::string::npos; ++at) pem.replace(at, 2, "\n");
+	return lapilli::text::js_trim(pem);
+}
+
+} // namespace
 
 std::optional<WorkloadTls> read_workload_tls(const core::EnvSource& env, int listen_port) {
 	std::vector<std::string> values, missing;
@@ -207,11 +227,22 @@ std::optional<WorkloadTls> read_workload_tls(const core::EnvSource& env, int lis
 		throw core::ConfigError("Workload TLS listener requires CERNERE_TLS_CERT_FILE, CERNERE_TLS_KEY_FILE, CERNERE_WORKLOAD_TLS_PORT together (missing: " +
 		                        lapilli::text::js_join(missing, ", ") + ")");
 	}
-	const auto& raw = values[2];
-	const int port = raw.size() <= 5 && raw.find_first_not_of("0123456789") == std::string::npos ? core::require_integer<int>(raw) : 0;
-	if (port < 1 || port > 65535) throw core::ConfigError("CERNERE_WORKLOAD_TLS_PORT must be an integer port between 1 and 65535");
+	const int port = read_port(values[2], "CERNERE_WORKLOAD_TLS_PORT");
 	if (port == listen_port) throw core::ConfigError("CERNERE_WORKLOAD_TLS_PORT must differ from LISTEN_PORT (the general listener stays plain HTTP)");
 	return WorkloadTls{values[0], values[1], port};
+}
+
+std::optional<ServiceLinkConfig> read_service_link(const core::EnvSource& env, int listen_port, const std::optional<WorkloadTls>& workload) {
+	ServiceLinkConfig out{.private_key_pem = read_pem(env, "CERNERE_SERVICE_LINK_KEY"), .port = {}};
+	const auto port = lapilli::text::js_trim(env("CERNERE_SERVICE_LINK_PORT").value_or(""));
+	if (out.private_key_pem.empty()) {
+		if (!port.empty()) throw core::ConfigError("CERNERE_SERVICE_LINK_PORT requires CERNERE_SERVICE_LINK_KEY");
+		return std::nullopt;
+	}
+	if (port.empty()) return out;
+	out.port = read_port(port, "CERNERE_SERVICE_LINK_PORT");
+	if (*out.port == listen_port || (workload && *out.port == workload->port)) throw core::ConfigError("CERNERE_SERVICE_LINK_PORT must differ from the other listeners");
+	return out;
 }
 
 std::optional<GlabConfig> read_glab_config(const core::EnvSource& env) {
@@ -220,10 +251,7 @@ std::optional<GlabConfig> read_glab_config(const core::EnvSource& env) {
 	static const std::regex slug("[A-Za-z0-9][A-Za-z0-9._-]{0,99}");
 	GlabConfig out{.organization_id = value("CERNERE_GLAB_ORGANIZATION_ID"), .github = {}};
 	if (!std::regex_match(out.organization_id, uuid)) return std::nullopt;
-	// Vault や環境変数では、改行を \n の 2 文字で渡すことがある。
-	std::string pem = env("CERNERE_GLAB_GITHUB_APP_PRIVATE_KEY").value_or("");
-	for (std::size_t at = 0; (at = pem.find("\\n", at)) != std::string::npos; ++at) pem.replace(at, 2, "\n");
-	GlabConfig::Github g{value("CERNERE_GLAB_GITHUB_ORG"), value("CERNERE_GLAB_GITHUB_APP_ID"), value("CERNERE_GLAB_GITHUB_INSTALLATION_ID"), lapilli::text::js_trim(pem),
+	GlabConfig::Github g{value("CERNERE_GLAB_GITHUB_ORG"), value("CERNERE_GLAB_GITHUB_APP_ID"), value("CERNERE_GLAB_GITHUB_INSTALLATION_ID"), read_pem(env, "CERNERE_GLAB_GITHUB_APP_PRIVATE_KEY"),
 	                     value("CERNERE_GLAB_GITHUB_WEBHOOK_SECRET"), value("CERNERE_GLAB_GITHUB_STUDENT_TEAM", "students"), value("CERNERE_GLAB_GITHUB_ALUMNI_TEAM", "alumni")};
 	const auto digits = [](const std::string& s) { return !s.empty() && s.find_first_not_of("0123456789") == std::string::npos; };
 	const auto named = [](const std::string& s) { return std::regex_match(s, slug); };

@@ -15,6 +15,7 @@ C++ 版 (`native/`) が外へ開く口の一覧と、共通の決まりを置く
 |---|---|
 | [service-auth.md](service-auth.md) | サービスのトークンと、ログインの引き取り |
 | [service-authority.md](service-authority.md) | サービスから見たログインの確認、一回限りの券、受け渡し |
+| [service-link.md](service-link.md) | サービス間の接続。鍵の登録、相手の一覧、呼び出しの資格 |
 | [workload.md](workload.md) | 拠点のプロセスどうしの短い token |
 | [identity-data.md](identity-data.md) | 施設の名簿、パスキーの公開鍵、顔の同意 |
 | [account-link.md](account-link.md)、[integrations.md](integrations.md) | 外部アカウントの連携、Discord と GitHub からの呼び出し |
@@ -60,7 +61,7 @@ C++ 版 (`native/`) が外へ開く口の一覧と、共通の決まりを置く
 | 外への HTTP の 1 回 | 10 秒 (定義に別の値があればそれ) | 口ごとの失敗 |
 
 - 処理は 8 本のワーカーで進める。長く待つ処理は 1 本をふさぎ、8 本がふさがると、ほかの要求はどれかが終わるまで始まらない。
-- workload の待受は別の決まりを持つ。[workload.md](workload.md#待受) を見る。
+- workload の待受は別の決まりを持つ。[workload.md](workload.md#待受) を見る。サービス間の接続も同じで、[service-link.md](service-link.md#待受) を見る。
 - 接続元は、設定で信頼した中継から来たときだけ `CF-Connecting-IP` を採る。`X-Forwarded-For` は使わない。
 
 ### 資格

@@ -85,3 +85,28 @@ LAPILLI_TEST("TLS の待受の設定は 3 つ揃ったときだけ有効") {
 		LAPILLI_CHECK((Json{{"tls", Json{{"cert_file_name", found->cert_file}, {"key_file_name", found->key_file}}}, {"port", found->port}} == expected));
 	}
 }
+
+LAPILLI_TEST("サービス間の接続の設定: 鍵が無ければ開かず、port だけ・不正・重なりは起動しない") {
+	const auto read = [](std::map<std::string, std::string> values) {
+		const core::EnvSource env = [values = std::move(values)](std::string_view key) -> std::optional<std::string> {
+			const auto found = values.find(std::string(key));
+			return found == values.end() ? std::nullopt : std::optional(found->second);
+		};
+		try {
+			const auto link = app::read_service_link(env, 8080, app::WorkloadTls{"cert", "key", 8443});
+			return link ? link->private_key_pem + "|" + std::to_string(link->port.value_or(0)) : std::string("closed");
+		} catch (const core::ConfigError& e) {
+			return std::string(e.what());
+		}
+	};
+	const std::string key = "CERNERE_SERVICE_LINK_KEY", port = "CERNERE_SERVICE_LINK_PORT";
+	LAPILLI_CHECK_EQ(read({}), std::string("closed"));
+	LAPILLI_CHECK_EQ(read({{key, " "}, {port, ""}}), std::string("closed"));
+	LAPILLI_CHECK_EQ(read({{key, "a\\nb\\n"}}), std::string("a\nb|0"));
+	LAPILLI_CHECK_EQ(read({{key, "a"}, {port, "9000"}}), std::string("a|9000"));
+	LAPILLI_CHECK_EQ(read({{port, "9000"}}), std::string("CERNERE_SERVICE_LINK_PORT requires CERNERE_SERVICE_LINK_KEY"));
+	LAPILLI_CHECK_EQ(read({{key, "a"}, {port, "70000"}}), std::string("CERNERE_SERVICE_LINK_PORT must be an integer port between 1 and 65535"));
+	for (const std::string taken : {"8080", "8443"}) {
+		LAPILLI_CHECK_EQ(read({{key, "a"}, {port, taken}}), std::string("CERNERE_SERVICE_LINK_PORT must differ from the other listeners"));
+	}
+}

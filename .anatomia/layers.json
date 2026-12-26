@@ -146,6 +146,10 @@
       "layer": "infrastructure"
     },
     {
+      "glob": "native/src/wire/*",
+      "layer": "application"
+    },
+    {
       "glob": "native/tests/*",
       "layer": "shared"
     },

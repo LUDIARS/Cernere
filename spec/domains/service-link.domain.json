@@ -1,0 +1,25 @@
+{
+  "name": "service-link",
+  "description": "サービスどうしが直につながるときの身元。サービスの公開鍵とつないでよい組の登録、相手の一覧の配布、呼び出しの短い資格の発行、サービスごとの常時セッションを持つ。",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "(^|/)native/src/wire/service_(?:book|link)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/src/app/service_keys\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/live_service_link_tests\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)migrations/089_service_transport_keys\\.sql$"
+    }
+  ],
+  "cardTemplate": "Summarise the \"service-link\" domain: サービスどうしが直につながるときの身元。サービスの公開鍵とつないでよい組の登録、相手の一覧の配布、呼び出しの短い資格の発行、サービスごとの常時セッションを持つ。",
+  "specRefs": [
+    "spec/interface/service-link.md"
+  ],
+  "rationale": "利用者のログインとも、拠点間の一回限りの許可 (workload) とも、鍵と失効の決まりが違う。"
+}
