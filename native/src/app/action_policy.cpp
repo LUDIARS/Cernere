@@ -46,6 +46,9 @@ constexpr auto rules = std::to_array<RuleView>({
     {"mcp_grant.revoke", "grant_id"},
     {"mcp_device.register", "public_key"},
     {"mcp_device.revoke", "device_id"},
+    {"service_link.register_key", "projectKey"},
+    {"service_link.revoke_key", "id"},
+    {"service_link.allow", "from", "to"},
     {"consent.decide", "subjectKind", "subjectKey"},
     {"consent.revoke", "subjectKind", "subjectKey"},
 });

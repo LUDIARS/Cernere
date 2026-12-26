@@ -27,6 +27,7 @@
 #include "app/onsite.hpp"
 #include "app/passkey.hpp"
 #include "app/preflight.hpp"
+#include "app/service_keys.hpp"
 #include "app/session_registry.hpp"
 #include "app/session_store.hpp"
 #include "app/vob.hpp"
@@ -37,6 +38,8 @@
 #include "io/migrate.hpp"
 #include "io/pg.hpp"
 #include "io/redis.hpp"
+#include "portus/tls_mutual.hpp"
+#include "wire/service_link.hpp"
 
 namespace {
 
@@ -55,6 +58,7 @@ int check() {
 			app::SessionStore sessions(redis, db, config);
 			const app::workload::WorkloadListener certificate(db, sessions, config); // 証明書と鍵を読むだけ
 		}
+		if (config.service_link) static_cast<void>(portus::tls_self_signed(config.service_link->private_key_pem)); // 鍵を読むだけ
 		return app::preflight(config, env, db, [&redis] { return redis.ping(); }, io::resolve_migrations_dir(std::filesystem::current_path()), say) ? 0 : 1;
 	} catch (const std::exception& e) {
 		say(std::string("error settings: ") + e.what());
@@ -112,6 +116,7 @@ int main(int argc, char** argv) {
 		app::glab::Runtime glab(config, external.fetch);
 		app::glab::register_commands(dispatcher, glab);
 		app::workload::register_commands(dispatcher);
+		app::service_keys::register_commands(dispatcher);
 		app::ProjectDispatcher project_dispatcher;
 		app::register_project_ws_commands(project_dispatcher);
 
@@ -156,6 +161,13 @@ int main(int argc, char** argv) {
 			for (const auto& host : config.listen_hosts) workload->listen(host, tls_port);
 			workload->start();
 			core::log::info("[cernere] workload TLS on port " + std::to_string(tls_port));
+		}
+		// サービス間の接続。登録した鍵を示したサービスだけがつながる。
+		std::optional<wire::ServiceLink> link;
+		if (config.service_link) {
+			link.emplace(db, sessions, config);
+			core::log::info("[cernere] service link open (key " + link->key_sha256() +
+			                (config.service_link->port ? ", port " + std::to_string(link->remote_port()) : ", this machine only") + ")");
 		}
 		using namespace std::chrono_literals;
 		const app::Periodic venue_sweeper("venue.sweep", 1h, [&db] { app::purge_venue_challenges(db); });

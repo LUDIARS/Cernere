@@ -81,6 +81,9 @@ Json public_keys_body(const Config& config);
 std::string hash_refresh_token(const std::string& token);
 
 /** logAuthEvent (logging/auth-logger.ts): "[auth] {ts, level, ...event}" を 1 行。*.failed / *.rejected は warn。 */
+/** サービスを呼ぶための資格 (service token) の期限。 */
+inline constexpr std::int64_t service_paseto_ttl_sec = 15 * 60;
+
 void log_auth_event(const std::string& event, Json fields, const AuthRequestCtx* ctx = nullptr);
 
 struct TokenPair {

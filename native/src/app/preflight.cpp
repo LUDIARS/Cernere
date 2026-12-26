@@ -78,6 +78,7 @@ bool preflight(const Config& config, const core::EnvSource& env, io::Database& d
 	feature("discord alerts", !config.discord_alert_bot_token.empty(), "CERNERE_DISCORD_ALERT_BOT_TOKEN");
 	feature("glab", config.glab.has_value(), "CERNERE_GLAB_ORGANIZATION_ID");
 	feature("workload tls", config.workload_tls.has_value(), "CERNERE_TLS_* / CERNERE_WORKLOAD_TLS_PORT");
+	feature("service link", config.service_link.has_value(), "CERNERE_SERVICE_LINK_KEY");
 	log(ok ? "check passed" : "check failed");
 	return ok;
 }

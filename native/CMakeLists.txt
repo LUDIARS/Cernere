@@ -30,19 +30,18 @@ if(LORICA_SOURCE_DIR)
   set(FETCHCONTENT_SOURCE_DIR_LORICA "${LORICA_SOURCE_DIR}")
 endif()
 FetchContent_Declare(lorica GIT_REPOSITORY https://github.com/LUDIARS/Lorica.git
-  GIT_TAG 8ca65b83061d828f2b4cb044c50e0ba20214e64e OVERRIDE_FIND_PACKAGE)
+  GIT_TAG bf6e494bb709b9c567e1f73c40968e35553dffe1 OVERRIDE_FIND_PACKAGE)
 FetchContent_MakeAvailable(lorica)
 set(PORTUS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(PORTUS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(PORTUS_WITH_POSTGRES OFF CACHE STRING "" FORCE)
 FetchContent_Declare(portus GIT_REPOSITORY https://github.com/LUDIARS/Portus.git
-  GIT_TAG 4484da0d2ed497267f965771b0bc540b3fdb050d SOURCE_SUBDIR cpp)
+  GIT_TAG 5c5d259b47c8e0c135123b909f6c19663d59f1b5 SOURCE_SUBDIR cpp)
 FetchContent_MakeAvailable(portus)
 
 # Lapilli native。Lorica / nlohmann_json / Boost ヘッダは Lapilli の依存宣言 (固定の版・SHA256) を通して入る。
 # ローカルの checkout は -DLAPILLI_SOURCE_DIR=<Lapilli>、無ければ固定コミットを取得する。
-# Lorica は Lapilli が固定する版 (8ca65b8) がそのまま入る。Lapilli ddb3a35 以降は Lorica の main
-# (input_budget の代入の削除) に追随したので、Cernere 側で別の版を指定しない。
+# Lorica は上で宣言した版が入る (先の宣言が勝つ。Celeritas が契約つきの bf6e494 以降を求める)。
 set(LAPILLI_SOURCE_DIR "" CACHE PATH "Local Lapilli checkout (empty = fetch the pinned commit)")
 set(LAPILLI_NATIVE_ONE_SHOT OFF CACHE BOOL "" FORCE)
 set(LAPILLI_NATIVE_TESTS OFF CACHE BOOL "" FORCE)
@@ -53,6 +52,12 @@ else()
     GIT_TAG 33c28e78dea6d89ffecc83e1b7732b8b772da4bf SOURCE_SUBDIR native)
   FetchContent_MakeAvailable(lapilli)
 endif()
+
+# サービス間の接続。Lorica・Portus は上のものを使う。
+set(CELERITAS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(celeritas GIT_REPOSITORY https://github.com/LUDIARS/Celeritas.git
+  GIT_TAG e59ac62f2c1635d1f325eebc95b90a10e45600d0)
+FetchContent_MakeAvailable(celeritas)
 
 option(CR_FUZZ "Build the libFuzzer executables (clang)" OFF)
 if(CR_FUZZ AND NOT (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND LUDIARS_CXX_SANITIZE STREQUAL "asan-ubsan"))
@@ -144,6 +149,7 @@ add_library(cr_app STATIC
   src/app/device.cpp
   src/app/device_proof.cpp
   src/app/service.cpp
+  src/app/service_keys.cpp
   src/app/federation_http.cpp
   src/app/identity.cpp
   src/app/onsite.cpp
@@ -202,10 +208,20 @@ add_library(cr_outbound STATIC src/app/outbound.cpp)
 target_link_libraries(cr_outbound PUBLIC cr_app PRIVATE portus::portus)
 cr_target(cr_outbound)
 
+# サービス間の接続の受け口。
+add_library(cr_wire STATIC
+  src/wire/service_book.cpp
+  src/wire/service_link.cpp)
+target_link_libraries(cr_wire PUBLIC cr_app portus::portus PRIVATE Celeritas::celeritas)
+cr_target(cr_wire)
+
 add_executable(cernere-server src/app/server_main.cpp)
-target_link_libraries(cernere-server PRIVATE cr_outbound)
+target_link_libraries(cernere-server PRIVATE cr_outbound cr_wire)
 cr_target(cernere-server)
-set_target_properties(cernere-server PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+# Celeritas が使う Lorica の契約の実行時は共有ライブラリなので、実行ファイルの隣に置いて、そこから読む。
+set_target_properties(cernere-server PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+  BUILD_RPATH "$ORIGIN" BUILD_RPATH_USE_ORIGIN ON)
+set_target_properties(lorica_contracts PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 add_executable(cernere-migrate src/app/migrate_main.cpp)
 target_link_libraries(cernere-migrate PRIVATE cr_app)
@@ -230,7 +246,7 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
     add_test(NAME cernere.${name}_tests COMMAND ${name}_tests)
   endforeach()
   # 実際の Redis / Postgres を使うテスト。CR_TEST_REDIS_URL / CR_TEST_DATABASE_URL が無ければ skip (77)。
-  foreach(name live_redis live_pg live_ws live_http live_oidc live_external live_glab live_glab_chain live_notify_vob live_operator live_site_data live_parity live_workload)
+  foreach(name live_redis live_pg live_ws live_http live_oidc live_external live_glab live_glab_chain live_notify_vob live_operator live_site_data live_parity live_workload live_service_link)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     target_compile_definitions(${name}_tests PRIVATE CR_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
@@ -244,6 +260,7 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
     target_link_libraries(${name}_tests PRIVATE cr_fetch_mock)
   endforeach()
   target_link_libraries(live_operator_tests PRIVATE cr_outbound)
+  target_link_libraries(live_service_link_tests PRIVATE cr_wire Celeritas::celeritas)
   # 利用者から届くものを読む所の fuzz (RULE_CODE_CPP §C3.8)。置いてある入力は、どの環境でも全件流す。
   # clang なら、CR_FUZZ=ON で libFuzzer の実行ファイルも作る: fuzz_<name> native/fuzz/<module>/corpus/<name>
   foreach(entry core/ws_protocol)

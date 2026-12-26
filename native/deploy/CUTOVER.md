@@ -116,6 +116,7 @@ catalog の `command` を `node --run start:server` に戻して deploy する�
 | 鍵 | `CERNERE_SECRET_KEY` `CERNERE_PASETO_*` `CERNERE_OIDC_*` `CERNERE_AUTH_SESSION_KEY*` `CERNERE_RECOVERY_CODE_KEY*` | その機能が止まる。違う値だと、保存済みの値を読めない |
 | 外部 | `GITHUB_*` `GOOGLE_*` `DISCORD_*` `CERNERE_DISCORD_ALERT_BOT_TOKEN` `CERNERE_GLAB_*` | その連携だけ使えない |
 | workload | `CERNERE_TLS_CERT_FILE` `CERNERE_TLS_KEY_FILE` `CERNERE_WORKLOAD_TLS_PORT` | 3 つとも無ければ待ち受けない。一部だけなら起動しない |
+| サービス間の接続 | `CERNERE_SERVICE_LINK_KEY` `CERNERE_SERVICE_LINK_PORT` | 受け口を開かない。Node 版には無い |
 | 切り替えで足す | `CERNERE_IMAGE` | 起動しない |
 
 Node 版との違い:

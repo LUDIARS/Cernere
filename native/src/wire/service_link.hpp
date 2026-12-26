@@ -1,0 +1,48 @@
+// Domain: service-link
+// @spec サービス間の接続の API
+#pragma once
+// サービス間の接続の受け口。登録した鍵を示した相手だけとつながり、相手の一覧と、ほかのサービスを呼ぶための資格を渡す。
+//
+// - セッションは 1 つのサービスに 1 つ。開くときだけ client id と secret を確かめ、その後は短い token で確かめる。
+// - 登録・鍵・組の変化は DB を見て知る (Node 版や運用のコマンドが変えた分も同じ)。変わったら、待っている要求にすぐ答え、張ってある接続を見直す。
+// - DB を読めない間は、古い一覧で答えない。
+
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+
+#include "app/config.hpp"
+#include "app/session_store.hpp"
+#include "io/pg.hpp"
+
+namespace cr::wire {
+
+struct LinkTimes {
+	std::chrono::milliseconds look{1000};     // DB を見る間隔
+	std::chrono::milliseconds hold{10000};    // 変化を待つ要求に、変化が無いと答えるまで
+	std::chrono::milliseconds silence{15000}; // 相手が次を頼まないまま、これを過ぎたらセッションを終える
+	std::chrono::milliseconds stale{5000};    // DB をこれより長く読めていなければ、答えを断る
+};
+
+// Thread-safety: thread-safe。作るときに待ち受けを始め、壊すときに止める。
+class ServiceLink {
+public:
+	/** config.service_link と config.paseto が要る。待ち受けられなければ std::runtime_error。 */
+	ServiceLink(io::Database& db, app::SessionStore& sessions, const app::Config& config, LinkTimes times = {}, std::string local_name = {});
+	~ServiceLink();
+	ServiceLink(const ServiceLink&) = delete;
+	ServiceLink& operator=(const ServiceLink&) = delete;
+
+	/** 別の PC からの待ち受けの port。開いていなければ 0。 */
+	[[nodiscard]] std::uint16_t remote_port() const;
+	/** 自分の公開鍵の指紋。各サービスの設定に渡す値。 */
+	[[nodiscard]] const std::string& key_sha256() const;
+
+private:
+	struct Impl;
+	std::unique_ptr<Impl> impl_;
+};
+
+} // namespace cr::wire
