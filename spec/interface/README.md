@@ -108,7 +108,7 @@ HTTP は `{ "error": "<文>", "code"?: "<語>" }`。`code` は、画面が動き
 
 ## 一覧
 
-全部で 290 件。このうちチェーンにするものは 14 件。使う相手の「見つからない」は、公開リポに呼ぶコードが無いこと、
+全部で 294 件。このうちチェーンにするものは 14 件。使う相手の「見つからない」は、公開リポに呼ぶコードが無いこと、
 「なし」は、廃止したか、まだ画面が無いことを示す。
 
 ### サーバーの資格とトークン
@@ -428,6 +428,10 @@ HTTP は `{ "error": "<文>", "code"?: "<語>" }`。`code` は、画面が動き
 | [`admin.admin-role.grant`](admin-cli.md#adminadmin-rolegrant) | `cernere-admin grant-admin` | 単発 | 1000 / - | あり | `cli` |
 | [`admin.data-sharing.grant`](admin-cli.md#admindata-sharinggrant) | `cernere-admin grant-data-sharing` | 単発 | 1000 / - | あり | `cli` |
 | [`admin.oidc-client.register`](admin-cli.md#adminoidc-clientregister) | `cernere-admin register-oidc-client` | 単発 | 1000 / - | あり | `cli` |
+| [`admin.service-key.register`](admin-cli.md#adminservice-keyregister) | `cernere-admin register-service-key` | 単発 | 1000 / - | あり | `cli` |
+| [`admin.service-key.revoke`](admin-cli.md#adminservice-keyrevoke) | `cernere-admin revoke-service-key` | 単発 | 1000 / - | あり | `cli` |
+| [`admin.service-link.allow`](admin-cli.md#adminservice-linkallow) | `cernere-admin allow-service-link` | 単発 | 1000 / - | あり | `cli` |
+| [`admin.service-link.list`](admin-cli.md#adminservice-linklist) | `cernere-admin list-service-links` | 単発 | 1000 / - | なし | `cli` |
 | [`admin.project.register`](admin-cli.md#adminprojectregister) | `cernere-admin register-project` | チェーン | 1000 / 120000 | あり | `cli` |
 | [`admin.project-secret.rotate`](admin-cli.md#adminproject-secretrotate) | `cernere-admin rotate-project-secret` | チェーン | 1000 / 120000 | あり | `cli` |
 | [`admin.site-data.export`](admin-cli.md#adminsite-dataexport) | `cernere-admin export-data` | チェーン | 1000 / 900000 | あり | `cli` |

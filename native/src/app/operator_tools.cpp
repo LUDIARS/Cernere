@@ -13,6 +13,7 @@
 #include "app/config.hpp"
 #include "app/input_uuid.hpp"
 #include "app/oidc_clients.hpp"
+#include "app/service_keys.hpp"
 #include "app/site_data.hpp"
 #include "core/integer.hpp"
 #include "io/pg.hpp"
@@ -217,6 +218,55 @@ std::string grant_admin_command(const std::vector<std::string>& arguments, const
 	       (result.active_passkeys < 2 ? "\nwarning: admin cannot use recovery QR; register a second passkey before relying on this account" : "");
 }
 
+// ── サービス間の接続の公開鍵と、つないでよい組 ──
+
+std::string register_service_key(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
+	const Options options(arguments, {"project", "public-key-file"});
+	const auto project = options.need("project");
+	std::ifstream file(lapilli::fs::from_utf8(options.need("public-key-file")), std::ios::binary);
+	std::string pem(4097, '\0'); // 長すぎるものは、公開鍵として断る
+	file.read(pem.data(), static_cast<std::streamsize>(pem.size()));
+	if (file.bad() || !file.is_open()) throw ToolError("The public key file cannot be read");
+	pem.resize(static_cast<std::size_t>(file.gcount()));
+	Stores stores(with_injected(env, {"DATABASE_URL"}, loopback));
+	const auto made = service_keys::register_key(stores.db, project, pem, std::nullopt);
+	const auto text = [&made](const char* name) { return made.at(name).get<std::string>(); };
+	return "service key registered: " + project + " (id: " + text("id") + "; fingerprint: " + text("fingerprint") + "; expires: " + text("expiresAt") + ")";
+}
+
+std::string revoke_service_key(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
+	const Options options(arguments, {"id"});
+	const auto id = options.need("id");
+	Stores stores(with_injected(env, {"DATABASE_URL"}, loopback));
+	return "service key revoked: " + service_keys::revoke_key(stores.db, id) + " (id: " + lapilli::text::ascii_lower(id) + ")";
+}
+
+std::string allow_service_link(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
+	const Options options(arguments, {"from", "to", "allowed"});
+	const auto from = options.need("from"), to = options.need("to"), allowed = options.need("allowed");
+	if (allowed != "true" && allowed != "false") throw ToolError(usage());
+	Stores stores(with_injected(env, {"DATABASE_URL"}, loopback));
+	service_keys::allow(stores.db, from, to, allowed == "true");
+	return "service link " + std::string(allowed == "true" ? "allowed: " : "refused: ") + from + " -> " + to;
+}
+
+std::string list_service_links(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
+	const Options options(arguments, {});
+	Stores stores(with_injected(env, {"DATABASE_URL"}, loopback));
+	const auto found = service_keys::list(stores.db);
+	std::string out = "keys:";
+	for (const auto& key : found.at("keys")) {
+		const auto text = [&key](const char* name) { return key.at(name).get<std::string>(); };
+		const auto state = key.at("usable").get<bool>() ? "usable " : key.at("revokedAt").is_null() ? "expired" : "revoked";
+		out += "\n  " + std::string(state) + "  " + text("projectKey") + "  id: " + text("id") + "  fingerprint: " + text("fingerprint") + "  expires: " + text("expiresAt");
+	}
+	out += "\npairs:";
+	for (const auto& pair : found.at("pairs")) {
+		out += "\n  " + pair.at("from").get<std::string>() + (pair.at("bidirectional").get<bool>() ? " <-> " : " -> ") + pair.at("to").get<std::string>();
+	}
+	return out;
+}
+
 std::string absolute_path(const Options& options, const std::string& name) {
 	auto path = options.need(name);
 	if (!path.starts_with('/')) throw site_data::SiteDataError("invalid_arguments", "--" + name + " must be an absolute path");
@@ -264,6 +314,10 @@ std::string usage() {
 	       "  cernere-admin grant-data-sharing --project <key> --grant-to <key> [--columns <column> ...] [--modules <module> ...] [--access read|readwrite] "
 	       "[--description <text>]\n"
 	       "  cernere-admin register-oidc-client --name <name> --redirect <uri> [--redirect <uri> ...] [--scopes \"openid email profile\"]\n"
+	       "  cernere-admin register-service-key --project <key> --public-key-file <path>\n"
+	       "  cernere-admin revoke-service-key --id <key id>\n"
+	       "  cernere-admin allow-service-link --from <key> --to <key> --allowed true|false\n"
+	       "  cernere-admin list-service-links\n"
 	       "  cernere-admin export-data --output <absolute path>\n"
 	       "  cernere-admin import-data --input <absolute path> --sha256 <hex>\n"
 	       "  cernere-admin register-project|rotate-project-secret|export-data|import-data --json   (fields and progress as JSON lines)";
@@ -423,6 +477,10 @@ Outcome run(const std::vector<std::string>& arguments, const core::EnvSource& en
 	if (name == "register-project" || name == "rotate-project-secret") return project_credentials(arguments, env, loopback, steps);
 	if (name == "grant-data-sharing") return message_only(grant_data_sharing(arguments, env, loopback));
 	if (name == "register-oidc-client") return message_only(register_oidc_client(arguments, env, loopback));
+	if (name == "register-service-key") return message_only(register_service_key(arguments, env, loopback));
+	if (name == "revoke-service-key") return message_only(revoke_service_key(arguments, env, loopback));
+	if (name == "allow-service-link") return message_only(allow_service_link(arguments, env, loopback));
+	if (name == "list-service-links") return message_only(list_service_links(arguments, env, loopback));
 	if (name == "export-data") return export_data(arguments, env, loopback, steps);
 	if (name == "import-data") return import_data(arguments, env, loopback, steps);
 	throw ToolError(usage());

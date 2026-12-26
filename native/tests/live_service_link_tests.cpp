@@ -3,7 +3,10 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 
+#include "app/operator_tools.hpp"
+#include "lapilli/fs.hpp"
 #include "live_link_world.hpp"
 
 using namespace cr;
@@ -75,6 +78,58 @@ LAPILLI_TEST("呼んでよい向きは 1 つずつ決め、前からある双方
 	LAPILLI_CHECK_EQ(pairs(), "");
 	LAPILLI_CHECK_EQ(refusal([] { allow("alpha", "alpha"); }), "400 from and to must differ");
 	LAPILLI_CHECK_EQ(refusal([] { allow("alpha", "nobody"); }), "404 Project not found");
+}
+
+LAPILLI_TEST("サーバの上の cernere-admin でも登録・失効・組の変更ができ、動いている受け口にそのまま効く") {
+	reset();
+	const auto folder = std::filesystem::temp_directory_path() / ("crl-" + app::random_uuid());
+	std::filesystem::create_directory(folder);
+	const auto run = [](const std::vector<std::string>& arguments) {
+		const auto env = [](const std::string& name) { return name == "DATABASE_URL" ? std::optional(test::env_or_empty("CR_TEST_DATABASE_URL")) : std::nullopt; };
+		try {
+			return app::operators::run(arguments, env, world().network.outbound()).message;
+		} catch (const std::exception& error) {
+			return "failed: " + app::operators::failure_message(error);
+		}
+	};
+	const auto add = [&](const std::string& project, const std::string& text) {
+		const auto file = folder / "key.pub";
+		std::ofstream(file, std::ios::binary) << text;
+		return run({"register-service-key", "--project", project, "--public-key-file", lapilli::fs::to_utf8(file)});
+	};
+	const KeyPair next;
+	const auto running = stage().open();
+	Service beta("beta", stage().keys.at("beta")), alpha("alpha", next);
+	beta.start_session();
+	alpha.start_session();
+
+	LAPILLI_CHECK_EQ(add("alpha", next.private_pem), "failed: An Ed25519 public key (PEM) is required");
+	LAPILLI_CHECK_EQ(add("alpha", next.public_pem + std::string(5000, ' ')), "failed: An Ed25519 public key (PEM) is required");
+	LAPILLI_CHECK_EQ(add("nobody", next.public_pem), "failed: Project not found");
+	LAPILLI_CHECK_EQ(run({"register-service-key", "--project", "alpha", "--public-key-file", lapilli::fs::to_utf8(folder / "none")}), "failed: The public key file cannot be read");
+	const auto made = add("alpha", next.public_pem);
+	LAPILLI_CHECK(made.starts_with("service key registered: alpha (id: ") && made.contains("; fingerprint: " + next.fingerprint + "; expires: 2"));
+	const auto id = made.substr(made.find("id: ") + 4, 36);
+	const auto row = world().db.query("SELECT created_by FROM service_transport_keys WHERE id = $1", {id});
+	LAPILLI_CHECK(row.size() == 1 && !row.rows[0][0]);
+	LAPILLI_CHECK(wait_until([&] { return alpha.session->open() && beta.session->open() && alpha.greet("beta") == "alpha"; }));
+
+	LAPILLI_CHECK_EQ(run({"allow-service-link", "--from", "beta", "--to", "alpha", "--allowed", "true"}), "service link allowed: beta -> alpha");
+	LAPILLI_CHECK(wait_until([&] { return beta.greet("alpha") == "beta"; }));
+	LAPILLI_CHECK_EQ(run({"allow-service-link", "--from", "beta", "--to", "alpha", "--allowed", "false"}), "service link refused: beta -> alpha");
+	LAPILLI_CHECK(run({"allow-service-link", "--from", "beta", "--to", "alpha", "--allowed", "yes"}).starts_with("failed: usage:"));
+	LAPILLI_CHECK_EQ(run({"allow-service-link", "--from", "beta", "--to", "nobody", "--allowed", "true"}), "failed: Project not found");
+
+	for (int i = 0; i < 2; ++i) LAPILLI_CHECK_EQ(run({"revoke-service-key", "--id", id}), "service key revoked: alpha (id: " + id + ")");
+	LAPILLI_CHECK(wait_until([&] { return alpha.cuts > 0 && !alpha.session->open(); }));
+	LAPILLI_CHECK_EQ(run({"revoke-service-key", "--id", app::random_uuid()}), "failed: Key not found");
+	LAPILLI_CHECK_EQ(run({"revoke-service-key", "--id", "alpha"}), "failed: Key not found");
+
+	world().db.query("UPDATE service_transport_keys SET expires_at = now() WHERE project_key = 'gamma'", {});
+	const auto listed = run({"list-service-links"});
+	LAPILLI_CHECK(listed.starts_with("keys:\n  usable   alpha  id: ") && listed.contains("\n  revoked  alpha  id: " + id + "  fingerprint: " + next.fingerprint + "  expires: "));
+	LAPILLI_CHECK(listed.contains("\n  expired  gamma  id: ") && listed.ends_with("\npairs:\n  alpha -> beta"));
+	std::filesystem::remove_all(folder);
 }
 
 LAPILLI_TEST("一覧で相手を見つけ、認めた向きだけで呼べる。向きの変更は、張ってある接続のまま効く") {
