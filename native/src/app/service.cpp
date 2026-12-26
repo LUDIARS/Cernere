@@ -129,15 +129,12 @@ struct Context {
 	std::int64_t expires;
 	std::string audience;
 	std::int64_t generation;
+	std::int64_t issued = 0;
+	Json record = nullptr;
 };
-Context checked_session(AuthDeps &d, const ProjectClaims &project, const Json &def, const std::string &audience,
-                        const std::string &id, const std::string &binding, bool bound, std::int64_t limit,
-                        const Json *claims) {
-	auto &redis = d.sessions.redis();
-	auto record = lapilli::json::try_parse(redis.get("composite-grant:" + id).value_or(""));
-	if (!record)
-		invalid();
-	auto &g = *record;
+// The shape of a grant and its binding to the project. Nothing here changes with time.
+void check_record(const ProjectClaims &project, const Json &def, const std::string &audience, const Json &g,
+                  const Json *claims) {
 	auto &source = field(g, "source");
 	auto user = str(source, "sub");
 	if (field(g, "version") != 1 || str(g, "projectKey") != project.project_key || str(g, "audience") != audience ||
@@ -146,26 +143,55 @@ Context checked_session(AuthDeps &d, const ProjectClaims &project, const Json &d
 	    !g.contains("consentRevision") || !core::jwt::is_js_safe_integer(field(g, "issuedAt")))
 		invalid();
 	check_onsite(def, project, audience, source, g);
-	auto issued = g.at("issuedAt").get<std::int64_t>();
-	auto expires = std::min(limit, issued + composite_grant_ttl_seconds * 1000);
-	if (issued > core::now_ms() || expires <= core::now_ms())
-		invalid();
-	if (bound && redis.get("composite-session:" + id) != "active:" + binding)
-		throw AppError(401, "Service session is not active");
+}
+struct Standing {
+	ServiceIdentity identity;
+	Access permissions;
+};
+// Whether the user behind a grant still stands: account, device, federation and consent to the project.
+Standing standing(AuthDeps &d, const ProjectClaims &project, const Json &g) {
+	auto &source = g.at("source");
+	auto user = str(source, "sub");
 	assert_user_session_current(d.db, d.config, source, project.project_key);
 	require_service_access(d.db, user);
 	auto identity = load_service_identity(d.db, user);
 	if (!identity || identity->subject != str(g, "subjectId") || identity->role != str(g, "role"))
 		invalid();
 	auto permissions = access(d.db, project.project_key, identity->subject);
-	if (permissions.revision != g.at("consentRevision") || expires <= core::now_ms())
+	if (permissions.revision != g.at("consentRevision"))
 		invalid();
-	return {project.project_key,          id, user, def, *identity, permissions, expires, audience,
-	        project.credential_generation};
+	return {*identity, permissions};
 }
-Context stored_session(AuthDeps &d, const Json &source) {
-	auto key = str(source, "projectKey");
-	auto generation = source.at("credentialGeneration").get<std::int64_t>();
+std::string grant_key(const std::string &id) { return "composite-grant:" + id; }
+std::string session_key(const std::string &id) { return "composite-session:" + id; }
+std::string active_mark(const std::string &binding) { return "active:" + binding; }
+Context checked_session(AuthDeps &d, const ProjectClaims &project, const Json &def, const std::string &audience,
+                        const std::string &id, const std::string &binding, bool bound, std::int64_t limit,
+                        const Json *claims) {
+	auto &redis = d.sessions.redis();
+	auto record = lapilli::json::try_parse(redis.get(grant_key(id)).value_or(""));
+	if (!record)
+		invalid();
+	auto &g = *record;
+	check_record(project, def, audience, g, claims);
+	auto issued = g.at("issuedAt").get<std::int64_t>();
+	auto expires = std::min(limit, issued + composite_grant_ttl_seconds * 1000);
+	if (issued > core::now_ms() || expires <= core::now_ms())
+		invalid();
+	if (bound && redis.get(session_key(id)) != active_mark(binding))
+		throw AppError(401, "Service session is not active");
+	auto [identity, permissions] = standing(d, project, g);
+	if (expires <= core::now_ms())
+		invalid();
+	return {project.project_key,          id, str(g.at("source"), "sub"), def, identity, permissions, expires, audience,
+	        project.credential_generation, issued, g};
+}
+struct Registered {
+	ProjectClaims project;
+	Json definition;
+	std::string audience;
+};
+Registered delegation_source(AuthDeps &d, const std::string &key, std::int64_t generation) {
 	auto rows = d.db.query("SELECT client_id,schema_definition FROM managed_projects "
 	                       "WHERE is_active AND key=$1 AND credential_generation=$2",
 	                       {key, std::to_string(generation)});
@@ -173,12 +199,16 @@ Context stored_session(AuthDeps &d, const Json &source) {
 		throw AppError(403, "Delegation source changed");
 	auto &r = rows.rows.front();
 	auto def = cmd::parse_jsonb(r[1]);
-	return checked_session(d, {r[0].value_or(""), key, generation}, def,
-	                       registered_hub_url(def, key, d.config.is_development), str(source, "grantId"),
+	auto audience = registered_hub_url(def, key, d.config.is_development);
+	return {{r[0].value_or(""), key, generation}, std::move(def), std::move(audience)};
+}
+Context stored_session(AuthDeps &d, const Json &source) {
+	auto [project, def, audience] =
+	    delegation_source(d, str(source, "projectKey"), source.at("credentialGeneration").get<std::int64_t>());
+	return checked_session(d, project, def, audience, str(source, "grantId"),
 	                       str(source, "sessionBinding"), true, source.at("expiresAt").get<std::int64_t>(), nullptr);
 }
-Context current(AuthDeps &d, const std::string &header, const Json &input, bool bound) {
-	auto project = credential(d, header);
+Context current(AuthDeps &d, const ProjectClaims &project, const Json &input, bool bound) {
 	auto rows = d.db.query("SELECT schema_definition FROM managed_projects WHERE "
 	                       "client_id=$1 AND key=$2 AND is_active "
 	                       "AND credential_generation=$3",
@@ -305,13 +335,12 @@ Json envelope(const Json &p, bool issue, bool operation_only = false) {
 		op[k] = p.at(k);
 	return op;
 }
-struct Destination {
-	std::string project, audience, level;
+struct Target {
+	Json definition;
 	std::int64_t generation;
 	Access permissions;
-	Json upload;
 };
-Destination destination(AuthDeps &d, const Context &src, const std::string &key, const std::string &action) {
+Target delegation_target(AuthDeps &d, const Context &src, const std::string &key) {
 	auto rows = d.db.query("SELECT schema_definition,credential_generation FROM "
 	                       "managed_projects WHERE key=$1 AND is_active",
 	                       {key});
@@ -330,10 +359,24 @@ Destination destination(AuthDeps &d, const Context &src, const std::string &key,
 	}
 	if (permissions.revision.is_null())
 		throw AppError(403, "Destination consent is required");
-	auto level = risk({key, {}, src.user, def, src.identity, permissions, src.expires, {}, 0}, action, true);
+	return {std::move(def), core::require_integer<std::int64_t>(*r[1]), std::move(permissions)};
+}
+std::string delegated_risk(const Context &src, const Target &dst, const std::string &key, const std::string &action) {
+	auto level = risk({key, {}, src.user, dst.definition, src.identity, dst.permissions, src.expires, {}, 0}, action, true);
 	if (risk(src, "delegate." + key + "." + action, true) != level)
 		throw AppError(403, "Delegation risk classification differs between services");
-	return {key,         registered_hub_url(def, key, d.config.is_development),         level, core::require_integer<std::int64_t>(*r[1]),
+	return level;
+}
+struct Destination {
+	std::string project, audience, level;
+	std::int64_t generation;
+	Access permissions;
+	Json upload;
+};
+Destination destination(AuthDeps &d, const Context &src, const std::string &key, const std::string &action) {
+	auto [def, generation, permissions] = delegation_target(d, src, key);
+	auto level = delegated_risk(src, {def, generation, permissions}, key, action);
+	return {key,         registered_hub_url(def, key, d.config.is_development),         level, generation,
 	        permissions, field(require_service_operation_policy(def, action), "upload")};
 }
 Json delegation_record(const Context &src, const Destination &dst, const Json &op, const std::string &binding,
@@ -561,7 +604,7 @@ HttpReply delegate(AuthDeps &d, const Json &p, const std::string &header, bool i
 	auto request = str(op, "requestId"), action = str(op, "action");
 	auto &redis = d.sessions.redis();
 	if (issue) {
-		auto src = current(d, header, p, true);
+		auto src = current(d, credential(d, header), p, true);
 		d.sessions.check_rate_limit("service-delegation:" + src.project + ":" + src.identity.subject, 300, 60);
 		auto dst = destination(d, src, str(p, "targetProject"), action);
 		Limits limits(dst.upload);
@@ -630,7 +673,7 @@ HttpReply scoped_identity(AuthDeps &d, const std::string &route, const Json &p, 
 	if (!payload)
 		throw AppError(400, "Invalid identity payload");
 	identity::validate_payload(route, *payload);
-	auto c = current(d, header, p, true);
+	auto c = current(d, credential(d, header), p, true);
 	if (risk(c, contract.action, true) != contract.risk)
 		throw AppError(403, "Scoped identity risk is not correctly configured");
 	Json target = p;
@@ -804,9 +847,9 @@ HttpReply authority(AuthDeps &d, const std::string &action, const std::string &b
 			throw AppError(404, "Unknown service authority action");
 		}
 		validate(*p, op);
-		auto c = current(d, header, *p, action != "bind");
+		auto c = current(d, credential(d, header), *p, action != "bind");
 		d.sessions.check_rate_limit("service-authority:" + c.project + ":" + c.identity.subject, 300, 60);
-		auto key = "composite-session:" + c.grant, binding = str(*p, "sessionBinding"), active = "active:" + binding;
+		auto key = session_key(c.grant), binding = str(*p, "sessionBinding"), active = active_mark(binding);
 		auto &redis = d.sessions.redis();
 		if (action == "bind") {
 			if (!redis.set_ex_nx(key, active, remaining(c)) && redis.get(key) != active)
@@ -832,5 +875,83 @@ HttpReply authority(AuthDeps &d, const std::string &action, const std::string &b
 		               Json{{"phase", known ? action : "unknown"}, {"reason", e.code().empty() ? "denied" : e.code()}});
 		throw;
 	}
+}
+// ---- Proofs that let one service call another for a user ----
+SessionLogin session_login(AuthDeps &d, const ProjectClaims &caller, const Json &proof) {
+	validate(proof, false);
+	auto c = [&] {
+		try {
+			return current(d, caller, proof, true);
+		} catch (const UnregisteredHub &) {
+			invalid();
+		}
+	}();
+	d.sessions.check_rate_limit("service-authority:" + c.project + ":" + c.identity.subject, 300, 60);
+	return {caller, c.grant, str(proof, "sessionBinding"), c.audience, c.user, c.identity.subject, c.issued, c.expires, c.record};
+}
+std::string session_delegation(AuthDeps &d, const SessionLogin &login, const std::string &target,
+                               const std::set<std::string> &actions) {
+	auto [project, def, audience] = [&] {
+		try {
+			return delegation_source(d, login.caller.project_key, login.caller.credential_generation);
+		} catch (const UnregisteredHub &) {
+			invalid();
+		}
+	}();
+	if (audience != login.audience)
+		invalid();
+	check_record(project, def, audience, login.record, nullptr);
+	auto [identity, permissions] = standing(d, project, login.record);
+	Context src{project.project_key, login.grant, login.user, def, identity, permissions, login.expires, audience,
+	            project.credential_generation};
+	auto dst = delegation_target(d, src, target);
+	auto &accepted = field(dst.definition, "session_operations");
+	for (auto &action : actions) {
+		if (!accepted.is_array() || std::ranges::find(accepted, Json(action)) == accepted.end())
+			throw AppError(403, "The operation does not accept a session proof");
+		delegated_risk(src, dst, target, action);
+	}
+	return lapilli::json::stringify(dst.permissions.revision);
+}
+std::vector<bool> signed_out(io::Redis &redis, const std::vector<const SessionLogin *> &logins) {
+	std::vector<bool> out(logins.size(), false);
+	if (logins.empty())
+		return out;
+	std::vector<std::string> command{"MGET"};
+	for (auto *login : logins)
+		command.push_back(session_key(login->grant));
+	auto asked = core::now_ms();
+	auto marks = redis.command(command).elements;
+	if (marks.size() != logins.size())
+		throw std::runtime_error("unexpected answer from the session store");
+	// The mark disappears with the login's own expiry, which is not a sign-out. Before that, a missing mark is.
+	constexpr std::int64_t rounding = 2000;
+	for (std::size_t i = 0; i < logins.size(); ++i) {
+		bool found = marks[i].type == io::RedisReply::Type::bulk;
+		out[i] = found ? marks[i].str != active_mark(logins[i]->binding) : asked < logins[i]->expires - rounding;
+	}
+	return out;
+}
+std::map<std::string, std::string> standing_marks(io::Database &db, const std::vector<std::string> &users) {
+	// Everything `standing` and `delegation_target` read about a user, folded into one value in one round trip.
+	auto rows = db.query(
+	    "SELECT u.id::text, md5(jsonb_build_array(u.role, u.access_status, u.auth_epoch, u.mfa_revision, m::text, f::text, "
+	    "p.role, p.access_status, EXISTS (SELECT 1 FROM account_federations o WHERE o.subject_id = u.id), "
+	    "(SELECT string_agg(jsonb_build_array(d.id, d.root_passkey_id, d.client_kind, d.token_key_id, d.auth_epoch, "
+	    "d.authentication::text, d.proof_project, d.proof_public_key IS NULL, d.proof_ip_tag IS NULL, d.expires_at > now())::text, ';' ORDER BY d.id) "
+	    "FROM device_credentials d WHERE d.user_id = u.id AND d.revoked_at IS NULL), "
+	    "(SELECT string_agg(k.id::text, ';' ORDER BY k.id) FROM passkeys k WHERE k.user_id = u.id AND k.revoked_at IS NULL), "
+	    "(SELECT string_agg(c::text, ';' ORDER BY c.subject_key) FROM user_service_consents c "
+	    "WHERE c.user_id = coalesce(f.subject_id, u.id) AND c.subject_kind = 'project'), "
+	    "(SELECT string_agg(jsonb_build_array(x.service_id, x.category_key)::text, ';' ORDER BY x.service_id, x.category_key) "
+	    "FROM user_data_optouts x WHERE x.user_id = coalesce(f.subject_id, u.id)))::text) "
+	    "FROM users u LEFT JOIN account_federation_members m ON m.user_id = u.id "
+	    "LEFT JOIN account_federations f ON f.id = m.federation_id LEFT JOIN users p ON p.id = f.primary_user_id "
+	    "WHERE u.id IN (SELECT jsonb_array_elements_text($1::jsonb)::uuid)",
+	    {Json(users).dump()});
+	std::map<std::string, std::string> out;
+	for (auto &row : rows.rows)
+		out.emplace(row[0].value_or(""), row[1].value_or(""));
+	return out;
 }
 } // namespace cr::app::service

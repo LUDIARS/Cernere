@@ -81,7 +81,8 @@ std::string column_default(const std::string &value, const std::string &type) {
 namespace {
 const char *const admin_fields[] = {"data_sharing",      "identity_claims", "service_scopes",
                                     "profile_access",    "onsite_mfa",      "consent_mode",
-                                    "composite_origins", "hub_url",         "service_operations"};
+                                    "composite_origins", "hub_url",         "service_operations",
+                                    "session_operations"};
 const Json &get(const Json &j, std::string_view key) {
 	static const Json nil = nullptr;
 	auto it = j.find(std::string(key));
@@ -212,6 +213,12 @@ void check_admin(Json &d, const Json &columns) {
 				      "upload");
 			}
 		}
+	}
+	if (d.contains("session_operations")) {
+		strings(d.at("session_operations"), "session_operations", 500);
+		PermissionKeys seen;
+		for (auto &name : d.at("session_operations"))
+			valid(seen.insert(name.get<std::string>()).second, "session_operations");
 	}
 	if (d.contains("consent_mode")) {
 		auto mode = str(d, "consent_mode");
@@ -428,6 +435,12 @@ Json update_schema(io::Database &db, io::Redis &redis, const Config &config, con
 		if (d.contains("hub_url"))
 			require(is_composite_origin(d.at("hub_url"), key, config.is_development),
 			        "hub_url must be a canonical HTTPS origin");
+		// Either list may come from the stored definition, so compare them once both are in place.
+		for (auto &name : get(d, "session_operations")) {
+			auto &ops = get(d, "service_operations");
+			valid(std::ranges::any_of(ops, [&](const Json &op) { return get(op, "action") == name && !op.contains("upload"); }),
+			      "session_operations must name declared service_operations without upload");
+		}
 		if (d.contains("consent")) {
 			auto errors = consent_declaration_errors(d, get(old, "consent"));
 			std::string msg;

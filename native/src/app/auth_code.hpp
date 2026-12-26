@@ -6,6 +6,7 @@
 // project/service-scopes.ts)。
 
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -56,6 +57,12 @@ struct CompositeProject {
 };
 CompositeProject project_composite_target(io::Database& db, const Config& config, const std::string& client_id,
                                           std::string_view target);
+/** 登録に hub_url が無い。利用者が入れないサービスなので、そのログインも無い。 */
+class UnregisteredHub : public std::runtime_error {
+public:
+	UnregisteredHub() : std::runtime_error("Composite hub_url is not registered") {}
+};
+
 /** registeredHubUrl: 宣言の hub_url が Composite の origin であること (違えば例外 = 500)。 */
 std::string registered_hub_url(const Json& definition, std::string_view project_key, bool development);
 

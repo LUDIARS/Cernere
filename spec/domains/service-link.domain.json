@@ -1,23 +1,23 @@
 {
   "name": "service-link",
-  "description": "サービスどうしが直につながるときの身元。サービスの公開鍵とつないでよい組の登録、相手の一覧の配布、呼び出しの短い資格の発行、サービスごとの常時セッション、サービスの資格で呼ぶ操作の受け口を持つ。",
+  "description": "サービスどうしが直につながるときの身元。サービスの公開鍵とつないでよい組の登録、相手の一覧の配布、呼び出しの短い資格の発行、サービスごとの常時セッション、サービスの資格で呼ぶ操作の受け口、利用者の代わりに呼ぶときの証明の発行と失効の知らせを持つ。",
   "presetRules": [],
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "(^|/)native/src/wire/service_(?:book|commands|link)\\.[^/]+$"
+      "pathPattern": "(^|/)native/src/wire/(?:service_(?:book|commands|link)|subject_ledger)\\.[^/]+$"
     },
     {
       "pathPattern": "(^|/)native/src/app/service_keys\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)native/tests/live_(?:service_link_tests|service_command_tests|link_world)\\.[^/]+$"
+      "pathPattern": "(^|/)native/tests/(?:live_(?:service_link_tests|service_command_tests|service_subject_tests|link_world)|wire_subject_ledger_tests)\\.[^/]+$"
     },
     {
       "pathPattern": "(^|/)migrations/089_service_transport_keys\\.sql$"
     }
   ],
-  "cardTemplate": "Summarise the \"service-link\" domain: サービスどうしが直につながるときの身元。サービスの公開鍵とつないでよい組の登録、相手の一覧の配布、呼び出しの短い資格の発行、サービスごとの常時セッション、サービスの資格で呼ぶ操作の受け口を持つ。",
+  "cardTemplate": "Summarise the \"service-link\" domain: サービスどうしが直につながるときの身元。サービスの公開鍵とつないでよい組の登録、相手の一覧の配布、呼び出しの短い資格の発行、サービスごとの常時セッション、サービスの資格で呼ぶ操作の受け口、利用者の代わりに呼ぶときの証明の発行と失効の知らせを持つ。",
   "specRefs": [
     "spec/interface/service-link.md"
   ],

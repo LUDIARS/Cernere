@@ -15,7 +15,7 @@ C++ 版 (`native/`) が外へ開く口の一覧と、共通の決まりを置く
 |---|---|
 | [service-auth.md](service-auth.md) | サービスのトークンと、ログインの引き取り |
 | [service-authority.md](service-authority.md) | サービスから見たログインの確認、一回限りの券、受け渡し |
-| [service-link.md](service-link.md) | サービス間の接続。鍵の登録、相手の一覧、呼び出しの資格、同じ接続で頼む操作 |
+| [service-link.md](service-link.md) | サービス間の接続。鍵の登録、相手の一覧、呼び出しの資格、同じ接続で頼む操作、利用者の代わりに呼ぶときの証明 |
 | [workload.md](workload.md) | 拠点のプロセスどうしの短い token |
 | [identity-data.md](identity-data.md) | 施設の名簿、パスキーの公開鍵、顔の同意 |
 | [account-link.md](account-link.md)、[integrations.md](integrations.md) | 外部アカウントの連携、Discord と GitHub からの呼び出し |
