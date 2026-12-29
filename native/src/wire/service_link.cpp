@@ -247,6 +247,7 @@ struct ServiceLink::Impl {
 	std::map<std::string, Session, std::less<>> sessions{};   // mutex。サービス → 今のセッション
 	SubjectLedger subjects;                                   // mutex
 	Clock::time_point subjects_at = Clock::now();             // mutex。最後に、見張りを全部確かめられた時刻
+	bool stopping = false;                                    // mutex。真なら、変化を待たせずに答える
 	std::unique_ptr<celeritas::Node> node{};
 	app::WorkPool subject_pool{subject_threads};
 	app::WorkPool pool{command_threads}; // 接続を受ける糸と分け、長い操作が、ほかのサービスのセッションを待たせないようにする
@@ -286,6 +287,12 @@ struct ServiceLink::Impl {
 		for (auto* thread : {&ticker, &watcher}) {
 			if (thread->joinable()) thread->join();
 		}
+		// 変化を待っている要求が残っていると、Node は止まるのを上限まで待つ。
+		{
+			const std::lock_guard lock(mutex);
+			stopping = true;
+		}
+		settle();
 		if (node) node->stop();
 	}
 	Impl(const Impl&) = delete;
@@ -404,6 +411,7 @@ struct ServiceLink::Impl {
 			session.seen = Clock::now();
 			replaced = std::exchange(session.waiter, std::nullopt);
 			changed = change(service, params[1]);
+			if (!changed && stopping) changed = Json::object();
 			if (!changed) session.waiter = Waiter{reply, params[1], request.received_at + limits.hold};
 		}
 		if (replaced) replaced->reply.finish(encoded(Json::object()));
@@ -564,6 +572,7 @@ struct ServiceLink::Impl {
 		const auto ask = subject_wait(request.params);
 		std::optional<SubjectWaiter> replaced;
 		std::optional<Revocations> news;
+		bool answered = true;
 		{
 			const std::lock_guard lock(mutex);
 			known(service);
@@ -574,10 +583,11 @@ struct ServiceLink::Impl {
 			subjects.release(service, ask.release);
 			session.subject_seen = Clock::now();
 			replaced = std::exchange(session.subject_waiter, std::nullopt);
-			if (news->logins.empty()) session.subject_waiter = SubjectWaiter{reply, ask.after, request.received_at + limits.hold};
+			answered = !news->logins.empty() || stopping;
+			if (!answered) session.subject_waiter = SubjectWaiter{reply, ask.after, request.received_at + limits.hold};
 		}
 		if (replaced) replaced->reply.finish(encoded(revocations({replaced->after, {}})));
-		if (!news->logins.empty()) reply.finish(encoded(revocations(*news)));
+		if (answered) reply.finish(encoded(revocations(*news)));
 	}
 
 	void end_login(const Request& request, const Reply& reply) {
@@ -748,7 +758,7 @@ struct ServiceLink::Impl {
 						answer = Answer{waiter->reply, {}, unavailable};
 					} else if (auto changed = change(service, waiter->revision)) {
 						answer = Answer{waiter->reply, std::move(changed)};
-					} else if (now >= waiter->due) {
+					} else if (stopping || now >= waiter->due) {
 						answer = Answer{waiter->reply, Json::object()};
 					}
 					if (answer) {
@@ -761,7 +771,7 @@ struct ServiceLink::Impl {
 					const auto news = subjects.read(service, waiter->after);
 					if (logins_stale()) {
 						answers.push_back({waiter->reply, {}, unreadable});
-					} else if (!news->logins.empty() || now >= waiter->due) {
+					} else if (!news->logins.empty() || stopping || now >= waiter->due) {
 						answers.push_back({waiter->reply, revocations(*news)});
 					} else {
 						continue;
