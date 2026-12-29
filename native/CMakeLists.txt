@@ -36,7 +36,7 @@ set(PORTUS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(PORTUS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(PORTUS_WITH_POSTGRES OFF CACHE STRING "" FORCE)
 FetchContent_Declare(portus GIT_REPOSITORY https://github.com/LUDIARS/Portus.git
-  GIT_TAG 5c5d259b47c8e0c135123b909f6c19663d59f1b5 SOURCE_SUBDIR cpp)
+  GIT_TAG 32659970a4f9f148aab6de10033bbf2ea40adcc7 SOURCE_SUBDIR cpp)
 FetchContent_MakeAvailable(portus)
 
 # Lapilli native。Lorica / nlohmann_json / Boost ヘッダは Lapilli の依存宣言 (固定の版・SHA256) を通して入る。
@@ -56,7 +56,7 @@ endif()
 # サービス間の接続。Lorica・Portus は上のものを使う。
 set(CELERITAS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(celeritas GIT_REPOSITORY https://github.com/LUDIARS/Celeritas.git
-  GIT_TAG e59ac62f2c1635d1f325eebc95b90a10e45600d0)
+  GIT_TAG 5d125355e3b22c751a99a2fb29b551ed59417d58)
 FetchContent_MakeAvailable(celeritas)
 
 option(CR_FUZZ "Build the libFuzzer executables (clang)" OFF)

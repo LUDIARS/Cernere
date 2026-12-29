@@ -41,10 +41,12 @@ status: implemented
 
 | 経路 | 開く条件 | 名前 |
 |---|---|---|
-| 同じ PC (共有メモリ) | 鍵を設定したとき | `cernere` |
+| 同じ PC (UNIX ソケット) | 鍵を設定したとき | `cernere` |
 | 別の PC (wss) | さらに `CERNERE_SERVICE_LINK_PORT` を設定したとき | 設定した port。アドレスは `CERNERE_SERVICE_LINK_HOST`、無ければ `LISTEN_HOST` の先頭 |
 
 - 接続は TLS 1.3 の相互認証で確かめる。示した鍵が登録に無い相手とは、つながらない。TLS を終端する中継を通さない。
+- フレームの版は [wire v4](https://github.com/LUDIARS/AIFormat/blob/main/protocol/service-transport.md)。v3 までのサービスとはつながらない。
+- 同じ PC の接続で、共有メモリは使わない。
 - 起動の記録に、Cernere 自身の鍵の指紋を出す。各サービスは、この指紋を設定で受け取る。
 - `CERNERE_SERVICE_LINK_HOST` に書けるのは、loopback、私設の網、tailnet (`100.64.0.0/10`) のアドレス一つだけ。
   全部のアドレス (`0.0.0.0`、`::`) と、インターネットのアドレスは断る。

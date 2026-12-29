@@ -295,6 +295,24 @@ LAPILLI_TEST("次を待たないサービスのセッションは終わり、台
 	}));
 }
 
+LAPILLI_TEST("変化を待つ要求が残っていても、待たせずに止まり、開き直すとサービスは自分でつなぎ直す") {
+	reset();
+	for (const bool remote : {false, true}) {
+		const auto running = stage().open({.look = 20ms, .hold = 10s, .silence = 15s, .stale = 5s});
+		Service alpha("alpha", stage().keys.at("alpha"), remote);
+		alpha.start_session();
+		LAPILLI_CHECK(wait_until([&] { return alpha.session->open(); }));
+		std::this_thread::sleep_for(100ms); // 次の変化を待ち始めている
+		const auto before = std::chrono::steady_clock::now();
+		stage().link.reset();
+		LAPILLI_CHECK(std::chrono::steady_clock::now() - before < 700ms); // Celeritas が待つ上限 (1 秒) に掛からない
+		LAPILLI_CHECK(wait_until([&] { return !alpha.session->open(); }));
+		if (remote) continue; // port は毎回変わる
+		const auto again = stage().open();
+		LAPILLI_CHECK(wait_until([&] { return alpha.session->open(); }));
+	}
+}
+
 LAPILLI_TEST("別の PC から受けるアドレスを選べ、ほかのアドレスでは受けない") {
 	reset();
 	auto& chosen = world().config.service_link->host;

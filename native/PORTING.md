@@ -67,8 +67,8 @@ LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Dis
 | libpq | システム (16.x) | `find_package(PostgreSQL)` |
 | libxcrypt (`libcrypt`) | システム (Ubuntu 24.04: 4.4.36) | `find_library(crypt)`。bcrypt だけに使う (Linux。Windows には無い → §7-10) |
 | Lorica | `bf6e494bb709b9c567e1f73c40968e35553dffe1` | Celeritas が求める、契約つきの版。Portus と Lapilli も同じものを使う |
-| Celeritas | `e59ac62f2c1635d1f325eebc95b90a10e45600d0` | FetchContent か `-DFETCHCONTENT_SOURCE_DIR_CELERITAS`。サービス間の接続 (`src/wire`) だけが使う |
-| Portus C++ | `5c5d259b47c8e0c135123b909f6c19663d59f1b5` | FetchContent か `-DFETCHCONTENT_SOURCE_DIR_PORTUS=<checkout>`。HTTPS |
+| Celeritas | `5d125355e3b22c751a99a2fb29b551ed59417d58` | FetchContent か `-DFETCHCONTENT_SOURCE_DIR_CELERITAS`。サービス間の接続 (`src/wire`) だけが使う |
+| Portus C++ | `32659970a4f9f148aab6de10033bbf2ea40adcc7` | FetchContent か `-DFETCHCONTENT_SOURCE_DIR_PORTUS=<checkout>`。HTTPS |
 | Lapilli native | `33c28e78dea6d89ffecc83e1b7732b8b772da4bf` (HTTP サーバの WebSocket・複数アドレスの待受を含む) | FetchContent か `-DLAPILLI_SOURCE_DIR` |
 
 hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない (bcrypt は OS の libxcrypt を使う) (前例と同じ「外から取ってくるコードは入れない」)。
