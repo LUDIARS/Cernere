@@ -1,3 +1,4 @@
+import { ConcordiaApprovalPage } from "./pages/ConcordiaApprovalPage";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { AppLayout } from "./components/AppLayout";
@@ -62,6 +63,7 @@ function AppRoutes() {
 
   return (
     <Routes>
+      <Route path="/settings/concordia-approval" element={<ConcordiaApprovalPage />} />
       <Route path="/recover" element={<PasskeyRecoveryPage />} />
       <Route path="/recover/qr" element={<RecoveryQrPage />} />
       {/* Composite: 他サービス組み込み用 (アプリシェルなし) */}

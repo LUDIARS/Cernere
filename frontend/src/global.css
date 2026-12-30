@@ -138,3 +138,20 @@ label {
   border-color: var(--green);
   background: rgba(63, 185, 80, 0.1);
 }
+
+.concordia-approval {
+  width: min(30rem, 92vw);
+  margin: 10vh auto;
+  padding: clamp(1rem, 5vw, 2rem);
+  display: grid;
+  gap: 1.25rem;
+  overflow-wrap: anywhere;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.concordia-approval h1 { font-size: 1.35rem; }
+.concordia-approval p { line-height: 1.65; }
+.concordia-approval button { padding: .8rem; border-radius: var(--radius); color: var(--text); background: var(--bg-surface-2); border: 1px solid var(--border); }
+.concordia-approval button:first-of-type:not(:last-child) { background: var(--accent); color: var(--bg); font-weight: 700; }
+.concordia-approval button:disabled { opacity: .6; }
