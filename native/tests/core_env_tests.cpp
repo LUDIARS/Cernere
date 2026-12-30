@@ -74,12 +74,34 @@ LAPILLI_TEST("config: production requires LISTEN_HOST; device sessions require k
 LAPILLI_TEST("load_config reads PASETO keys and refuses a broken key set") {
 	const auto off = app::load_config(env_of({{"JWT_SECRET", "s"}}));
 	LAPILLI_CHECK(!off.paseto.has_value());
+	LAPILLI_CHECK(!off.concordia_bind);
 	// seed = 0x01..0x20、公開鍵は core_paseto_tests の golden。
 	const std::string seed_b64 = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
 	const std::string pub_b64 = "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=";
 	const auto on = app::load_config(env_of({{"JWT_SECRET", "s"}, {"CERNERE_PASETO_SECRET_KEY", seed_b64}, {"CERNERE_PASETO_PUBLIC_KEY", pub_b64}}));
 	LAPILLI_CHECK(on.paseto.has_value());
 	LAPILLI_CHECK_EQ(on.paseto->kid, std::string("v1"));
+	const lapilli::json::Json pin{{"site","test-site"},{"kid","v1"},{"public_key",pub_b64}};
+	std::map<std::string,std::string> settings{
+	    {"JWT_SECRET","s"}, {"CERNERE_PASETO_SECRET_KEY",seed_b64}, {"CERNERE_PASETO_PUBLIC_KEY",pub_b64},
+	    {"FRONTEND_URL","https://signin.invalid"}, {"CERNERE_EX_SETTINGS_PIN",pin.dump()},
+	    {"CERNERE_EX_SETTINGS_OWNER_ID","aaaaaaaa-0000-4000-8000-000000000001"},
+	    {"CERNERE_EX_SETTINGS_ORG_ID","bbbbbbbb-0000-4000-8000-000000000002"}};
+	LAPILLI_CHECK(app::load_config(env_of(settings)).concordia_bind.has_value());
+	for (auto key : {"CERNERE_EX_SETTINGS_PIN","CERNERE_EX_SETTINGS_OWNER_ID","CERNERE_EX_SETTINGS_ORG_ID",
+	                 "CERNERE_PASETO_SECRET_KEY","FRONTEND_URL"}) {
+		auto partial = settings;
+		partial.erase(key);
+		LAPILLI_CHECK_THROWS_AS(app::load_config(env_of(partial)), core::ConfigError);
+	}
+	for (const auto &field : {"site","kid","public_key","policy"}) {
+		auto bad = pin;
+		bad[field] = "any/*";
+		settings["CERNERE_EX_SETTINGS_PIN"] = bad.dump();
+		LAPILLI_CHECK_THROWS_AS(app::load_config(env_of(settings)), core::ConfigError);
+	}
+	settings["CERNERE_EX_SETTINGS_PIN"] = "invalid";
+	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of(settings)), core::ConfigError);
 	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of({{"JWT_SECRET", "s"}, {"CERNERE_PASETO_SECRET_KEY", "AAAA"}, {"CERNERE_PASETO_PUBLIC_KEY", pub_b64}})),
 	                        core::ConfigError);
 }

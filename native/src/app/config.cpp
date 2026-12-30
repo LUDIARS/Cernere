@@ -2,7 +2,10 @@
 // @spec Cernere 設定キー リファレンス
 #include "app/config.hpp"
 
+#include <algorithm>
 #include <regex>
+
+#include "app/input_uuid.hpp"
 
 #include "core/client_ip.hpp"
 #include "core/integer.hpp"
@@ -179,6 +182,23 @@ Config load_config(const core::EnvSource& env) {
 		c.paseto = core::paseto::load_keys(env);
 	} catch (const std::runtime_error& err) {
 		throw core::ConfigError(err.what());
+	}
+	const auto owner = env("CERNERE_EX_SETTINGS_OWNER_ID");
+	const auto org = env("CERNERE_EX_SETTINGS_ORG_ID");
+	const auto pin = env("CERNERE_EX_SETTINGS_PIN");
+	if (owner || org || pin) {
+		const auto parsed = pin && pin->size() <= 1024 ? lapilli::json::try_parse(*pin) : std::nullopt;
+		const auto site = parsed && parsed->contains("site") && parsed->at("site").is_string()
+		                    ? parsed->at("site").get<std::string>() : std::string{};
+		if (!owner || !org || !is_input_uuid(*owner) || !is_input_uuid(*org) ||
+		    site.empty() || site.size() > 96 || site.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string::npos ||
+		    !c.paseto || c.paseto->kid.empty() || c.paseto->kid.size() > 128 ||
+		    !parsed || parsed->size() != 3 || !parsed->contains("kid") || parsed->at("kid") != c.paseto->kid ||
+		    !parsed->contains("public_key") || parsed->at("public_key") != lapilli::crypto::base64_encode(c.paseto->public_key) ||
+		    !frontend || frontend->origin() != c.frontend_url || !c.frontend_url.starts_with("https://") ||
+		    std::ranges::find(c.webauthn_origins, c.frontend_url) == c.webauthn_origins.end())
+			throw core::ConfigError("Invalid Concordia settings owner, organization, signing pin or WebAuthn origin");
+		c.concordia_bind = Config::ConcordiaBind{*owner, *org, site};
 	}
 	c.secret_key = core::secret_box::load_key(env);
 	c.public_url = without_trailing_slash(
