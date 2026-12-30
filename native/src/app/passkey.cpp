@@ -660,6 +660,79 @@ Json bind_owner(io::Database &db, const Config &config, const std::string &token
 	return claims;
 }
 
+// Ex #9 requires every replacement snapshot to retain all previous revocations.
+// Keep append-only owner events in PostgreSQL, independent of Redis eviction.
+// No bearer, key, credential id or assertion is stored in the event detail.
+std::string grant_evidence(const Json &session, const std::string &jti, const std::string &passkey) {
+	return digest(Json::array({jti, passkey, session.at("authEpoch"), session.at("mfaRevision")}).dump());
+}
+void settings_event(io::Database &tx, const std::string &user, const std::string &id, const std::string &kind,
+                    const Json &detail) {
+	tx.query("INSERT INTO security_events(id,user_id,kind,severity,detail) VALUES($1,$2,$3,'high',$4::jsonb)",
+	         {id, user, kind, detail.dump()});
+}
+bool current_evidence(io::Database &tx, const Json &session, const std::string &id, const Json &detail) {
+	auto rows = tx.query("SELECT id FROM passkeys WHERE user_id=$1 AND revoked_at IS NULL FOR SHARE",
+	                     {str(session,"sub")});
+	for (const auto &row : rows.rows)
+		if (grant_evidence(session, id, *row[0]) == str(detail,"proof")) return true;
+	return false;
+}
+void revoke_settings(io::Database &tx, const std::string &user, const std::string &id) {
+	settings_event(tx, user, random_uuid(), "settings.concordia.revoked", Json{{"grant",id}});
+}
+Json issuer_snapshot(io::Database &tx, const Json &session, const core::paseto::Keyset &keys,
+                     const std::string &pin, std::int64_t now, std::int64_t expires) {
+	const auto user = str(session,"sub");
+	const auto last = tx.query("SELECT detail FROM security_events WHERE user_id=$1 AND kind='settings.concordia.issued' "
+	                           "AND detail->>'action'='authorize-concordia-mode' "
+	                           "ORDER BY (detail->>'issued')::bigint DESC LIMIT 1", {user});
+	if (!last.empty()) {
+		const auto prior = lapilli::json::parse(*last.rows[0][0]);
+		if (prior.at("pin") != pin || prior.at("issued").get<std::int64_t>() >= now ||
+		    prior.at("expires").get<std::int64_t>() > expires)
+			throw AppError(409, "Settings issuer cannot change or move backwards");
+	}
+	auto revoked = Json::array();
+	auto history = tx.query("SELECT detail->>'grant' FROM security_events WHERE user_id=$1 "
+	                        "AND kind='settings.concordia.revoked' ORDER BY created_at,id LIMIT 129", {user});
+	for (const auto &row : history.rows) {
+		if (!row[0] || !is_input_uuid(*row[0])) throw AppError(409, "Invalid settings revocation history");
+		revoked.push_back(*row[0]);
+	}
+	// A session generation change or root passkey removal also invalidates still-live grants.
+	auto issued = tx.query("SELECT id,detail FROM security_events WHERE user_id=$1 AND kind='settings.concordia.issued' "
+	                       "AND (detail->>'expires')::bigint>$2", {user, std::to_string(now)});
+	for (const auto &row : issued.rows) {
+		const auto &id = *row[0];
+		if (std::find(revoked.begin(), revoked.end(), Json(id)) == revoked.end() &&
+		    !current_evidence(tx, session, id, lapilli::json::parse(*row[1]))) {
+			revoke_settings(tx, user, id);
+			revoked.push_back(id);
+		}
+	}
+	if (revoked.size() > 128) throw AppError(409, "Settings revocation history exceeds snapshot capacity");
+	auto key = Json{{"kid",keys.kid},{"public_key",base64_encode(keys.public_key)}};
+	return Json{{"keys",Json::array({key})},{"revoked",revoked},{"validUntil",core::to_iso8601(expires)}};
+}
+
+// The second ceremony cannot extend or switch the locally approved issuer.
+// Ex still has to accept and install the signed authorization independently.
+std::int64_t approved_until(io::Database &tx, const Json &session, const std::string &pin) {
+	const auto last = tx.query(
+	    "SELECT detail,(SELECT count(*) FROM security_events WHERE user_id=$1 AND kind='settings.concordia.revoked') "
+	    "FROM security_events WHERE user_id=$1 AND kind='settings.concordia.issued' "
+	    "AND detail->>'action'='authorize-concordia-mode' ORDER BY (detail->>'issued')::bigint DESC LIMIT 1",
+	    {str(session,"sub")});
+	if (!last.empty()) {
+		const auto prior = lapilli::json::parse(*last.rows[0][0]);
+		if (prior.at("pin") == pin && prior.at("revocationCount").dump() == *last.rows[0][1] &&
+		    current_evidence(tx, session, str(prior,"jti"), prior))
+			return prior.at("expires").get<std::int64_t>();
+	}
+	throw AppError(409, "Fresh Concordia authorization required");
+}
+
 Json concordia_bind(AuthDeps &d, const std::string &path, const Json &p, const std::string &header,
                     const AuthRequestCtx &ctx) {
 	if (!d.config.concordia_bind || !d.config.paseto)
@@ -672,35 +745,43 @@ Json concordia_bind(AuthDeps &d, const std::string &path, const Json &p, const s
 	const auto &policy = *d.config.concordia_bind;
 	const auto &keys = *d.config.paseto;
 	auto &redis = d.sessions.redis();
+	const bool approval = path.starts_with("action/concordia-authorize-");
+	const std::string action = approval ? "authorize-concordia-mode" : "bind-concordia-mode";
+	const auto pin = digest(Json::array({policy.site,keys.kid,base64_encode(keys.public_key)}).dump());
 	const Json target{{"iss", "cernere"}, {"aud", "excubitor"}, {"kind", "settings"}, {"sub", "owner"},
 	                  {"scope", Json::array({"vault:manage"})}, {"service", "concordia"}, {"site", policy.site},
-	                  {"action", "bind-concordia-mode"}, {"key", "CONCORDIA_MODE"}, {"valueSha256", sha256_hex("org")}};
+	                  {"action", action}, {"key", "CONCORDIA_MODE"}, {"valueSha256", sha256_hex("org")}};
 	const auto binding = digest(Json::array({target, policy.user, policy.organization, keys.kid,
 	                                         digest(keys.public_key), ctx.origin, d.config.rp_id}).dump());
 	const std::string challenges = "settings:bind:challenge:";
-	const std::string grants = "settings:bind:grant:" + binding + ":";
-	if (path == "action/concordia-bind-status" || path == "action/concordia-bind-revoke") {
+	// Serialize snapshot creation with revocation and re-read identity under the same owner lock.
+	auto lock_owner = [&](io::Database &tx) {
+		tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", {policy.user});
+		bind_owner(tx, d.config, *token);
+	};
+	if (path.ends_with("-status") || path.ends_with("-revoke")) {
 		const auto id = str(p, "jti");
 		if (p.size() != 1 || !is_input_uuid(id)) throw AppError(400, "Expected only jti");
-		const auto key = grants + id;
-		const bool revoke = path.ends_with("-revoke");
-		auto raw = revoke ? redis.getdel(key) : redis.get(key);
 		bool active = false;
-		if (!revoke && raw) {
-			const auto record = lapilli::json::parse(*raw);
-			active = record.at("epoch") == session.at("authEpoch") &&
-			         record.at("revision") == session.at("mfaRevision") &&
-			         core::now_ms() < record.at("expires").get<std::int64_t>() &&
-			         !d.db.query("SELECT 1 FROM passkeys WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL",
-			                     {str(record, "passkey"), policy.user}).empty();
-		}
-		// Ex verifies offline. A negative result must be propagated to runtimeIssuer.revoked.
+		d.db.transaction([&](io::Database &tx) {
+			lock_owner(tx);
+			const auto row = tx.query(
+			    "SELECT detail FROM security_events WHERE id=$1 AND user_id=$2 AND kind='settings.concordia.issued' "
+			    "AND detail->>'action'=$3 AND detail->>'pin'=$4 AND NOT EXISTS "
+			    "(SELECT 1 FROM security_events WHERE user_id=$2 AND kind='settings.concordia.revoked' "
+			    "AND detail->>'grant'=$1::uuid::text)", {id,policy.user,action,pin});
+			if (row.empty()) return;
+			const auto record = lapilli::json::parse(*row.rows[0][0]);
+			if (path.ends_with("-revoke")) revoke_settings(tx, policy.user, str(record,"jti"));
+			else active = core::now_ms() < record.at("expires").get<std::int64_t>() &&
+			              current_evidence(tx, session, str(record,"jti"), record);
+		});
 		return Json{{"jti", id}, {"active", active}};
 	}
 	const auto request = digest(binding + http_action_binding(*token));
-	if (path == "action/concordia-bind-begin") {
+	if (path.ends_with("-begin")) {
 		if (!p.empty()) throw AppError(400, "Expected an empty object");
-		d.sessions.check_rate_limit("settings:bind:" + policy.user, 10, ttl);
+		d.sessions.check_rate_limit("settings:" + action + ":" + policy.user, 10, ttl);
 		auto allow = descriptors(d, policy.user);
 		if (allow.empty()) throw AppError(403, "Owner passkey required");
 		auto opts = options(d.config, allow);
@@ -719,22 +800,27 @@ Json concordia_bind(AuthDeps &d, const std::string &path, const Json &p, const s
 	auto v = verify(d, p.at("response"), str(*pending, "challenge"), policy.user, intent);
 	Json out;
 	d.db.transaction([&](io::Database &tx) {
-		bind_owner(tx, d.config, *token);
+		lock_owner(tx);
 		advance(tx, v);
 		const auto now = core::now_ms();
 		const auto session_end = session.at("exp").get<std::int64_t>();
-		const auto expires = session_end > now / 1000 + 120 ? now + 120000 : session_end * 1000;
+		std::int64_t expires = session_end > now / 1000 + 120 ? now + 120000 : session_end * 1000;
+		if (!approval) {
+			expires = std::min(expires, approved_until(tx, session, pin));
+			if (expires <= now) throw AppError(409, "Fresh Concordia authorization required");
+		}
 		if (expires <= now) throw AppError(401, "Expired session");
 		auto grant = target;
 		const auto jti = random_uuid();
 		grant["jti"] = jti;
 		grant["iat"] = core::to_iso8601(now);
 		grant["exp"] = core::to_iso8601(expires);
-		const Json record{{"passkey", v.id}, {"expires", expires}, {"epoch", session.at("authEpoch")},
-		                  {"revision", session.at("mfaRevision")}};
+		if (approval) grant["runtimeIssuer"] = issuer_snapshot(tx, session, keys, pin, now, expires);
+		settings_event(tx, policy.user, jti, "settings.concordia.issued",
+		               Json{{"pin",pin},{"action",action},{"issued",now},{"expires",expires},{"jti",jti},
+		                    {"revocationCount",approval ? grant.at("runtimeIssuer").at("revoked").size() : 0},
+		                    {"proof",grant_evidence(session,jti,v.id)}});
 		out = Json{{"token", core::paseto::sign(keys, grant)}, {"jti", jti}, {"expiresAt", grant.at("exp")}};
-		if (!redis.set_ex_nx(grants + jti, record.dump(), (expires - now + 999) / 1000))
-			throw AppError(500, "Cannot register grant");
 	});
 	return out;
 }
@@ -1042,7 +1128,9 @@ HttpReply passkey_route(AuthDeps &d, const std::string &path, const std::string 
 	auto reply = [](Json j, int status = 200) { return HttpReply{status, std::move(j), {}, {}}; };
 	auto parsed = lapilli::json::try_parse(body.empty() ? "{}" : body);
 	if (path == "action/concordia-bind-begin" || path == "action/concordia-bind-finish" ||
-	    path == "action/concordia-bind-status" || path == "action/concordia-bind-revoke") {
+	    path == "action/concordia-bind-status" || path == "action/concordia-bind-revoke" ||
+	    path == "action/concordia-authorize-begin" || path == "action/concordia-authorize-finish" ||
+	    path == "action/concordia-authorize-status" || path == "action/concordia-authorize-revoke") {
 		if (body.empty() || !parsed || !parsed->is_object()) throw AppError(400, "Expected a JSON object");
 		return reply(concordia_bind(d, path, *parsed, header, ctx));
 	}

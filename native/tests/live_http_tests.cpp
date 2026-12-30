@@ -2666,6 +2666,32 @@ LAPILLI_TEST("Ex settings: first-party owner login and fresh UV authorize only t
 	w.db.query("UPDATE organization_members SET role='member' WHERE organization_id=$1", {policy.organization});
 	LAPILLI_CHECK(call("finish", removed).status == 403);
 	w.db.query("UPDATE organization_members SET role='owner' WHERE organization_id=$1", {policy.organization});
+	const std::string approval_path = "/api/auth/action/concordia-authorize-";
+	auto authorize = [&](const std::string &phase, const Json &input) {
+		return request(http::verb::post, approval_path + phase, input.dump(), token, origin);
+	};
+	auto approval_start = [&]() {
+		auto challenge = authorize("begin", Json::object());
+		LAPILLI_CHECK(challenge.status == 200);
+		LAPILLI_CHECK(challenge.body.at("target").at("action") == "authorize-concordia-mode");
+		return Json{{"ceremonyId",challenge.body.at("ceremonyId")},{"response",assertion(challenge.body,origin)}};
+	};
+	LAPILLI_CHECK(request(http::verb::post, approval_path+"begin", "{}", "", origin).status == 401);
+	LAPILLI_CHECK(request(http::verb::post, approval_path+"begin", "{}", current_token(owner), origin).status == 403);
+	for (auto name : {"runtimeIssuer","revoked","keys","kid","public_key","site","action","scope","alg","policy"})
+		LAPILLI_CHECK(authorize("begin",Json{{name,"other"}}).status == 400);
+	LAPILLI_CHECK(call("finish",start(origin)).status == 409);
+	auto crossed = approval_start();
+	LAPILLI_CHECK(call("finish",crossed).status == 403);
+	LAPILLI_CHECK(authorize("finish",crossed).status == 403);
+	LAPILLI_CHECK(authorize("finish",start(origin)).status == 403);
+	auto approval_body = approval_start();
+	auto injected = approval_body;
+	injected["runtimeIssuer"] = Json::object();
+	LAPILLI_CHECK(authorize("finish",injected).status == 400);
+	auto approval = authorize("finish",approval_body);
+	LAPILLI_CHECK(approval.status == 200 && authorize("finish",approval_body).status == 403);
+	const auto approval_token = approval.body.at("token").get<std::string>();
 	auto body = start(origin);
 	auto extra = body;
 	extra["site"] = "other";
@@ -2677,7 +2703,7 @@ LAPILLI_TEST("Ex settings: first-party owner login and fresh UV authorize only t
 	const auto id = issued.body.at("jti").get<std::string>();
 	const Json ref{{"jti", id}};
 	LAPILLI_CHECK(!id.empty() && id.size() <= 128 && grant.starts_with("v4.public."));
-	// Ex 5db37ae uses this exact Portus pin, key-set parser and audience.
+	// Ex 7cab606 uses this exact Portus pin, key-set parser and audience.
 	auto keys = portus::parse_paseto_key_set(portus::Json::parse(
 	    Json{{"keys", core::paseto::public_keys_json(w.config.paseto)}}.dump()));
 	LAPILLI_CHECK(keys.keys.size() == 1);
@@ -2701,11 +2727,44 @@ LAPILLI_TEST("Ex settings: first-party owner login and fresh UV authorize only t
 	opts.audience = "excubitor";
 	opts.now_ms = exp + 1;
 	LAPILLI_CHECK(!portus::paseto_v4_public_verify(grant, keys.keys.front().key, opts));
+	const auto snapshot = [&](const std::string &value) {
+		opts.now_ms = core::now_ms();
+		auto result = portus::paseto_v4_public_verify(value,keys.keys.front().key,opts);
+		LAPILLI_CHECK(result.has_value());
+		const auto auth = lapilli::json::parse(result->payload.dump());
+		LAPILLI_CHECK(auth.at("action") == "authorize-concordia-mode" && auth.at("jti") != id);
+		for (auto name : {"iss","aud","kind","site","scope","sub","service","key","valueSha256","kid"})
+			LAPILLI_CHECK(auth.at(name) == expected.at(name));
+		const auto &issuer = auth.at("runtimeIssuer");
+		const Json pinned{{"kid",w.config.paseto->kid},{"public_key",base64_encode(w.config.paseto->public_key)}};
+		LAPILLI_CHECK(issuer.size() == 3 && issuer.at("keys").size() == 1 && issuer.at("keys").at(0).size() == 2);
+		for (auto name : {"kid","public_key"}) LAPILLI_CHECK(issuer.at("keys").at(0).at(name) == pinned.at(name));
+		LAPILLI_CHECK(issuer.at("validUntil") == auth.at("exp"));
+		auto deadline = core::parse_iso8601(auth.at("exp").get<std::string>()).value();
+		auto started = core::parse_iso8601(auth.at("iat").get<std::string>()).value();
+		LAPILLI_CHECK(started <= *opts.now_ms && *opts.now_ms < deadline && deadline-started <= 120000);
+		return auth;
+	};
+	const auto initial = snapshot(approval_token);
+	LAPILLI_CHECK(initial.at("runtimeIssuer").at("revoked") == Json::array());
+	LAPILLI_CHECK(!claims.contains("runtimeIssuer") && initial.at("jti") == approval.body.at("jti"));
+	LAPILLI_CHECK(authorize("status",Json{{"jti",initial.at("jti")}}).body.at("active") == true);
 	LAPILLI_CHECK(call("status", ref).body.at("active") == true);
 	LAPILLI_CHECK(call("revoke", ref).body.at("active") == false);
 	LAPILLI_CHECK(call("status", ref).body.at("active") == false);
+	LAPILLI_CHECK(call("finish",start(origin)).status == 409);
+	auto refreshed = authorize("finish",approval_start());
+	LAPILLI_CHECK(refreshed.status == 200);
+	const auto replacement = snapshot(refreshed.body.at("token").get<std::string>());
+	LAPILLI_CHECK(replacement.at("runtimeIssuer").at("revoked") == Json::array({id}));
+	LAPILLI_CHECK(replacement.at("iat") > initial.at("iat") && replacement.at("exp") >= initial.at("exp"));
 	auto again = call("finish", start(origin));
 	LAPILLI_CHECK(again.status == 200 && again.body.at("jti") != id);
+	// Refuse overflow rather than dropping any previously revoked grant.
+	w.db.query("INSERT INTO security_events(id,user_id,kind,severity,detail) "
+	           "SELECT gen_random_uuid(),$1,'settings.concordia.revoked','high',jsonb_build_object('grant',gen_random_uuid()) "
+	           "FROM generate_series(1,128)", {owner});
+	LAPILLI_CHECK(authorize("finish",approval_start()).status == 409);
 	auto last = start(origin);
 	w.db.query("UPDATE passkeys SET revoked_at=now() WHERE user_id=$1", {owner});
 	LAPILLI_CHECK(call("status", Json{{"jti", again.body.at("jti")}}).body.at("active") == false);
