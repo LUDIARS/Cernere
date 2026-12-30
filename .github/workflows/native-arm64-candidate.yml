@@ -1,0 +1,108 @@
+# 本番の機械が arm64 だった時に使うコンテナを、main のコミットから作る。main には入れず、この枝だけで動かす。
+# 作り方・試験・稽古は native.yml と同じで、動かす機械だけが違う。
+name: native arm64 candidate
+on:
+  push:
+    branches: [claude/native-arm64-candidate]
+    paths: ['.github/workflows/native-arm64-candidate.yml']
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_SHA: 60d8519568ac35f72238db1b09851923e2b8ea2f
+
+jobs:
+  tests:
+    name: linux arm64 (release)
+    # 標準の arm64 の機械は、公開のリポジトリでだけ無料。
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    services:
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: cernere
+          POSTGRES_DB: cernere_test
+          # 使い捨ての空の DB。このジョブの中からしか届かない。
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['55432:5432']
+        options: >-
+          --health-cmd "pg_isready -U cernere -d cernere_test" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      CR_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+      CR_TEST_DATABASE_URL: postgres://cernere@127.0.0.1:55432/cernere_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+
+      - name: Install build tools
+        run: |
+          test "$(uname -m)" = aarch64
+          sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev libpq-dev libcrypt-dev
+
+      - name: Build
+        run: |
+          cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLUDIARS_CXX_WARNINGS_AS_ERRORS=ON
+          cmake --build build
+
+      - name: Test
+        run: |
+          set -o pipefail
+          ctest --test-dir build --output-on-failure --no-tests=error | tee ctest.log
+          if grep -q 'Skipped' ctest.log; then
+            echo '::error::live tests were skipped'
+            exit 1
+          fi
+
+  container:
+    name: arm64 container and cutover rehearsal
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          submodules: recursive
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.14.1'
+
+      - name: Build the container
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          docker build -f native/Dockerfile -t cernere-native --build-arg CERNERE_REVISION="$SOURCE_SHA" .
+
+      - name: Save, verify and load the container
+        run: |
+          sh native/deploy/save-image.sh cernere-native "$SOURCE_SHA" native-image
+          grep -qx 'architecture=arm64' native-image/MANIFEST
+          docker image rm cernere-native
+          sh native/deploy/load-image.sh native-image "$SOURCE_SHA" > loaded
+          tee -a "$GITHUB_ENV" < loaded
+
+      - name: Build the Node version
+        run: |
+          (cd lib/vestigium && npm ci --ignore-scripts && npm run build)
+          (cd server && npm ci --include=dev --ignore-scripts && npm run build)
+          (cd frontend && npm ci && npm run build)
+
+      - name: Rehearse the cutover and the rollback
+        run: node native/deploy/rehearsal.mjs --node "$PWD"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cernere-native-linux-arm64
+          path: native-image/
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
