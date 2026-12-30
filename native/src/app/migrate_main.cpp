@@ -15,6 +15,7 @@
 
 #include "app/chain_lines.hpp"
 #include "core/env.hpp"
+#include "app/install_keys.hpp"
 #include "io/migrate.hpp"
 #include "io/pg.hpp"
 #include "lapilli/fs.hpp"
@@ -47,7 +48,14 @@ io::MigrateResult migrate(const core::EnvSource& env, const Plan& plan, std::ost
 	// DDL は長くなりうるので文の期限を延ばす。
 	options.statement_timeout_ms = 10 * 60 * 1000;
 	io::PgPool db(url, options);
-	return io::run_migrations(db, plan.dir, [&progress](const std::string& line) { progress << line << std::endl; }, plan.skip, steps, limit);
+	const auto run = [&] {
+		return io::run_migrations(db, plan.dir, [&progress](const std::string& line) { progress << line << std::endl; }, plan.skip, steps, limit);
+	};
+	if (app::key_mode(env) != app::KeyMode::local) return run();
+	io::PgPool coordinator(url, options);
+	io::MigrateResult result{};
+	app::migrate_with_local_keys(env, coordinator, [&] { result = run(); });
+	return result;
 }
 
 void report_failure(const std::exception& error) { std::cerr << "[migrate] fatal: " << error.what() << "\n"; }

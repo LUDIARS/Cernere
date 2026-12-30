@@ -18,7 +18,7 @@ NAMES="
 NODE_ENV APP_ENV CERNERE_ENV APP_NAME EXCUBITOR_SERVICE_VERSION CERNERE_VERSION LOG_AUTH_FILE
 LISTEN_HOST LISTEN_PORT FRONTEND_URL CERNERE_PUBLIC_URL CERNERE_TRUSTED_PROXIES
 DATABASE_URL REDIS_URL REDIS_DB CERNERE_MIGRATIONS_SKIP
-JWT_SECRET CERNERE_SECRET_KEY
+JWT_SECRET CERNERE_SECRET_KEY CERNERE_KEY_MODE CERNERE_KEY_DIR
 CERNERE_PASETO_KID CERNERE_PASETO_SECRET_KEY CERNERE_PASETO_PUBLIC_KEY CERNERE_PASETO_PREVIOUS_PUBLIC_KEYS
 CERNERE_OIDC_MODE CERNERE_OIDC_ISSUER CERNERE_OIDC_KID CERNERE_OIDC_PRIVATE_KEY CERNERE_OIDC_PREVIOUS_PUBLIC_KEYS CERNERE_MCP_DCR_ALLOWED_HOSTS
 CERNERE_AUTH_SESSION_KEY CERNERE_AUTH_SESSION_KEY_ID CERNERE_DEVICE_SESSIONS_ENABLED
@@ -56,6 +56,7 @@ launch=
 # run <名前> <コマンド...>: 前から順に、オプション・image・コマンドになるように組み立てる。
 run() {
   container=$1
+  executable=$2
   shift
   set -- "$CERNERE_IMAGE" "$@"
   for key in VESTIGIUM_LOGS_DIR LOG_DIR; do
@@ -65,9 +66,18 @@ run() {
     set -- --mount "type=bind,src=$dir,dst=/app/$key" -e "$key=/app/$key" "$@"
   done
   for key in $NAMES; do
+    if [ "$key" = CERNERE_KEY_DIR ] && [ "${CERNERE_KEY_MODE:-}" = local ]; then continue; fi
     eval "is_set=\${$key+yes}"
     [ "$is_set" != yes ] || set -- -e "$key" "$@"
   done
+  if [ "${CERNERE_KEY_MODE:-}" = local ]; then
+    dir=${CERNERE_KEY_DIR:?set a dedicated absolute key directory}
+    case $dir in *','*|*/|*/../*|*/..) exit 64 ;; /*) ;; *) exit 64 ;; esac
+    [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c %u:%a "$dir")" = "$(id -u):700" ] || exit 64
+    access=,readonly
+    if [ "$executable" = cernere-migrate ]; then access=; fi
+    set -- --mount "type=bind,src=$dir,dst=/run/cernere-keys$access" -e CERNERE_KEY_DIR=/run/cernere-keys "$@"
+  fi
   for key in $FILES; do
     eval "file=\${$key:-}"
     [ -z "$file" ] || [ ! -e "$file" ] || set -- --mount "type=bind,src=$file,dst=$file,readonly" "$@"

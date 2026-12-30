@@ -6,6 +6,7 @@
 // Node 版 → C++ 版 (コンテナ) → Node 版 → C++ 版 の順に入れ替え、その度に次を確かめる:
 //   前の版が出したログイン・token・接続・データを次の版が続きとして使えること、新しいログイン、鍵の公開、止まる時間。
 // 画面の配信 (frontend/serve) は動かしたままにする。本番と同じく、利用者の要求はここを通る。
+import { firstInstall } from "./first-install.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
@@ -90,7 +91,7 @@ function launch(label, command, args, cwd, env) {
 }
 const versions = {
   node: () => launch("node", process.execPath, ["dist/bootstrap.js"], join(options.node, "server"), settings),
-  native: () => launch("native", "sh", [join(root, "native/deploy/cernere-container.sh"), "serve"], root, { ...settings, ...link, CERNERE_IMAGE: process.env.CERNERE_IMAGE, CERNERE_CONTAINER_NAME: "rh-cernere", VESTIGIUM_LOGS_DIR: join(work, "vestigium"), LOG_DIR: join(work, "auth") }),
+  native: () => launch("native", "sh", [join(root, "native/deploy/cernere-container.sh"), "serve"], root, { ...settings, ...link, CERNERE_KEY_MODE: "vault", CERNERE_IMAGE: process.env.CERNERE_IMAGE, CERNERE_CONTAINER_NAME: "rh-cernere", VESTIGIUM_LOGS_DIR: join(work, "vestigium"), LOG_DIR: join(work, "auth") }),
 };
 async function start(version) {
   const child = versions[version](), begun = Date.now();
@@ -266,6 +267,22 @@ const resident = (running) => running.version === "native"
 
 let frontend;
 try {
+  // Dedicated synthetic DB and Redis namespace. No live keys or accounts.
+  sql("CREATE DATABASE first_install");
+  await firstInstall({
+    work,
+    base: {
+      PATH: settings.PATH, HOME: settings.HOME, LISTEN_HOST: "127.0.0.1", LISTEN_PORT: String(PORT),
+      DATABASE_URL: settings.DATABASE_URL.replace(/\/cernere$/, "/first_install"), REDIS_URL: settings.REDIS_URL, REDIS_DB: "13",
+      CERNERE_ENV: "production", CERNERE_MIGRATIONS_SKIP: "glab", FRONTEND_URL: publicUrl, CERNERE_PUBLIC_URL: publicUrl,
+      WEBAUTHN_RP_ID: settings.WEBAUTHN_RP_ID, WEBAUTHN_ORIGINS: publicUrl, CERNERE_IMAGE: process.env.CERNERE_IMAGE,
+    },
+    launch: (action, env, number) => spawn("sh", [join(root, "native/deploy/cernere-container.sh"), action], {
+      cwd: root, env: { ...env, CERNERE_CONTAINER_NAME: "rh-fresh-" + number }, stdio: ["ignore", "pipe", "pipe"],
+    }),
+    sql: (input) => execFileSync("docker", ["exec", "-i", "rh-pg", "psql", "-U", "cernere", "-d", "first_install", "-v", "ON_ERROR_STOP=1", "-qtA"],
+      { input, stdio: ["pipe", "ignore", "pipe"] }),
+  });
   running = await start("node");
   frontend = launch("web", process.execPath, ["serve/index.mjs"], join(options.node, "frontend"), { PATH: process.env.PATH, HOST: "127.0.0.1", PORT: String(WEB), VITE_BACKEND_URL: backend });
   await sleep(500);
@@ -278,6 +295,10 @@ try {
   };
   const passed = await check({});
   assert(passed.code === 0 && /migrations: none pending/.test(passed.output) && /stored signing key is readable/.test(passed.output), passed.output);
+  assert.equal((await check({ CERNERE_KEY_MODE: "vault" })).code, 0);
+  for (const name of ["JWT_SECRET", "CERNERE_SECRET_KEY", "CERNERE_PASETO_SECRET_KEY", "CERNERE_PASETO_PUBLIC_KEY"]) {
+    assert.notEqual((await check({ CERNERE_KEY_MODE: "vault", [name]: "" })).code, 0);
+  }
   const wrong = await check({ DATABASE_URL: settings.DATABASE_URL.replace(secrets.pg, "wrong-password") });
   assert(wrong.code !== 0 && /error database/.test(wrong.output) && !wrong.output.includes("wrong-password"), wrong.output);
   assert(/service link: off/.test(passed.output), passed.output);

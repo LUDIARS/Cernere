@@ -32,8 +32,9 @@ std::optional<std::pair<std::string, Key>> find_current(io::Database& db, const 
 	return std::pair{*rows.at(0, "kid"), Key::private_from_pem(pem)};
 }
 
-std::pair<std::string, Key> resolve_stored(io::Database& db, const Config& config) {
+std::pair<std::string, Key> resolve_stored(io::Database& db, const Config& config, bool require_current) {
 	if (auto current = find_current(db, config)) return std::move(*current);
+	if (require_current) throw core::ConfigError("missing current OIDC key");
 	const auto& secret = require_secret_key(config);
 	std::pair<std::string, Key> made{"oidc-" + lapilli::crypto::random_hex(4), Key::generate()};
 	try {
@@ -49,7 +50,7 @@ std::pair<std::string, Key> resolve_stored(io::Database& db, const Config& confi
 
 } // namespace
 
-OidcKeys OidcKeys::load(io::Database& db, const Config& config) {
+OidcKeys OidcKeys::load(io::Database& db, const Config& config, bool require_current) {
 	OidcKeys keys;
 	if (!config.oidc_keys.enabled) {
 		core::log::info("[oidc] disabled (CERNERE_OIDC_MODE=off)");
@@ -64,9 +65,10 @@ OidcKeys OidcKeys::load(io::Database& db, const Config& config) {
 	} else {
 		source = "db";
 		try {
-			auto [kid, key] = resolve_stored(db, config);
+			auto [kid, key] = resolve_stored(db, config, require_current);
 			keys.signing_ = Entry{std::move(kid), std::move(key)};
 		} catch (const std::exception& e) {
+			if (require_current) throw core::ConfigError("cannot open the original OIDC signing key");
 			warn(std::string("disabled — signing key unavailable: ") + e.what());
 			return keys;
 		}

@@ -87,13 +87,22 @@ jobs:
   # コンテナを作り、Node 版との入れ替えを通しで動かす (native/deploy/CUTOVER.md)。
   # main では、稽古に通った image だけを 90 日残す。本番の機械へはここから届ける。
   container:
-    name: container and cutover rehearsal
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    name: container and cutover rehearsal (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    env:
+      REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+          ref: ${{ env.REVISION }}
 
       - uses: actions/setup-node@v4
         with:
@@ -103,14 +112,14 @@ jobs:
         run: sh native/deploy/check-env-names.sh
 
       - name: Build the container
-        run: docker build -f native/Dockerfile -t cernere-native --build-arg CERNERE_REVISION=${{ github.sha }} .
+        run: docker build -f native/Dockerfile -t cernere-native --build-arg CERNERE_REVISION="$REVISION" .
 
       # 書き出して読み込み直したものを稽古に使う。残すのは、確かめたものと同じファイルになる。
       - name: Save, verify and load the container
         run: |
-          sh native/deploy/save-image.sh cernere-native ${{ github.sha }} native-image
+          sh native/deploy/save-image.sh cernere-native "$REVISION" native-image
           docker image rm cernere-native
-          sh native/deploy/load-image.sh native-image ${{ github.sha }} > loaded
+          sh native/deploy/load-image.sh native-image "$REVISION" > loaded
           tee -a "$GITHUB_ENV" < loaded
 
       # compile-check.yml と同じ手順。
@@ -124,10 +133,10 @@ jobs:
         run: node native/deploy/rehearsal.mjs --node "$PWD"
 
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || (matrix.arch == 'arm64' && github.event_name == 'pull_request')
         with:
-          name: cernere-native-linux-x64
+          name: cernere-native-linux-${{ matrix.arch }}
           path: native-image/
           if-no-files-found: error
-          retention-days: 90
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 90 }}
           compression-level: 0
