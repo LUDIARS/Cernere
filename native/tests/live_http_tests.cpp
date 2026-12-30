@@ -39,6 +39,7 @@
 #include "core/openssl_bytes.hpp"
 #include "core/secret_box.hpp"
 #include "core/paseto_keys.hpp"
+#include "portus/paseto.hpp"
 #include "core/jwt.hpp"
 #include "core/time.hpp"
 #include "io/migrate.hpp"
@@ -86,6 +87,7 @@ struct World {
 
 	World() {
 		config.jwt_secret = "live-http-secret";
+		config.concordia_bind = app::Config::ConcordiaBind{app::random_uuid(), app::random_uuid(), "synthetic-site"};
 		config.frontend_url = "http://localhost:5173";
 		config.is_development = false;
 		config.recovery_key = app::Config::RecoveryKey{"test",lapilli::crypto::random_bytes(32)};
@@ -2587,4 +2589,127 @@ LAPILLI_TEST("self recovery: issue, reissue, conflict, waiting, hold, generation
 	LAPILLI_CHECK(
 	    w.db.query("SELECT id FROM refresh_sessions WHERE user_id=$1 AND refresh_token='prior-session'", {user})
 	        .empty());
+}
+
+LAPILLI_TEST("Ex settings: first-party owner login and fresh UV authorize only the Concordia org bind") {
+	using namespace lapilli::crypto;
+	auto &w = world();
+	const auto &policy = *w.config.concordia_bind;
+	const auto &owner = policy.user;
+	const auto origin = w.config.frontend_url;
+	const auto seed = random_bytes(32);
+	const auto credential = base64url_encode(random_bytes(32));
+	const auto cose = "a4010103272006215820" + to_hex(core::paseto::ed25519_public_from_seed(seed));
+	w.db.query("INSERT INTO users(id,login,display_name,role,access_status) VALUES($1,'bind-owner','Owner','admin','active')", {owner});
+	w.db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'Bind','bind-org',$2)",
+	           {policy.organization, owner});
+	w.db.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,'owner')",
+	           {policy.organization, owner});
+	w.db.query("INSERT INTO passkeys(id,user_id,credential_id,public_key) VALUES($1,$2,$3,decode($4,'hex'))",
+	           {app::random_uuid(), owner, credential, cose});
+
+	// Sign each unpredictable server challenge with a synthetic Ed25519 authenticator.
+	auto assertion = [&](const Json &begin, const std::string &source, bool uv = true) {
+		auto client = Json{{"type", "webauthn.get"}, {"origin", source},
+		                   {"challenge", begin.at("options").at("challenge")}}.dump();
+		auto data = sha256_raw(w.config.rp_id) + std::string(1, uv ? '\x05' : '\x01') + std::string(4, '\0');
+		auto message = data + sha256_raw(client);
+		std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(
+		    EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr, core::openssl_bytes(std::string_view(seed)), seed.size()),
+		    EVP_PKEY_free);
+		std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+		std::string signature(64, '\0');
+		auto len = signature.size();
+		LAPILLI_CHECK(key && ctx && EVP_DigestSignInit(ctx.get(), nullptr, nullptr, nullptr, key.get()) == 1);
+		LAPILLI_CHECK(EVP_DigestSign(ctx.get(), core::openssl_bytes(signature), &len,
+		                             core::openssl_bytes(std::string_view(message)), message.size()) == 1);
+		return Json{{"id", credential}, {"rawId", credential}, {"type", "public-key"},
+		            {"response", {{"clientDataJSON", base64url_encode(client)}, {"authenticatorData", base64url_encode(data)},
+		                          {"signature", base64url_encode(signature)}}}};
+	};
+	auto login = post("/api/auth/passkey/login-begin", "{}").body;
+	auto logged = post("/api/auth/passkey/login-finish",
+	                   Json{{"challengeOwner", login.at("challengeOwner")}, {"response", assertion(login, origin)}}.dump());
+	LAPILLI_CHECK(logged.status == 200);
+	const auto token = "Bearer " + logged.body.at("accessToken").get<std::string>();
+	const std::string path = "/api/auth/action/concordia-bind-";
+	auto disabled = w.config;
+	disabled.concordia_bind.reset();
+	app::AuthDeps deps{w.db, *w.sessions, disabled};
+	app::AuthRequestCtx auth_ctx{};
+	auth_ctx.origin = origin;
+	LAPILLI_CHECK(app::run_auth_route(deps, "action/concordia-bind-begin", "{}", token, auth_ctx).status == 404);
+	auto call = [&](const std::string &phase, const Json &body) {
+		return request(http::verb::post, path + phase, body.dump(), token, origin);
+	};
+	LAPILLI_CHECK(request(http::verb::post, path+"begin", "{}", "", origin).status == 401);
+	LAPILLI_CHECK(request(http::verb::post, path+"begin", "{}", current_token(owner), origin).status == 403);
+	LAPILLI_CHECK(request(http::verb::post, path+"begin", "{}", current_token(user_b), origin).status == 403);
+	LAPILLI_CHECK(request(http::verb::post, path+"begin", "{}", "Bearer "+w.project_token("http-client","http-svc",0), origin).status == 401);
+	LAPILLI_CHECK(post(path+"begin", "{}", token).status == 403);
+	LAPILLI_CHECK(request(http::verb::post, path+"begin", "{}", token, "https://other.invalid").status == 403);
+	for (auto field : {"scope", "site", "sub", "target", "service", "action", "key", "valueSha256", "alg", "policy"})
+		LAPILLI_CHECK(call("begin", Json{{field, "other"}}).status == 400);
+
+	auto start = [&](const std::string &source, bool uv = true) {
+		auto begin = call("begin", Json::object());
+		LAPILLI_CHECK(begin.status == 200 && begin.body.at("options").at("userVerification") == "required");
+		LAPILLI_CHECK(begin.body.at("target").at("site") == policy.site);
+		return Json{{"ceremonyId", begin.body.at("ceremonyId")}, {"response", assertion(begin.body, source, uv)}};
+	};
+	LAPILLI_CHECK(call("finish", start(origin, false)).status == 403);
+	LAPILLI_CHECK(call("finish", start("https://other.invalid")).status == 403);
+	auto expired = start(origin);
+	w.redis.del({"settings:bind:challenge:" + expired.at("ceremonyId").get<std::string>()});
+	LAPILLI_CHECK(call("finish", expired).status == 403);
+	auto removed = start(origin);
+	w.db.query("UPDATE organization_members SET role='member' WHERE organization_id=$1", {policy.organization});
+	LAPILLI_CHECK(call("finish", removed).status == 403);
+	w.db.query("UPDATE organization_members SET role='owner' WHERE organization_id=$1", {policy.organization});
+	auto body = start(origin);
+	auto extra = body;
+	extra["site"] = "other";
+	LAPILLI_CHECK(call("finish", extra).status == 400);
+	auto issued = call("finish", body);
+	LAPILLI_CHECK(issued.status == 200 && issued.raw[http::field::cache_control] == "no-store");
+	LAPILLI_CHECK(call("finish", body).status == 403);
+	const auto grant = issued.body.at("token").get<std::string>();
+	const auto id = issued.body.at("jti").get<std::string>();
+	const Json ref{{"jti", id}};
+	LAPILLI_CHECK(!id.empty() && id.size() <= 128 && grant.starts_with("v4.public."));
+	// Ex 5db37ae uses this exact Portus pin, key-set parser and audience.
+	auto keys = portus::parse_paseto_key_set(portus::Json::parse(
+	    Json{{"keys", core::paseto::public_keys_json(w.config.paseto)}}.dump()));
+	LAPILLI_CHECK(keys.keys.size() == 1);
+	portus::PasetoVerifyOptions opts;
+	opts.now_ms = core::now_ms();
+	opts.audience = "excubitor";
+	auto verified = portus::paseto_v4_public_verify(grant, keys.keys.front().key, opts);
+	LAPILLI_CHECK(verified.has_value());
+	auto claims = lapilli::json::parse(verified->payload.dump());
+	auto iat = core::parse_iso8601(claims.at("iat").get<std::string>()).value();
+	auto exp = core::parse_iso8601(claims.at("exp").get<std::string>()).value();
+	LAPILLI_CHECK(iat <= *opts.now_ms && *opts.now_ms < exp && exp-iat <= 120000);
+	const Json expected{{"iss","cernere"},{"aud","excubitor"},{"sub","owner"},{"kind","settings"},
+	                    {"scope",Json::array({"vault:manage"})},{"service","concordia"},{"site",policy.site},
+	                    {"action","bind-concordia-mode"},{"key","CONCORDIA_MODE"},{"valueSha256",sha256_hex("org")},
+	                    {"jti",id},{"iat",claims.at("iat")},{"exp",issued.body.at("expiresAt")},{"kid",w.config.paseto->kid}};
+	LAPILLI_CHECK(claims.size() == expected.size());
+	for (auto it = expected.begin(); it != expected.end(); ++it) LAPILLI_CHECK(claims.at(it.key()) == *it);
+	opts.audience = "concordia";
+	LAPILLI_CHECK(!portus::paseto_v4_public_verify(grant, keys.keys.front().key, opts));
+	opts.audience = "excubitor";
+	opts.now_ms = exp + 1;
+	LAPILLI_CHECK(!portus::paseto_v4_public_verify(grant, keys.keys.front().key, opts));
+	LAPILLI_CHECK(call("status", ref).body.at("active") == true);
+	LAPILLI_CHECK(call("revoke", ref).body.at("active") == false);
+	LAPILLI_CHECK(call("status", ref).body.at("active") == false);
+	auto again = call("finish", start(origin));
+	LAPILLI_CHECK(again.status == 200 && again.body.at("jti") != id);
+	auto last = start(origin);
+	w.db.query("UPDATE passkeys SET revoked_at=now() WHERE user_id=$1", {owner});
+	LAPILLI_CHECK(call("status", Json{{"jti", again.body.at("jti")}}).body.at("active") == false);
+	LAPILLI_CHECK(call("finish", last).status == 403);
+	w.db.query("UPDATE users SET auth_epoch=auth_epoch+1 WHERE id=$1", {owner});
+	LAPILLI_CHECK(call("begin", Json::object()).status == 401);
 }

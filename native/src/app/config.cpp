@@ -2,7 +2,10 @@
 // @spec Cernere 設定キー リファレンス
 #include "app/config.hpp"
 
+#include <algorithm>
 #include <regex>
+
+#include "app/input_uuid.hpp"
 
 #include "core/client_ip.hpp"
 #include "core/integer.hpp"
@@ -179,6 +182,19 @@ Config load_config(const core::EnvSource& env) {
 		c.paseto = core::paseto::load_keys(env);
 	} catch (const std::runtime_error& err) {
 		throw core::ConfigError(err.what());
+	}
+	const auto owner = env("CERNERE_EX_SETTINGS_OWNER_ID");
+	const auto org = env("CERNERE_EX_SETTINGS_ORG_ID");
+	const auto site = env("CERNERE_EX_SETTINGS_SITE");
+	if (owner || org || site) {
+		if (!owner || !org || !site || !is_input_uuid(*owner) || !is_input_uuid(*org) ||
+		    site->empty() || site->size() > 96 ||
+		    site->find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string::npos ||
+		    !c.paseto || c.paseto->kid.empty() || !frontend || frontend->origin() != c.frontend_url ||
+		    !c.frontend_url.starts_with("https://") ||
+		    std::ranges::find(c.webauthn_origins, c.frontend_url) == c.webauthn_origins.end())
+			throw core::ConfigError("Invalid Concordia bind configuration: require owner, organization, site, PASETO and HTTPS WebAuthn frontend origin");
+		c.concordia_bind = Config::ConcordiaBind{*owner, *org, *site};
 	}
 	c.secret_key = core::secret_box::load_key(env);
 	c.public_url = without_trailing_slash(

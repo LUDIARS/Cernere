@@ -77,6 +77,9 @@ struct Config {
 	std::string version = "unknown";
 	/** PASETO の鍵 (CERNERE_PASETO_*)。無ければ PASETO は無効 (HS256 だけで動く)。 */
 	std::optional<core::paseto::Keyset> paseto;
+	// One explicitly approved physical site and existing account/organization. Never inferred from an admin role.
+	struct ConcordiaBind { std::string user, organization, site; };
+	std::optional<ConcordiaBind> concordia_bind;
 	/** CERNERE_SECRET_KEY (secret-box)。無ければ暗号化した値を読み書きする機能は失敗する (Node 版と同じく fail-closed)。 */
 	std::optional<core::secret_box::Key> secret_key;
 	// SES only. A sender must be configured explicitly. Portus resolves credentials on demand.

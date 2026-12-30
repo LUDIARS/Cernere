@@ -117,6 +117,7 @@ catalog の `command` を `node --run start:server` に戻して deploy する�
 | 外部 | `GITHUB_*` `GOOGLE_*` `DISCORD_*` `CERNERE_DISCORD_ALERT_BOT_TOKEN` `CERNERE_GLAB_*` | その連携だけ使えない |
 | workload | `CERNERE_TLS_CERT_FILE` `CERNERE_TLS_KEY_FILE` `CERNERE_WORKLOAD_TLS_PORT` | 3 つとも無ければ待ち受けない。一部だけなら起動しない |
 | サービス間の接続 | `CERNERE_SERVICE_LINK_KEY` `CERNERE_SERVICE_LINK_PORT` `CERNERE_SERVICE_LINK_HOST` | 受け口を開かない。Node 版には無い |
+| [Concordia 初回設定の本人認可](CONCORDIA_BIND.md) | `CERNERE_EX_SETTINGS_OWNER_ID` `CERNERE_EX_SETTINGS_ORG_ID` `CERNERE_EX_SETTINGS_SITE` | 全て無ければ無効。一部だけなら起動拒否 |
 | 切り替えで足す | `CERNERE_IMAGE` | 起動しない |
 
 サービス間の接続 ([service-link.md](../../spec/interface/service-link.md#待受)) を開くとき:

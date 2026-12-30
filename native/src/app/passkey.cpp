@@ -27,6 +27,7 @@
 #include "core/webauthn.hpp"
 #include "lapilli/crypto.hpp"
 #include "lapilli/text.hpp"
+#include <algorithm>
 #include <cctype>
 #include <set>
 
@@ -638,6 +639,105 @@ Json finish_action(AuthDeps &d, const Json &p, const std::string &header) {
 	return issue_action_proof(redis, {a.id, session.empty() ? http_action_binding(a.token) : "ws:" + session,
 	                                  str(*pending, "action"), str(*pending, "resource")});
 }
+// Ex #7 accepts a literal "owner", not a Cr user id. Require all three:
+// operator-pinned identity, direct active admin and ownership of the pinned organization.
+Json bind_owner(io::Database &db, const Config &config, const std::string &token) {
+	const auto &policy = *config.concordia_bind;
+	auto claims = verify_user_token(db, config, token, core::now_ms() / 1000);
+	if (str(claims, "sub") != policy.user || str(claims, "role") != "admin" ||
+	    !claims.contains("authEpoch") || !claims.contains("mfaRevision") ||
+	    !claims.contains("authentication") || !claims.at("authentication").is_object() ||
+	    claims.at("authentication").at("amr") != Json::array({"pop", "mfa"}) ||
+	    db.query("SELECT 1 FROM users u JOIN organization_members m ON u.id=m.user_id "
+	             "WHERE u.id=$1 AND u.access_status='active' AND u.role='admin' "
+	             "AND m.organization_id=$2 AND m.role='owner' AND u.auth_epoch=$3 AND u.mfa_revision=$4 "
+	             "AND NOT EXISTS "
+	             "(SELECT 1 FROM account_federation_members fm JOIN account_federations f "
+	             "ON f.id=fm.federation_id WHERE fm.user_id=u.id AND f.primary_user_id<>u.id) "
+	             "FOR SHARE OF u,m", {policy.user, policy.organization, claims.at("authEpoch").dump(),
+	                                  claims.at("mfaRevision").dump()}).empty())
+		throw AppError(403, "Owner passkey session required");
+	return claims;
+}
+
+Json concordia_bind(AuthDeps &d, const std::string &path, const Json &p, const std::string &header,
+                    const AuthRequestCtx &ctx) {
+	if (!d.config.concordia_bind || !d.config.paseto)
+		throw AppError(404, "Not found");
+	if (ctx.origin.empty() || ctx.origin != d.config.frontend_url || !ctx.query.empty())
+		throw AppError(403, "First-party owner request required");
+	const auto token = core::jwt::extract_bearer(header);
+	if (!token) throw AppError(401, "Missing bearer token");
+	const auto session = bind_owner(d.db, d.config, *token);
+	const auto &policy = *d.config.concordia_bind;
+	const auto &keys = *d.config.paseto;
+	auto &redis = d.sessions.redis();
+	const Json target{{"iss", "cernere"}, {"aud", "excubitor"}, {"kind", "settings"}, {"sub", "owner"},
+	                  {"scope", Json::array({"vault:manage"})}, {"service", "concordia"}, {"site", policy.site},
+	                  {"action", "bind-concordia-mode"}, {"key", "CONCORDIA_MODE"}, {"valueSha256", sha256_hex("org")}};
+	const auto binding = digest(Json::array({target, policy.user, policy.organization, keys.kid,
+	                                         digest(keys.public_key), ctx.origin, d.config.rp_id}).dump());
+	const std::string challenges = "settings:bind:challenge:";
+	const std::string grants = "settings:bind:grant:" + binding + ":";
+	if (path == "action/concordia-bind-status" || path == "action/concordia-bind-revoke") {
+		const auto id = str(p, "jti");
+		if (p.size() != 1 || !is_input_uuid(id)) throw AppError(400, "Expected only jti");
+		const auto key = grants + id;
+		const bool revoke = path.ends_with("-revoke");
+		auto raw = revoke ? redis.getdel(key) : redis.get(key);
+		bool active = false;
+		if (!revoke && raw) {
+			const auto record = lapilli::json::parse(*raw);
+			active = record.at("epoch") == session.at("authEpoch") &&
+			         record.at("revision") == session.at("mfaRevision") &&
+			         core::now_ms() < record.at("expires").get<std::int64_t>() &&
+			         !d.db.query("SELECT 1 FROM passkeys WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL",
+			                     {str(record, "passkey"), policy.user}).empty();
+		}
+		// Ex verifies offline. A negative result must be propagated to runtimeIssuer.revoked.
+		return Json{{"jti", id}, {"active", active}};
+	}
+	const auto request = digest(binding + http_action_binding(*token));
+	if (path == "action/concordia-bind-begin") {
+		if (!p.empty()) throw AppError(400, "Expected an empty object");
+		d.sessions.check_rate_limit("settings:bind:" + policy.user, 10, ttl);
+		auto allow = descriptors(d, policy.user);
+		if (allow.empty()) throw AppError(403, "Owner passkey required");
+		auto opts = options(d.config, allow);
+		const auto id = random_uuid();
+		Json pending{{"challenge", opts.at("challenge")}, {"request", request}};
+		redis.set_ex(challenges + id, pending.dump(), 60);
+		return Json{{"ceremonyId", id}, {"options", opts}, {"target", target}};
+	}
+	const auto id = str(p, "ceremonyId");
+	if (p.size() != 2 || !is_input_uuid(id) || !p.contains("response") || str(p.at("response"), "id").empty())
+		throw AppError(400, "Expected ceremonyId and response");
+	auto pending = lapilli::json::try_parse(redis.getdel(challenges + id).value_or(""));
+	if (!pending || str(*pending, "request") != request || str(*pending, "challenge").empty())
+		throw AppError(403, "Invalid or expired owner challenge");
+	Json intent{{"expectedOrigins", Json::array({ctx.origin})}, {"embeddingOrigins", Json::array()}};
+	auto v = verify(d, p.at("response"), str(*pending, "challenge"), policy.user, intent);
+	Json out;
+	d.db.transaction([&](io::Database &tx) {
+		bind_owner(tx, d.config, *token);
+		advance(tx, v);
+		const auto now = core::now_ms();
+		const auto session_end = session.at("exp").get<std::int64_t>();
+		const auto expires = session_end > now / 1000 + 120 ? now + 120000 : session_end * 1000;
+		if (expires <= now) throw AppError(401, "Expired session");
+		auto grant = target;
+		const auto jti = random_uuid();
+		grant["jti"] = jti;
+		grant["iat"] = core::to_iso8601(now);
+		grant["exp"] = core::to_iso8601(expires);
+		const Json record{{"passkey", v.id}, {"expires", expires}, {"epoch", session.at("authEpoch")},
+		                  {"revision", session.at("mfaRevision")}};
+		out = Json{{"token", core::paseto::sign(keys, grant)}, {"jti", jti}, {"expiresAt", grant.at("exp")}};
+		if (!redis.set_ex_nx(grants + jti, record.dump(), (expires - now + 999) / 1000))
+			throw AppError(500, "Cannot register grant");
+	});
+	return out;
+}
 Json remove_key(AuthDeps &d, const Actor &a, const Json &p, const std::string &proof) {
 	auto id = cmd::require_str(p, "id");
 	consume_action_proof(d.sessions.redis(), proof, {a.id, http_action_binding(a.token), "passkey.delete", id});
@@ -941,6 +1041,11 @@ HttpReply passkey_route(AuthDeps &d, const std::string &path, const std::string 
                         const AuthRequestCtx &ctx) {
 	auto reply = [](Json j, int status = 200) { return HttpReply{status, std::move(j), {}, {}}; };
 	auto parsed = lapilli::json::try_parse(body.empty() ? "{}" : body);
+	if (path == "action/concordia-bind-begin" || path == "action/concordia-bind-finish" ||
+	    path == "action/concordia-bind-status" || path == "action/concordia-bind-revoke") {
+		if (body.empty() || !parsed || !parsed->is_object()) throw AppError(400, "Expected a JSON object");
+		return reply(concordia_bind(d, path, *parsed, header, ctx));
+	}
 	if (path.starts_with("action/")) {
 		if (path != "action/begin" && path != "action/finish")
 			return reply(Json{{"error", "Unknown action auth phase: " + path.substr(7)}}, 404);
