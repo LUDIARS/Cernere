@@ -133,6 +133,7 @@ add_library(cr_app STATIC
   src/app/chain_service.cpp
   src/app/chain_store.cpp
   src/app/config.cpp
+  src/app/install_keys.cpp
   src/app/logging.cpp
   src/app/user_session.cpp
   src/app/session_store.cpp

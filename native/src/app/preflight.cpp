@@ -2,6 +2,7 @@
 // @spec Cernere サーバの C++ 移植 — 調査・棚卸しと対応表 / 6. 切り替え方 (並行稼働) / 6.1 切り替える前に要ること
 #include "app/preflight.hpp"
 
+#include "app/install_keys.hpp"
 #include "app/oidc_keys.hpp"
 #include "io/migrate.hpp"
 
@@ -16,16 +17,24 @@ std::string joined(const std::vector<std::string>& items) {
 }
 
 /** DB に保存した署名鍵を今の CERNERE_SECRET_KEY で読めるか。無いときに作らないよう、先に有無を見る。 */
-bool stored_signing_key(io::Database& db, const Config& config, const PreflightLog& log) {
+bool stored_signing_key(io::Database& db, const Config& config, const PreflightLog& log, bool strict) {
 	if (!db.query("SELECT to_regclass('public.oidc_signing_keys')::text AS name").at(0, "name") ||
 	    db.query("SELECT 1 FROM oidc_signing_keys WHERE is_current").empty()) {
+		if (strict) {
+			log("error oidc: original signing key missing");
+			return false;
+		}
 		log(config.secret_key ? "warn  oidc: no signing key yet (created on the first start)" : "warn  oidc: disabled (no signing key and no CERNERE_SECRET_KEY)");
 		return true;
 	}
 	bool readable = false;
 	db.transaction([&](io::Database& tx) {
 		tx.query("SET TRANSACTION READ ONLY");
-		readable = OidcKeys::load(tx, config).enabled();
+		try {
+			readable = OidcKeys::load(tx, config, true).enabled();
+		} catch (const core::ConfigError&) {
+			readable = false;
+		}
 	});
 	log(readable ? "ok    oidc: stored signing key is readable" : "error oidc: stored signing key is not readable with CERNERE_SECRET_KEY");
 	return readable;
@@ -63,7 +72,7 @@ bool preflight(const Config& config, const core::EnvSource& env, io::Database& d
 	} else if (config.oidc_keys.signing) {
 		log("ok    oidc: signing key from CERNERE_OIDC_PRIVATE_KEY");
 	} else {
-		step("oidc", [&] { return stored_signing_key(db, config, log); });
+		step("oidc", [&] { return stored_signing_key(db, config, log, key_mode(env) != KeyMode::legacy); });
 	}
 	const auto feature = [&](const std::string& name, bool usable, const std::string& missing) {
 		log(usable ? "ok    " + name + ": configured" : "warn  " + name + ": off (" + missing + ")");

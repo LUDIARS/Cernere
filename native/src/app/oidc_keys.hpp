@@ -22,7 +22,7 @@ public:
 	/** 無効 (どの経路も 503 oidc_disabled)。 */
 	OidcKeys() = default;
 	/** 設定と DB から決める。警告と結果は 1 行ずつ log へ。DB の障害は無効として返す。 */
-	static OidcKeys load(io::Database& db, const Config& config);
+	static OidcKeys load(io::Database& db, const Config& config, bool require_current = false);
 
 	[[nodiscard]] bool enabled() const { return signing_.has_value(); }
 	/** {"keys":[…]}。先頭が現行の鍵、後ろは移行の間だけ検証に使う旧い鍵。 */

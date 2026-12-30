@@ -35,6 +35,7 @@
 #include "app/ws_server.hpp"
 #include "core/log.hpp"
 #include "core/time.hpp"
+#include "app/install_keys.hpp"
 #include "io/migrate.hpp"
 #include "io/pg.hpp"
 #include "io/redis.hpp"
@@ -48,10 +49,11 @@ int check() {
 	const auto say = [](const std::string& line) { std::cout << line << std::endl; };
 	try {
 		const auto env = core::process_env();
-		const app::Config config = app::load_config(env);
+		const app::Config config = app::startup_config(env);
 		io::PgPoolOptions options;
 		options.max_connections = 1;
 		io::PgPool db(config.database_url, options);
+		if (app::key_mode(env) != app::KeyMode::legacy) app::check_key_references(config, db);
 		io::Redis redis(io::parse_redis_url(config.redis_url, config.redis_db));
 		if (config.workload_tls) {
 			app::SessionStore sessions(redis, db, config);
@@ -78,8 +80,9 @@ int main(int argc, char** argv) {
 	}
 	std::optional<app::FileLogs> logs; // 起動の失敗の行もファイルに残す
 	try {
-		logs.emplace(core::process_env());
-		const app::Config config = app::load_config(core::process_env());
+		const auto env = core::process_env();
+		logs.emplace(env);
+		const app::Config config = app::startup_config(env);
 		if (!config.paseto) {
 			core::log::warn("[paseto] CERNERE_PASETO_SECRET_KEY/_PUBLIC_KEY not set — falling back to HS256 only");
 		} else {
@@ -94,14 +97,15 @@ int main(int argc, char** argv) {
 			core::log::error("[cernere] database is not reachable");
 			return 1;
 		}
-		app::identity::purge(db);
+		if (app::key_mode(env) != app::KeyMode::legacy) app::check_key_references(config, db);
 		io::Redis redis(io::parse_redis_url(config.redis_url, config.redis_db));
 		if (!redis.ping()) {
 			core::log::error("[cernere] redis is not reachable");
 			return 1;
 		}
 		core::log::info("[redis] Connected");
-		const app::OidcKeys oidc_keys = app::OidcKeys::load(db, config);
+		const app::OidcKeys oidc_keys = app::OidcKeys::load(db, config, app::key_mode(env) != app::KeyMode::legacy);
+		app::identity::purge(db);
 		app::SessionStore sessions(redis, db, config);
 		app::SessionRegistry registry;
 		app::Dispatcher dispatcher(db, sessions, config);
