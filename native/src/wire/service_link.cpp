@@ -243,6 +243,8 @@ struct ServiceLink::Impl {
 
 	std::mutex mutex{};
 	ServiceBook book{};                                       // mutex
+	// 受付時点より後に更新された登録で、確認済みの要求に別世代の資格を与えない。
+	std::map<std::string, Clock::time_point, std::less<>> registered_since{}; // mutex
 	Clock::time_point read_at{};                              // mutex。最後に DB を読めた時刻
 	std::map<std::string, Session, std::less<>> sessions{};   // mutex。サービス → 今のセッション
 	SubjectLedger subjects;                                   // mutex
@@ -423,6 +425,8 @@ struct ServiceLink::Impl {
 		{
 			const std::lock_guard lock(mutex);
 			const auto& found = known(request.caller.service);
+			const auto since = registered_since.find(request.caller.service);
+			if (since == registered_since.end() || request.received_at <= since->second) throw closed;
 			caller = {found.project_key, found.client_id, found.generation};
 		}
 		pool.post([this, reply, caller = std::move(caller), asked = command_request(request.params)] {
@@ -693,8 +697,19 @@ struct ServiceLink::Impl {
 			read_at = asked;
 			if (next == book) return false;
 		}
-		if (!trust.replace(next.own(config.paseto->verify_keys))) throw std::runtime_error("the register is inconsistent");
+		auto registration = next.own(config.paseto->verify_keys);
+		decltype(registered_since) starts;
+		for (const auto& peer : registration.peers) starts.try_emplace(peer.service);
 		const std::lock_guard lock(mutex);
+		if (!trust.replace(std::move(registration))) throw std::runtime_error("the register is inconsistent");
+		const auto changed = Clock::now();
+		for (auto& [name, since] : starts) {
+			const auto old = registered_since.find(name);
+			const auto* before = book.find(name);
+			const auto* after = next.find(name);
+			since = old != registered_since.end() && before && after && *before == *after ? old->second : changed;
+		}
+		registered_since.swap(starts);
 		book = std::move(next);
 		return true;
 	}

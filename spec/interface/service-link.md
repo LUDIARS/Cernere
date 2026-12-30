@@ -249,6 +249,7 @@ options.verify = [&](const celeritas::Credentials& c) -> std::optional<celeritas
 | 登録を読めない間 | `SESSION_UNAVAILABLE`、`retryable` は 1 |
 
 ### service-link.command
+受付から呼び出し元の確定までにそのサービスの登録が変わった要求は、旧資格を新しい登録へ引き継がず SESSION_CLOSED で拒否する。登録が変わっていない別のサービスの要求は続行できる。
 
 サービスが自分の資格で呼ぶ操作を動かす。処理は今の口と同じものを使うので、許可も、副作用も、結果も同じになる。
 
