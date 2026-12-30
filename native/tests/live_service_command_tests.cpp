@@ -263,3 +263,21 @@ LAPILLI_TEST("大きすぎる答えは断り、長い操作の間も、ほかの
 	LAPILLI_CHECK_EQ(opened, "ok");
 	LAPILLI_CHECK_EQ(done.load(), 12);
 }
+
+LAPILLI_TEST("世代の変更中も旧資格での操作を拒否し、別のサービスと再接続後の操作は通す") {
+	prepare_projects();
+	const auto running = stage().open();
+	Linked alpha("alpha"), beta("beta");
+	const Json payload{{"size", 1}};
+	LAPILLI_CHECK(alpha.ask("test", "large", payload).starts_with("ok"));
+	for (int i = 0; i < 4; ++i) {
+		const auto cuts = alpha.service.cuts.load();
+		world().db.query("UPDATE managed_projects SET credential_generation=credential_generation+1 WHERE key='alpha'", {});
+		LAPILLI_CHECK(!alpha.ask("test", "large", payload).starts_with("ok"));
+		LAPILLI_CHECK(wait_until([&] { return alpha.service.cuts.load() > cuts && alpha.service.session->open(); }));
+		LAPILLI_CHECK(!alpha.ask("test", "large", payload).starts_with("ok"));
+		LAPILLI_CHECK(beta.ask("test", "large", payload).starts_with("ok"));
+		alpha.token = alpha.service.session->token_for("cernere").value_or("");
+		LAPILLI_CHECK(alpha.ask("test", "large", payload).starts_with("ok"));
+	}
+}
