@@ -17,4 +17,4 @@
 PostgreSQL / Redis が利用でき、Excubitor の共有・プロジェクト Vault に必要値が登録されていることを前提にします。
 `cernere` に紐付いた名前の値を Excubitor が起動時に注入します。Cernere 自身は secret store へ取得しに行きません。不足時は起動を止めます。
 `.env.example` は設定名の参考資料です。Cernere の起動では `.env` 生成や dotenv 読み込みを使いません。
-他リポ向けの `packages/env-cli` は互換用として残しています。
+他リポ向けの `packages/env-cli` は消しました。

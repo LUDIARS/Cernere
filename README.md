@@ -52,7 +52,6 @@ Layer 4: リソース所有権・ロールチェック (403)
 │   ├── web/               # 画面の CSS と script。実行ファイルに入れる
 │   ├── tests/             # 試験。ブラウザの試験は tests/journeys.sh
 │   └── deploy/            # コンテナの起動と、入れ替えの手順
-├── packages/              # ほかのサービスが使う npm の SDK (使う側が離れたら消す)
 ├── migrations/            # SQL マイグレーション
 ├── docs/ と spec/          # 設計と仕様
 └── site/                  # 公開のドキュメントサイト
@@ -186,7 +185,6 @@ GET /auth?session_id=<id>      # 再接続 (セッション ID)
 ## ドキュメント
 
 - [セキュリティ設計](spec/interface/security_design.md)
-- [認証パッケージ一覧](docs/auth_packages.md)
 - [別プロジェクトへの実装ガイド](docs/integration_guide.md)
 - [リレー設計](docs/relay_design.md)
 - [サービスインターフェース](docs/service_interface.md)
