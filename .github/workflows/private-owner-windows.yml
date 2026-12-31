@@ -1,0 +1,66 @@
+name: Native Windows owner
+on:
+  pull_request:
+    paths: ['owner-windows/**', '.github/workflows/private-owner-windows.yml']
+  push:
+    branches: [main]
+    paths: ['owner-windows/**', '.github/workflows/private-owner-windows.yml']
+permissions:
+  contents: read
+jobs:
+  owner:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+      VCPKG_DISABLE_METRICS: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.REVISION }}
+          persist-credentials: false
+      - name: Verify revision and build the native console program
+        run: |
+          if ((git rev-parse HEAD) -ne $env:REVISION) { throw 'unexpected revision' }
+          git show -s --format="%H %T %P"
+          $vcpkg = $env:VCPKG_INSTALLATION_ROOT
+          if (!$vcpkg) { $vcpkg='C:\vcpkg' }
+          "VCPKG_INSTALLATION_ROOT=$vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append
+          & "$vcpkg\vcpkg.exe" install openssl:x64-windows-static-md
+          if ($LASTEXITCODE) { throw 'OpenSSL unavailable' }
+          cmake -S owner-windows -B out -A x64 "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static-md -DOPENSSL_USE_STATIC_LIBS=TRUE
+          if ($LASTEXITCODE) { throw 'configure' }
+          cmake --build out --config Release --parallel 3
+          if ($LASTEXITCODE) { throw 'build' }
+      - name: Verify contract and exercise system WebAuthn without a credential
+        run: |
+          ctest --test-dir out -C Release --no-tests=error --verbose
+          if ($LASTEXITCODE) { throw 'verification' }
+      - name: Exercise the installed entry point, reject unprovisioned use and record SHA-256
+        run: |
+          $dest=New-Item -ItemType Directory -Path dist
+          Copy-Item out/Release/cernere-private-owner.exe $dest
+          Copy-Item out/Release/lorica_contracts*.dll $dest
+          Copy-Item owner-windows/README.md $dest
+          Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows-static-md/share/openssl/copyright" "$dest/OPENSSL-LICENSE.txt"
+          Push-Location $dest
+          $env:PATH="$pwd;$env:WINDIR\System32"
+          .\cernere-private-owner.exe --check-os
+          if ($LASTEXITCODE -notin 0,2) { throw 'OS probe did not execute' }
+          .\cernere-private-owner.exe demo DEMO_PASSWORD 7 >$env:RUNNER_TEMP/refused.out 2>$env:RUNNER_TEMP/refused.err
+          if ($LASTEXITCODE -ne 1 -or (Get-Item $env:RUNNER_TEMP/refused.out).Length -ne 0) { throw 'must fail closed' }
+          $global:LASTEXITCODE=0
+          "revision=$env:REVISION" | Set-Content MANIFEST
+          Get-FileHash *.exe,*.dll -Algorithm SHA256 | ForEach-Object {
+            "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" | Tee-Object -FilePath MANIFEST -Append
+          }
+          Pop-Location
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cernere-private-owner-windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
