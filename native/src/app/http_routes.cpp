@@ -17,6 +17,8 @@
 #include "app/glab.hpp"
 #include "app/oauth_link.hpp"
 #include "app/oidc_http.hpp"
+#include "app/oidc_keys.hpp"
+#include "app/screens.hpp"
 #include "app/vob.hpp"
 #include "app/workload.hpp"
 #include "core/client_ip.hpp"
@@ -324,6 +326,31 @@ void handle_request(const std::shared_ptr<WsServer::Impl>& server, Request&& req
 		return;
 	}
 	responder.send(handle_http(server->deps.config, request));
+}
+
+void handle_screen_request(const std::shared_ptr<WsServer::Impl>& server, Request&& request, lapilli::http::Responder responder) {
+	const auto route = screens::route_of(request);
+	if (route == screens::Route::service) return handle_request(server, std::move(request), std::move(responder));
+	if (route == screens::Route::malformed || route == screens::Route::hidden) {
+		responder.send(route == screens::Route::hidden ? text_response(404, "Not found") : text_response(400, "Bad request"));
+		return;
+	}
+	auto shared = std::make_shared<Request>(std::move(request));
+	if (route == screens::Route::part) {
+		asio::post(server->pool(), [server, shared, responder = std::move(responder)] {
+			static const OidcKeys disabled;
+			auto& deps = server->deps;
+			const screens::Desk::Services services{{deps.db, deps.sessions, deps.config, &deps.projects, &deps.registry, deps.external},
+			                                       deps.dispatcher, deps.registry, deps.oidc_keys != nullptr ? *deps.oidc_keys : disabled, deps.redis};
+			responder.send(screens::Site::part(services, *shared, auth_context(deps.config, *shared)));
+		});
+		return;
+	}
+	if (!server->deps.screens->may_wait(*shared)) {
+		responder.send(server->deps.screens->answer(*shared));
+		return;
+	}
+	asio::post(server->pool(), [server, shared, responder = std::move(responder)] { responder.send(server->deps.screens->answer(*shared)); });
 }
 
 } // namespace cr::app::front

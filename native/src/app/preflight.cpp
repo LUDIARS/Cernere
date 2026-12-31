@@ -87,6 +87,7 @@ bool preflight(const Config& config, const core::EnvSource& env, io::Database& d
 	feature("discord alerts", !config.discord_alert_bot_token.empty(), "CERNERE_DISCORD_ALERT_BOT_TOKEN");
 	feature("glab", config.glab.has_value(), "CERNERE_GLAB_ORGANIZATION_ID");
 	feature("workload tls", config.workload_tls.has_value(), "CERNERE_TLS_* / CERNERE_WORKLOAD_TLS_PORT");
+	log(config.screens ? "ok    screens: opens on " + config.screens->host + ":" + std::to_string(config.screens->port) : "warn  screens: off (CERNERE_SCREEN_PORT)");
 	if (config.service_link) {
 		step("service link", [&] {
 			log("ok    service link: opens on " + try_service_link());

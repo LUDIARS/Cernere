@@ -193,6 +193,13 @@ add_library(cr_app STATIC
   src/app/project_survey.cpp
   src/app/project_registry.cpp
   src/app/project_dispatch.cpp
+  src/app/screen_account.cpp
+  src/app/screen_admin.cpp
+  src/app/screen_consent.cpp
+  src/app/screen_desk.cpp
+  src/app/screen_doors.cpp
+  src/app/screen_organizations.cpp
+  src/app/screens.cpp
   src/app/http_reply.cpp
   src/app/http_routes.cpp
   src/app/http_upgrade.cpp
@@ -203,7 +210,13 @@ add_library(cr_app STATIC
   src/app/ws_server.cpp
   src/app/ws_user_session.cpp)
 target_link_libraries(cr_app PUBLIC cr_io Lapilli::net portus::portus)
+# portus/markup.hpp は、値の無いひな形で「使わない変数」の警告を出す。こちらの警告の設定を当てない。
+target_include_directories(cr_app SYSTEM PUBLIC $<TARGET_PROPERTY:portus,INTERFACE_INCLUDE_DIRECTORIES>)
 cr_target(cr_app)
+
+# 画面の CSS・JS・アイコン (native/web)。
+include(cmake/EmbedScreens.cmake)
+cr_embed_screens(cernere_screen_files)
 
 add_library(cr_outbound STATIC src/app/outbound.cpp)
 target_link_libraries(cr_outbound PUBLIC cr_app PRIVATE portus::portus)
@@ -219,7 +232,7 @@ target_link_libraries(cr_wire PUBLIC cr_app portus::portus PRIVATE Celeritas::ce
 cr_target(cr_wire)
 
 add_executable(cernere-server src/app/server_main.cpp)
-target_link_libraries(cernere-server PRIVATE cr_outbound cr_wire)
+target_link_libraries(cernere-server PRIVATE cr_outbound cr_wire cernere_screen_files)
 cr_target(cernere-server)
 # Celeritas が使う Lorica の契約の実行時は共有ライブラリなので、実行ファイルの隣に置いて、そこから読む。
 set_target_properties(cernere-server PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin

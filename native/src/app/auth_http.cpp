@@ -885,13 +885,7 @@ HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std
 		const auto& ip = ctx.device_ip;
 		const bool device_proof = deps.config.device_sessions_enabled && ip && *ip != "::1" && !ip->starts_with("127.");
 		try {
-			Json origins = Json::array();
-			for (const auto& r : deps.db.query("SELECT key,schema_definition FROM managed_projects WHERE is_active ORDER BY key").rows) {
-				for (auto& origin : declared_composite_origins(cmd::parse_jsonb(r[1]), *r[0], deps.config.is_development)) {
-					if (std::find(origins.begin(), origins.end(), origin) == origins.end()) origins.push_back(std::move(origin));
-				}
-			}
-			return ok(Json{{"origins", std::move(origins)}, {"deviceProof", device_proof}});
+			return ok(Json{{"origins", composite_origins(deps.db, deps.config.is_development)}, {"deviceProof", device_proof}});
 		} catch (const std::exception&) {
 			throw AppError(503, "Composite policy unavailable");
 		}
@@ -972,6 +966,16 @@ Json public_keys_body(const Config& config) {
 	Json body = Json::object();
 	body["keys"] = core::paseto::public_keys_json(config.paseto);
 	return body;
+}
+
+std::vector<std::string> composite_origins(io::Database& db, bool is_development) {
+	std::vector<std::string> origins;
+	for (const auto& r : db.query("SELECT key,schema_definition FROM managed_projects WHERE is_active ORDER BY key").rows) {
+		for (auto& origin : declared_composite_origins(cmd::parse_jsonb(r[1]), *r[0], is_development)) {
+			if (std::ranges::find(origins, origin) == origins.end()) origins.push_back(std::move(origin));
+		}
+	}
+	return origins;
 }
 
 } // namespace cr::app

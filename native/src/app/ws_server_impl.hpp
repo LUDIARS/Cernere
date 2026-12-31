@@ -3,7 +3,7 @@
 #pragma once
 // WsServer の中で共有する状態 (HTTP の経路と WebSocket の接続が同じものを見る)。app/ の外からは使わない。
 // Thread-safety: thread-safe (channels / stopping は atomic、live の一覧は live_mu で守る。
-// deps / limits は作ったあと変えない。server は WsServer が作ってから止めるまで変えない。workers は Boost.Asio の io_context)。
+// deps / limits は作ったあと変えない。server と screens は、動かし始めてから止めるまで変えない。workers は Boost.Asio の io_context)。
 
 #include <atomic>
 #include <cstddef>
@@ -35,6 +35,8 @@ struct WsServer::Impl : std::enable_shared_from_this<WsServer::Impl> {
 	ServerLimits limits;
 	// HTTP と WebSocket の受け口 (Lapilli)。I/O スレッドはこの中にある。
 	std::unique_ptr<lapilli::http::Server> server;
+	/** 画面用の受け口。listen_screens を呼んだときだけある。 */
+	std::unique_ptr<lapilli::http::Server> screens;
 	// 仕事 (DB / Redis を待つ処理) と接続ごとのタイマー用。thread_pool ではなく自前のスレッドにして、
 	// 終わるときに OpenSSL のスレッドごとの状態を解放する (OPENSSL_thread_stop)。
 	boost::asio::io_context workers;

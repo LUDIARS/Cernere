@@ -113,4 +113,7 @@ std::string generate_project_token(const Config& config, const std::string& clie
 /** 廃止したログイン方法への 410 (retiredLoginResult)。 */
 HttpReply retired_login_result(const std::string& method);
 
+/** ログインの結果を渡してよい相手 (動いている project の composite_origins)。project の順で、重なりは除く。 */
+std::vector<std::string> composite_origins(io::Database& db, bool is_development);
+
 } // namespace cr::app

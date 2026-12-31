@@ -41,6 +41,15 @@ struct ServiceLinkConfig {
 /** 鍵が無ければ nullopt (受け口を開かない)。鍵の無い port、port の無い host、不正な値、ほかの待受と同じ port は ConfigError。 */
 std::optional<ServiceLinkConfig> read_service_link(const core::EnvSource& env, int listen_port, const std::optional<WorkloadTls>& workload);
 
+/** 画面を配る待受 (CERNERE_SCREEN_PORT・_HOST)。 */
+struct ScreenConfig {
+	int port = 0;
+	/** 既定は 127.0.0.1 (外からは cloudflared だけが来る)。 */
+	std::string host = "127.0.0.1";
+};
+/** port が無ければ nullopt (画面を配らない)。port の無い host、不正な値、ほかの待受と同じ port は ConfigError。 */
+std::optional<ScreenConfig> read_screens(const core::EnvSource& env, const std::vector<int>& taken_ports);
+
 /** GLab の在籍管理 (CERNERE_GLAB_*)。GitHub の値が 1 つでも欠けていれば、記録だけ行い反映は保留する。 */
 struct GlabConfig {
 	struct Github {
@@ -114,6 +123,7 @@ struct Config {
 	std::optional<GlabConfig> glab;
 	std::optional<WorkloadTls> workload_tls;
 	std::optional<ServiceLinkConfig> service_link;
+	std::optional<ScreenConfig> screens;
 };
 
 /** 環境変数から読む。足りない・不正なら core::ConfigError (起動を拒否する)。 */

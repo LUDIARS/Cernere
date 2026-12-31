@@ -29,6 +29,9 @@
 namespace cr::app::chain {
 class Service;
 }
+namespace cr::app::screens {
+class Site;
+}
 
 namespace cr::app {
 
@@ -69,6 +72,8 @@ struct ServerDeps {
 	glab::Runtime* glab = nullptr;
 	/** 画面から始めるチェーン。無ければ、その経路は 404。 */
 	chain::Service* chains = nullptr;
+	/** 画面。無ければ配らない。 */
+	screens::Site* screens = nullptr;
 };
 
 class WsServer {
@@ -80,6 +85,8 @@ public:
 
 	/** host:port で待ち受ける (port 0 は空きポート。何度でも呼べる)。実際のポートを返す。失敗は std::runtime_error。start の前に呼ぶ。 */
 	unsigned short listen(const std::string& host, unsigned short port);
+	/** 画面を配る待受。API と WebSocket も受ける (公開する口は、これ 1 つでよい)。deps.screens が要る。start の前に呼ぶ。 */
+	unsigned short listen_screens(const std::string& host, unsigned short port);
 	/** I/O スレッドと worker を動かす (戻る)。 */
 	void start();
 	/** 止めて、スレッドを待つ。 */

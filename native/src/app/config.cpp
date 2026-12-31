@@ -212,6 +212,10 @@ Config load_config(const core::EnvSource& env) {
 	c.glab = read_glab_config(env);
 	c.workload_tls = read_workload_tls(env, c.listen_port);
 	c.service_link = read_service_link(env, c.listen_port, c.workload_tls);
+	std::vector<int> taken_ports{c.listen_port};
+	if (c.workload_tls) taken_ports.push_back(c.workload_tls->port);
+	if (c.service_link && c.service_link->port) taken_ports.push_back(*c.service_link->port);
+	c.screens = read_screens(env, taken_ports);
 	if (c.service_link && !c.paseto) throw core::ConfigError("CERNERE_SERVICE_LINK_KEY requires the CERNERE_PASETO_* keys (they sign the credentials between services)");
 	c.discord_alert_bot_token = core::env_string(env, "CERNERE_DISCORD_ALERT_BOT_TOKEN", std::string());
 	c.google_hosted_domains = core::env_string(env, "GOOGLE_OIDC_HOSTED_DOMAINS", std::string());
@@ -267,6 +271,23 @@ std::optional<ServiceLinkConfig> read_service_link(const core::EnvSource& env, i
 	if (port.empty()) return out;
 	out.port = read_port(port, "CERNERE_SERVICE_LINK_PORT");
 	if (*out.port == listen_port || (workload && *out.port == workload->port)) throw core::ConfigError("CERNERE_SERVICE_LINK_PORT must differ from the other listeners");
+	return out;
+}
+
+std::optional<ScreenConfig> read_screens(const core::EnvSource& env, const std::vector<int>& taken_ports) {
+	const auto value = [&env](const char* key) { return lapilli::text::js_trim(env(key).value_or("")); };
+	const auto port = value("CERNERE_SCREEN_PORT"), host = value("CERNERE_SCREEN_HOST");
+	if (port.empty()) {
+		if (!host.empty()) throw core::ConfigError("CERNERE_SCREEN_HOST requires CERNERE_SCREEN_PORT");
+		return std::nullopt;
+	}
+	ScreenConfig out;
+	out.port = read_port(port, "CERNERE_SCREEN_PORT");
+	if (std::ranges::find(taken_ports, out.port) != taken_ports.end()) throw core::ConfigError("CERNERE_SCREEN_PORT must differ from the other listeners");
+	if (!host.empty()) {
+		if (!core::is_internal_ip(host)) throw core::ConfigError("CERNERE_SCREEN_HOST must be one loopback, private or tailnet IP address");
+		out.host = host;
+	}
 	return out;
 }
 

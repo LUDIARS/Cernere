@@ -27,6 +27,7 @@
 #include "app/onsite.hpp"
 #include "app/passkey.hpp"
 #include "app/preflight.hpp"
+#include "app/screens.hpp"
 #include "app/service_keys.hpp"
 #include "app/session_registry.hpp"
 #include "app/session_store.hpp"
@@ -133,7 +134,9 @@ int main(int argc, char** argv) {
 		app::register_signup_chain(chains, app::AuthDeps{db, sessions, config, &projects, &registry, &external});
 		chains.start();
 
-		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, &oidc_keys, &external, &glab, &chains});
+		std::optional<app::screens::Site> screens;
+		if (config.screens) screens.emplace(app::screens::embedded_files(), [&db, &config] { return app::composite_origins(db, config.is_development); });
+		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, &oidc_keys, &external, &glab, &chains, screens ? &*screens : nullptr});
 		const auto port = static_cast<unsigned short>(config.listen_port);
 		if (config.listen_hosts.empty()) {
 			server.listen("0.0.0.0", port);
@@ -148,6 +151,10 @@ int main(int argc, char** argv) {
 				server.listen(host, port);
 				core::log::info("[cernere] listening on http://" + (host.find(':') != std::string::npos ? "[" + host + "]" : host) + ":" + std::to_string(port));
 			}
+		}
+		if (config.screens) {
+			server.listen_screens(config.screens->host, static_cast<unsigned short>(config.screens->port));
+			core::log::info("[cernere] screens on http://" + config.screens->host + ":" + std::to_string(config.screens->port));
 		}
 		server.start();
 		// workload の token の発行と確認だけを、別のポートの TLS で受ける。
