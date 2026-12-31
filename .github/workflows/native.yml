@@ -130,6 +130,9 @@ jobs:
       - name: Serve the screens from the container alone
         run: sh native/deploy/check-screens.sh "$CERNERE_IMAGE"
 
+      - name: Make the keys once for an empty installation
+        run: sh native/deploy/check-first-install.sh "$CERNERE_IMAGE"
+
       - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/main' || (matrix.arch == 'arm64' && github.event_name == 'pull_request')
         with:
