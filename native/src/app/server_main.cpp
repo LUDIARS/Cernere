@@ -32,6 +32,7 @@
 #include "app/session_store.hpp"
 #include "app/vob.hpp"
 #include "app/workload.hpp"
+#include "app/browser.hpp"
 #include "app/ws_server.hpp"
 #include "core/log.hpp"
 #include "core/time.hpp"
@@ -50,6 +51,8 @@ int check() {
 	try {
 		const auto env = core::process_env();
 		const app::Config config = app::startup_config(env);
+		const auto site = app::front::load_browser(env, config);
+		say(site ? "ok    browser: opens on 127.0.0.1:" + std::to_string(site->port) + " (" + std::to_string(site->files.size()) + " files)" : "warn  browser: off (CERNERE_WEB_PORT)");
 		io::PgPoolOptions options;
 		options.max_connections = 1;
 		io::PgPool db(config.database_url, options);
@@ -148,6 +151,10 @@ int main(int argc, char** argv) {
 				server.listen(host, port);
 				core::log::info("[cernere] listening on http://" + (host.find(':') != std::string::npos ? "[" + host + "]" : host) + ":" + std::to_string(port));
 			}
+		}
+		if (const auto site = app::front::load_browser(env, config)) {
+			server.listen_browser("127.0.0.1", site->port, site);
+			core::log::info("[cernere] browser on http://127.0.0.1:" + std::to_string(site->port) + " (" + std::to_string(site->files.size()) + " files)");
 		}
 		server.start();
 		// workload の token の発行と確認だけを、別のポートの TLS で受ける。

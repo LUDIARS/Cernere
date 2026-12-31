@@ -8,6 +8,12 @@
       "pathPattern": "(^|/)frontend/"
     },
     {
+      "pathPattern": "(^|/)native/src/app/browser(?:_files)?\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/app_browser_tests\\.[^/]+$"
+    },
+    {
       "pathPattern": "(^|/)server/tests/auth/frame-ancestors\\.[^/]+$"
     },
     {

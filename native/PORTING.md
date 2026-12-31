@@ -82,7 +82,7 @@ hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない 
       Google / GitHub / Cloudflare の JWKS 取得、Discord / GitHub App の呼び出し。
   - 段階 1 の HTTP / WS 待ち受け・Redis・libpq は Lapilli / Boost.Beast のまま置き換えない。
     Portus の WS 待ち受けは単一の poll ループなので、Cernere の常時接続 (最大 10000 本) には今の構成を残す。
-- **UI は移植しない。** `frontend/` などのブラウザ側のコードは対象外 (§7-5)。Gn は使っていないので要らない。移植作業はこのまま続ける。
+- **画面を配る口は C++ に持つ** (`src/app/browser*`、`CERNERE_WEB_PORT`)。Node の配信 (`frontend/serve`) と同じく、画面のファイルを配り、公開してよい API と WebSocket だけを通す。中継はせず、同じサーバの経路へ直接渡す。設定しなければ開かない。画面そのもの (`frontend/`) の置き換えは別に進める (§7-5)。Gn は使っていないので要らない。移植作業はこのまま続ける。
 - Portus を取り込むときの注意 (2026-12-14 更新):
   - Linux で `cpp/src/log/sink.cpp` が `'::augur' has not been declared` で止まる問題は、LUDIARS/Portus#6
     (main `0c68522`) で直った。原因は `05db79e` で入った Augur の include が `#ifdef _WIN32` の中にあったこと。
@@ -568,6 +568,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | (TS 側に相当なし: migration は実 DB で試していない) | `live_pg_tests` | 実際の Postgres (`CR_TEST_DATABASE_URL`) に全 migration を `CERNERE_MIGRATIONS_SKIP=glab` で 2 回適用 (冪等・飛ばしたものは記録しない)・飛ばさなければ 075 で止まることの固定 (§7-9) |
 | (TS 側に相当なし: WS はソケット越しに試していない) | `live_ws_tests` | JWT で接続 → connected → ping/pong → module_request → operation_logs → relay → セッション ID で再接続 → 失効で 1008 → 切断で `session_expired` → ゲスト枠 → 1009 |
 | (TS 側に相当なし: 画面を通したログインは試していない) | `login_journeys_tests` (手で動かす。CI は画面を持たない) | ブラウザと仮想のパスキーで、登録・ログイン・継続・サービスからのログイン (redirect・別の窓・許可しない・未登録の相手)・OIDC・端末の追加・リカバリー QR・復旧リンクを人の手順のとおりに通す。Node 版と C++ 版の両方で通る |
+| `tests/frontend/serve*.test.ts` (Node の配信) | `app_browser_tests`・`live_browser_tests` | 画面とファイル、公開しない経路、要求行、本文の付いた GET、埋め込みの許可 (0 件は自分だけ、読めない間は 503)、CF-Connecting-IP は正しい 1 値だけ、同時の要求、WebSocket が残ったままの停止、設定の誤り |
 
 段階 1 の結果 (GCC 13, `-Wall -Wextra -Wpedantic` + Lorica の hardening で警告 0):
 外部に繋がない 7 本 + 実際の Redis 7 / Postgres 16 を使う 3 本、計 10 本がすべて通る。
