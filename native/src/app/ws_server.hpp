@@ -71,16 +71,24 @@ struct ServerDeps {
 	chain::Service* chains = nullptr;
 };
 
-namespace front { struct Browser; }
+namespace front {
+struct Browser;
+}
+
 class WsServer {
 public:
-	WsServer(ServerDeps deps, ServerLimits limits = {}, std::shared_ptr<const front::Browser> browser = {});
+	WsServer(ServerDeps deps, ServerLimits limits = {});
 	~WsServer();
 	WsServer(const WsServer&) = delete;
 	WsServer& operator=(const WsServer&) = delete;
 
 	/** host:port で待ち受ける (port 0 は空きポート。何度でも呼べる)。実際のポートを返す。失敗は std::runtime_error。start の前に呼ぶ。 */
 	unsigned short listen(const std::string& host, unsigned short port);
+	/**
+	 * ブラウザへ開く口 (画面、公開してよい API と WebSocket)。上限・worker・止め方は、もう一方の口と同じ物を使う。
+	 * 実際のポートを返す。失敗は std::runtime_error。start の前に呼ぶ。
+	 */
+	unsigned short listen_browser(const std::string& host, unsigned short port, std::shared_ptr<const front::Browser> site);
 	/** I/O スレッドと worker を動かす (戻る)。 */
 	void start();
 	/** 止めて、スレッドを待つ。 */
