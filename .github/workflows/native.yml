@@ -135,6 +135,9 @@ jobs:
       - name: Serve the screens from the container alone
         run: sh native/deploy/check-screens.sh "$CERNERE_IMAGE"
 
+      - name: Make the keys once for an empty installation
+        run: sh native/deploy/check-first-install.sh "$CERNERE_IMAGE"
+
       # compile-check.yml と同じ手順。
       - name: Build the Node version
         run: |
