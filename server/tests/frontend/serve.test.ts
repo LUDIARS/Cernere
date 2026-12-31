@@ -62,9 +62,17 @@ describe("frontend request target", () => {
   });
 
   it.each([
+    "/composite/login?origin=https%3A%2F%2Fglab.example&state=s",
+    "/auth/google/callback?code=4%2F0Axx&state=s",
+    "/oidc/authorize?redirect_uri=https%3A%2F%2Fa.example%2Fcb",
+  ])("keeps encoded slashes in the query of %s", (target) => {
+    expect(parseRequestTarget(target)?.path).toBe(target);
+  });
+
+  it.each([
     "http://evil.example/api/x", "*", "//evil.example/x", "api/x",
     "/../etc/passwd", "/assets/../api/admin", "/./index.html", "/%2e%2e/x", "/assets/..%2f..%2fx",
-    "/a%2fb", "/a%5cb", "/a\\b", "/x%00.js", "/a b", "/a\tb", `/${"a".repeat(5000)}`,
+    "/a%2fb", "/a%2Fb?x=1", "/a%5cb", "/a\\b", "/x%00.js", "/a b", "/a\tb", `/${"a".repeat(5000)}`,
   ])("rejects %s", (target) => {
     expect(parseRequestTarget(target)).toBeNull();
   });
