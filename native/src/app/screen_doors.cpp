@@ -52,7 +52,13 @@ Html start(const Request&) {
 <p class="note" data-needs-approval>作ったあと、管理者が許可すると、ほかのサービスを使えるようになります。</p>
 <form data-signup><label for="name">名前</label><input id="name" name="name" maxlength="80" required autocomplete="nickname">
 <p class="note">Cernere とつながるサービスに表示される名前です。あとから変えられます。「はじめる」を押すと、この端末にパスキーを作ります。作り終えたときにアカウントができます。</p>
-<button class="primary">はじめる</button></form></section><p><a href="/login" data-back>パスキーを持っている (ログインに戻る)</a></p></main>)");
+<button class="primary">はじめる</button></form>
+<section data-first-admin hidden aria-live="polite"><h2>最初の管理者を登録する</h2>
+<p>この端末で本人が作成したパスキーに限り、管理端末で次の照合番号を承認してください。ほかの人の番号は使わないでください。</p>
+<p><code data-registration-digest></code></p>
+<p class="note">まだ登録は完了していません。この番号の表示から2分以内に承認し、次へ進んでください。</p>
+<button type="button" class="primary" data-continue-owner>承認した登録を完了する</button></section>
+</section><p><a href="/login" data-back>パスキーを持っている (ログインに戻る)</a></p></main>)");
 }
 
 Html recover(const Request&) {

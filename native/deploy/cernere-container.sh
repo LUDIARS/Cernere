@@ -113,7 +113,12 @@ case $command in
     run "$name" cernere-server
     ;;
   check) run "$name-check" cernere-server --check ;;
-  migrate) run "$name-migrate" cernere-migrate /app/migrations ;;
+  migrate)
+    case "$#:${1:-}" in
+      0:) run "$name-migrate" cernere-migrate /app/migrations ;;
+      1:--owner-only-first-admin) run "$name-migrate" cernere-migrate --owner-only-first-admin /app/migrations ;;
+      *) exit 64 ;;
+    esac ;;
   admin) run "$name-admin-$$" cernere-admin "$@" ;;
   *) echo "usage: $0 serve | check | migrate | admin <arguments>" >&2; exit 64 ;;
 esac
