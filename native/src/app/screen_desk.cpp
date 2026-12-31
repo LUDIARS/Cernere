@@ -15,7 +15,7 @@
 namespace cr::app::screens {
 
 Desk::Desk(Services used, const front::Request& request, AuthRequestCtx context)
-    : services(used), request_(request), context_(std::move(context)), form_(lapilli::url::parse_query(request.body)),
+    : services(used), context_(std::move(context)), form_(lapilli::url::parse_query(request.body)),
       address_(lapilli::url::parse_query(request.query)), authorization_(front::header_or_empty(request, "authorization")) {
 	const auto token = core::jwt::extract_bearer(authorization_);
 	if (!token) return;
