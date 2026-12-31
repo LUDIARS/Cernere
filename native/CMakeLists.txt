@@ -267,6 +267,11 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
   foreach(name live_service_link live_service_command live_service_subject)
     target_link_libraries(${name}_tests PRIVATE cr_wire Celeritas::celeritas)
   endforeach()
+  # ブラウザで人の手順のとおりにログインする試験。動いている Cernere と画面へ向けて手で動かす
+  # (CI は画面を持たないので、ctest には載せない)。使い方は tests/login_journeys_tests.cpp の先頭。
+  add_executable(login_journeys_tests tests/login_journeys_tests.cpp)
+  target_link_libraries(login_journeys_tests PRIVATE cr_app Lapilli::test_main)
+  cr_target(login_journeys_tests)
   # 利用者から届くものを読む所の fuzz (RULE_CODE_CPP §C3.8)。置いてある入力は、どの環境でも全件流す。
   # clang なら、CR_FUZZ=ON で libFuzzer の実行ファイルも作る: fuzz_<name> native/fuzz/<module>/corpus/<name>
   foreach(entry core/ws_protocol)

@@ -567,6 +567,7 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
 | `tests/db/migration-skip.test.ts` (追加) | `core_sql_split_tests` | `CERNERE_MIGRATIONS_SKIP` の解釈 (まとまり・version・誤りは例外) |
 | (TS 側に相当なし: migration は実 DB で試していない) | `live_pg_tests` | 実際の Postgres (`CR_TEST_DATABASE_URL`) に全 migration を `CERNERE_MIGRATIONS_SKIP=glab` で 2 回適用 (冪等・飛ばしたものは記録しない)・飛ばさなければ 075 で止まることの固定 (§7-9) |
 | (TS 側に相当なし: WS はソケット越しに試していない) | `live_ws_tests` | JWT で接続 → connected → ping/pong → module_request → operation_logs → relay → セッション ID で再接続 → 失効で 1008 → 切断で `session_expired` → ゲスト枠 → 1009 |
+| (TS 側に相当なし: 画面を通したログインは試していない) | `login_journeys_tests` (手で動かす。CI は画面を持たない) | ブラウザと仮想のパスキーで、登録・ログイン・継続・サービスからのログイン (redirect・別の窓・許可しない・未登録の相手)・OIDC・端末の追加・リカバリー QR・復旧リンクを人の手順のとおりに通す。Node 版と C++ 版の両方で通る |
 
 段階 1 の結果 (GCC 13, `-Wall -Wextra -Wpedantic` + Lorica の hardening で警告 0):
 外部に繋がない 7 本 + 実際の Redis 7 / Postgres 16 を使う 3 本、計 10 本がすべて通る。

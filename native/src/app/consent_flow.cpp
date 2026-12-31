@@ -370,6 +370,13 @@ Json code_subject(io::Database &db, const Config &config, const Json &actor, con
 		throw AppError(401, "Invalid Composite destination");
 	return subject;
 }
+// URLSearchParams.set
+void put_query(lapilli::url::Url &url, const std::string &key, const std::string &value) {
+	auto params = lapilli::url::parse_query(url.search);
+	std::erase_if(params, [&](auto &item) { return item.first == key; });
+	params.emplace_back(key, value);
+	url.search = "?" + lapilli::url::serialize_query(params);
+}
 Json destination(const Json &cont, const Json &binding) {
 	if (cont.is_null() || str(cont, "kind") == "none")
 		return nullptr;
@@ -379,16 +386,20 @@ Json destination(const Json &cont, const Json &binding) {
 	if (!url || !url->username.empty() || !url->password.empty() || url->origin() != origin ||
 	    (url->protocol != "https:" && url->protocol != "http:"))
 		throw AppError(401, "Invalid Composite destination");
+	static const std::regex shape("[A-Za-z0-9_-]{32,512}");
+	const auto state = str(cont, "state");
+	const bool stated = state.size() <= 512 && std::regex_match(state, shape);
 	if (post) {
 		Json out{{"kind", "post_message"}, {"origin", origin}};
-		static const std::regex state("[A-Za-z0-9_-]{32,512}");
-		auto value = str(cont, "state");
-		if (value.size() <= 512 && std::regex_match(value, state))
-			out["state"] = value;
+		if (stated)
+			out["state"] = state;
 		return out;
 	}
 	if (str(cont, "kind") != "redirect")
 		unsupported();
+	// The service checks its state when the browser comes back, so it travels in the address from here on.
+	if (stated)
+		put_query(*url, "state", state);
 	url->hash.clear();
 	return Json{{"kind", "redirect"}, {"url", url->href()}};
 }
@@ -409,11 +420,7 @@ Json complete(const Json &cont, bool deny, const std::string &code) {
 	if (!u)
 		throw AppError(401, "Invalid Composite destination");
 	if (deny || !code.empty()) {
-		auto params = lapilli::url::parse_query(u->search);
-		std::string key = deny ? "error" : "code";
-		std::erase_if(params, [&](auto &item) { return item.first == key; });
-		params.emplace_back(key, deny ? "consent_denied" : code);
-		u->search = "?" + lapilli::url::serialize_query(params);
+		put_query(*u, deny ? "error" : "code", deny ? "consent_denied" : code);
 	}
 	return Json{{"kind", "redirect"}, {"url", u->href()}};
 }
