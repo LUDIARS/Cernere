@@ -2,4 +2,5 @@
 !native/CMakeLists.txt
 !native/cmake
 !native/src
+!native/web
 !migrations

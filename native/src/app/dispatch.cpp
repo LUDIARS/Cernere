@@ -162,6 +162,19 @@ void Dispatcher::record(const HttpCall& call, const std::optional<std::string>& 
 	write_operation_log(call.user_id, call.binding, method_name(call.module, call.action), audited_params(call.module, call.payload), error ? "error" : "ok", error);
 }
 
+Json Dispatcher::call(const HttpCall& call, const std::string& proof) {
+	authorize(call, proof);
+	try {
+		CommandContext ctx = context(call.user_id, call.binding);
+		Json result = execute(ctx, call.module, call.action, call.payload);
+		record(call, std::nullopt);
+		return result;
+	} catch (const std::exception& e) {
+		record(call, std::string(e.what()));
+		throw;
+	}
+}
+
 Json Dispatcher::dispatch(const std::string& user_id, const std::string& session_id, const std::string& module,
                           const std::string& action, const Json& payload, const std::string& proof) {
 	// 上限を超えた分は、監査の表にも書かずに断る。

@@ -196,7 +196,14 @@ add_library(cr_app STATIC
   src/app/http_reply.cpp
   src/app/http_routes.cpp
   src/app/browser.cpp
-  src/app/browser_files.cpp
+  src/app/browser_config.cpp
+  src/app/screen_account.cpp
+  src/app/screen_admin.cpp
+  src/app/screen_consent.cpp
+  src/app/screen_desk.cpp
+  src/app/screen_doors.cpp
+  src/app/screen_organizations.cpp
+  src/app/screens.cpp
   src/app/http_upgrade.cpp
   src/app/ws_chain_link.cpp
   src/app/ws_channel.cpp
@@ -205,7 +212,13 @@ add_library(cr_app STATIC
   src/app/ws_server.cpp
   src/app/ws_user_session.cpp)
 target_link_libraries(cr_app PUBLIC cr_io Lapilli::net portus::portus)
+# portus/markup.hpp は、値の無いひな形で「使わない変数」の警告を出す。こちらの警告の設定を当てない。
+target_include_directories(cr_app SYSTEM PUBLIC $<TARGET_PROPERTY:portus,INTERFACE_INCLUDE_DIRECTORIES>)
 cr_target(cr_app)
+
+# 画面の CSS・JS・アイコン (native/web)。
+include(cmake/EmbedScreens.cmake)
+cr_embed_screens(cernere_screen_files)
 
 add_library(cr_outbound STATIC src/app/outbound.cpp)
 target_link_libraries(cr_outbound PUBLIC cr_app PRIVATE portus::portus)
@@ -221,7 +234,7 @@ target_link_libraries(cr_wire PUBLIC cr_app portus::portus PRIVATE Celeritas::ce
 cr_target(cr_wire)
 
 add_executable(cernere-server src/app/server_main.cpp)
-target_link_libraries(cernere-server PRIVATE cr_outbound cr_wire)
+target_link_libraries(cernere-server PRIVATE cr_outbound cr_wire cernere_screen_files)
 cr_target(cernere-server)
 # Celeritas が使う Lorica の契約の実行時は共有ライブラリなので、実行ファイルの隣に置いて、そこから読む。
 set_target_properties(cernere-server PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
@@ -261,6 +274,7 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
     set_tests_properties(cernere.${name}_tests PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK cernere_live
       ENVIRONMENT "CR_MIGRATIONS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../migrations")
   endforeach()
+  target_link_libraries(live_browser_tests PRIVATE cernere_screen_files)
   foreach(name live_http live_ws app_external)
     target_link_libraries(${name}_tests PRIVATE cr_fetch_mock)
   endforeach()
@@ -269,11 +283,12 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
   foreach(name live_service_link live_service_command live_service_subject)
     target_link_libraries(${name}_tests PRIVATE cr_wire Celeritas::celeritas)
   endforeach()
-  # ブラウザで人の手順のとおりにログインする試験。動いている Cernere と画面へ向けて手で動かす
-  # (CI は画面を持たないので、ctest には載せない)。使い方は tests/login_journeys_tests.cpp の先頭。
-  add_executable(login_journeys_tests tests/login_journeys_tests.cpp)
-  target_link_libraries(login_journeys_tests PRIVATE cr_app Lapilli::test_main)
-  cr_target(login_journeys_tests)
+  # ブラウザで人の手順をなぞる試験。サーバの起動から後片付けまでは tests/journeys.sh がまとめて行う (ctest には載せない)。
+  foreach(name login_journeys screen_journeys)
+    add_executable(${name}_tests tests/${name}_tests.cpp)
+    target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
+    cr_target(${name}_tests)
+  endforeach()
   # 利用者から届くものを読む所の fuzz (RULE_CODE_CPP §C3.8)。置いてある入力は、どの環境でも全件流す。
   # clang なら、CR_FUZZ=ON で libFuzzer の実行ファイルも作る: fuzz_<name> native/fuzz/<module>/corpus/<name>
   foreach(entry core/ws_protocol)

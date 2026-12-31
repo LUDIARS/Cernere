@@ -7,6 +7,7 @@
 
 #include <memory>
 
+#include "app/auth_http.hpp"
 #include "app/http_reply.hpp"
 #include "app/ws_server_impl.hpp"
 #include "lapilli/http/server.hpp"
@@ -15,6 +16,9 @@ namespace cr::app::front {
 
 /** 1 つの要求を経路へ渡す (http_routes.cpp)。upgrade の要求は handle_upgrade へ。 */
 void handle_request(const std::shared_ptr<WsServer::Impl>& server, Request&& request, lapilli::http::Responder responder);
+
+/** 要求のヘッダから、認証の経路が使う接続元の情報を作る。 */
+AuthRequestCtx auth_context(const Config& config, const Request& request);
 
 /** WebSocket の upgrade (http_upgrade.cpp)。/auth・/ws/project だけ。資格情報を worker で確かめてから開く。 */
 void handle_upgrade(const std::shared_ptr<WsServer::Impl>& server, Request&& request, lapilli::http::Responder responder);
