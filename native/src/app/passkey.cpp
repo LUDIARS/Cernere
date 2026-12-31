@@ -1005,7 +1005,7 @@ HttpReply browser_login(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, b
 			account["email"] = nullptr;
 			auto cont =
 			    str(p, "targetMode") == "redirect"
-			        ? Json{{"kind", "redirect"}, {"url", p.at("target")}}
+			        ? Json{{"kind", "redirect"}, {"url", p.at("target")}, {"state", str(p, "state")}}
 			        : Json{{"kind", "post_message"}, {"origin", binding.at("origin")}, {"state", str(p, "state")}};
 			if (auto denied = service_consent_gate(d, account, binding, "browser", cont))
 				return {403, *denied, {}, {}};

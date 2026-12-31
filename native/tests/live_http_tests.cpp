@@ -1116,6 +1116,16 @@ LAPILLI_TEST("consent: service viewer, browser origin, one-shot decisions and PK
 	    request(http::verb::post, decide, Json{{"ticket", id}, {"decision", "deny"}}.dump(), "", w.config.frontend_url);
 	LAPILLI_CHECK(denied.body.at("url") == origin + "/next?a=b&error=consent_denied");
 	LAPILLI_CHECK(get(path + id, token).status == 404);
+	// サービスへ戻るアドレスには、サービスが確かめる state が付く。形の違う state は付けない。
+	const auto back = [&](const std::string &state) {
+		const auto returning = ticket("browser", Json{{"kind", "redirect"}, {"url", origin + "/next?a=b&state=old"}, {"state", state}});
+		return request(http::verb::post, decide, Json{{"ticket", returning}, {"decision", "deny"}}.dump(), "", w.config.frontend_url)
+		    .body.at("url")
+		    .get<std::string>();
+	};
+	const std::string sent(32, 's');
+	LAPILLI_CHECK_EQ(back(sent), origin + "/next?a=b&state=" + sent + "&error=consent_denied");
+	LAPILLI_CHECK_EQ(back("short"), origin + "/next?a=b&state=old&error=consent_denied");
 	id = ticket("service", nullptr);
 	LAPILLI_CHECK(request(http::verb::get, path + id, "", "", w.config.frontend_url).status == 401);
 	LAPILLI_CHECK(get(path + id, current_token(user_m)).status == 403);
@@ -1142,7 +1152,7 @@ LAPILLI_TEST("consent: service viewer, browser origin, one-shot decisions and PK
 	LAPILLI_CHECK(data && data->at("subject").at("sub") == user_b);
 	LAPILLI_CHECK(post(decide, grant.dump(), token).status == 404);
 	LAPILLI_CHECK(!app::service_consent_gate(deps, actor, binding, "service", nullptr));
-	LAPILLI_CHECK(w.db.query("SELECT 1 FROM consent_decisions WHERE subject_key='http-consent'").size() == 2);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM consent_decisions WHERE subject_key='http-consent'").size() == 4);
 	LAPILLI_CHECK(!w.db.query("SELECT 1 FROM user_data_optouts WHERE service_id='http-consent' AND "
 	                          "category_key='consent:profile.bio'")
 	                   .empty());

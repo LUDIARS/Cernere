@@ -736,7 +736,7 @@ HttpReply composite_onsite(AuthDeps &d, const std::string &action, const std::st
 	if (!identity) throw AppError(401,"Cernere session expired");
 	Json binding{{"audience","service"},{"projectKey",project.key},{"origin",origin},{"codeChallenge",challenge},
 	             {"onsiteVerification",onsite_stamp(*requirement,core::require_integer<std::int64_t>(*live.rows.front()[0]),audience,source)}};
-	Json cont = mode=="redirect" ? Json{{"kind","redirect"},{"url",target}}
+	Json cont = mode=="redirect" ? Json{{"kind","redirect"},{"url",target},{"state",state}}
 	                             : Json{{"kind","post_message"},{"origin",origin},{"state",state}};
 	if (auto denied = service_consent_gate(d,actor(source,*identity),binding,"browser",cont)) return reply(*denied);
 	return reply(Json{{"authCode",issue_auth_code(d.sessions.redis(),binding,source)}});
@@ -783,7 +783,7 @@ HttpReply session_code(AuthDeps &d, const Json &p, const std::string &header) {
 		if (!field(claims, k).is_null())
 			source[k] = claims.at(k);
 	Json cont = str(p, "targetMode") == "redirect"
-	                ? Json{{"kind", "redirect"}, {"url", target}}
+	                ? Json{{"kind", "redirect"}, {"url", target}, {"state", str(p, "state")}}
 	                : Json{{"kind", "post_message"}, {"origin", origin}, {"state", str(p, "state")}};
 	if (auto denied = service_consent_gate(d, actor(source, *identity), binding, "browser", cont))
 		return reply(*denied, 403);
