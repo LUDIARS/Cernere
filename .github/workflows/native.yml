@@ -93,6 +93,10 @@ jobs:
               --fixture build/private_owner_fixture --pg /usr/lib/postgresql/16/bin $mode
           done
 
+      - name: Verify first administrator on a disposable installation
+        if: matrix.config.name == 'release'
+        run: /usr/bin/python3 -B native/tests/first_admin.py --bin build/bin --pg /usr/lib/postgresql/16/bin
+
       # ブラウザは runner に入っている Chrome を使う。
       - name: Walk through the screens with a browser
         if: matrix.config.name == 'release'
