@@ -166,29 +166,6 @@ void handle_mfa(const std::shared_ptr<WsServer::Impl>& server, Request&& request
 	});
 }
 
-/** 要求のヘッダから、認証の経路が使う接続元の情報を作る。 */
-AuthRequestCtx auth_context(const Config& config, const Request& request) {
-	AuthRequestCtx ctx;
-	ctx.ip = client_ip(config, request);
-	// 端末の証明は転送元の IP に結び付くので、信頼するプロキシが 1 つだけ付けた値に限る。
-	const auto forwarded = std::count_if(request.headers.begin(), request.headers.end(), [](const auto& header) {
-		return lapilli::text::ascii_iequals(header.first, "cf-connecting-ip");
-	});
-	if (forwarded <= 1) {
-		const std::string cf = header_or_empty(request, "cf-connecting-ip");
-		ctx.device_ip = core::resolve_client_ip(request.remote_address,
-		                                        cf.empty() ? std::nullopt : std::optional<std::string_view>(cf), config.trusted_proxies, true);
-	}
-	ctx.user_agent = header_or_empty(request, "user-agent");
-	ctx.action_proof = header_or_empty(request, "x-cernere-action-proof");
-	ctx.origin = header_or_empty(request, "origin");
-	if (const auto host = lapilli::url::parse("https://" + header_or_empty(request, "host"))) ctx.hostname = host->hostname;
-	ctx.cookie_header = header_or_empty(request, "cookie");
-	ctx.rotation_id = header_or_empty(request, "x-cernere-rotation-id");
-	ctx.query = request.query;
-	return ctx;
-}
-
 // action が空なら GET /api/auth/me。
 void handle_auth(const std::shared_ptr<WsServer::Impl>& server, Request&& request, std::string action,
                  const lapilli::http::Responder& responder) {
@@ -285,6 +262,28 @@ void handle_chain(const std::shared_ptr<WsServer::Impl>& server, Request&& reque
 }
 
 } // namespace
+
+AuthRequestCtx auth_context(const Config& config, const Request& request) {
+	AuthRequestCtx ctx;
+	ctx.ip = client_ip(config, request);
+	// 端末の証明は転送元の IP に結び付くので、信頼するプロキシが 1 つだけ付けた値に限る。
+	const auto forwarded = std::count_if(request.headers.begin(), request.headers.end(), [](const auto& header) {
+		return lapilli::text::ascii_iequals(header.first, "cf-connecting-ip");
+	});
+	if (forwarded <= 1) {
+		const std::string cf = header_or_empty(request, "cf-connecting-ip");
+		ctx.device_ip = core::resolve_client_ip(request.remote_address,
+		                                        cf.empty() ? std::nullopt : std::optional<std::string_view>(cf), config.trusted_proxies, true);
+	}
+	ctx.user_agent = header_or_empty(request, "user-agent");
+	ctx.action_proof = header_or_empty(request, "x-cernere-action-proof");
+	ctx.origin = header_or_empty(request, "origin");
+	if (const auto host = lapilli::url::parse("https://" + header_or_empty(request, "host"))) ctx.hostname = host->hostname;
+	ctx.cookie_header = header_or_empty(request, "cookie");
+	ctx.rotation_id = header_or_empty(request, "x-cernere-rotation-id");
+	ctx.query = request.query;
+	return ctx;
+}
 
 void handle_request(const std::shared_ptr<WsServer::Impl>& server, Request&& request, lapilli::http::Responder responder) {
 	if (request.upgrade) {

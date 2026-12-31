@@ -31,8 +31,10 @@ Cr ログインと以下の操作は承認済み C++ 環境で行う。Cc 親子
    既存の汎用発行元や異なる設定、親の既存 binding、override、project 紐付け、catalog の競合が
    あれば中止する。親のローカル設定が優先されるため、必要な HQ 項目が欠けないか確認する。
 5. 本人専用の信頼できる画面で固定対象を明示確認し、認可を表示・記録せず Ex のローカル管理
-   入口へ渡せることが必要。この PR は発行 API のみ。画面・受け渡しの正規手段が未整備なら
-   そこで止める。CLI やチャットへの貼付け、AI や Cc への委任は禁止。
+   入口へ渡せることが必要。Cr の側の画面は `/settings/concordia-approval` で、C++ 版は
+   `CERNERE_WEB_PORT` と `CERNERE_OWNER_RECEIVER`（受け手の https の 127.0.0.1 のアドレス）を設定したときだけ使える。
+   受け手とのやり取りは [CONCORDIA_APPROVAL.md](../../frontend/CONCORDIA_APPROVAL.md) のとおり。
+   受け手が未整備ならそこで止める。CLI やチャットへの貼付け、AI や Cc への委任は禁止。
 
 ## 二度の本人操作
 

@@ -30,9 +30,8 @@ Cernere が実際に読む環境変数の正本テーブル。各キーは下記
 | `CERNERE_SERVICE_LINK_KEY` | なし | native/src/app/config.cpp | サービス間の接続で示す自分の鍵 (Ed25519 の秘密鍵、PEM。改行は `\n` でもよい)。機密。C++ 版だけ。無ければ受け口を開かない。`CERNERE_PASETO_*` も要る ([service-link.md](../interface/service-link.md)) |
 | `CERNERE_SERVICE_LINK_PORT` | なし | native/src/app/config.cpp | 別の PC からのサービス間の接続を受けるポート。無ければ同じ PC からだけ受ける。ほかの待受と別にする |
 | `CERNERE_SERVICE_LINK_HOST` | `LISTEN_HOST` の先頭 | native/src/app/config.cpp | 別の PC からのサービス間の接続を受けるアドレス。loopback、私設の網、tailnet の IP を一つだけ。`CERNERE_SERVICE_LINK_PORT` も要る |
-| `CERNERE_WEB_PORT` | なし | native/src/app/browser_files.cpp | 画面、公開してよい API、WebSocket をブラウザへ開くポート。C++ 版だけ。`127.0.0.1` で待つので、公開はトンネルや中継から行う。無ければ開かない。ほかの待受と別にする |
-| `CERNERE_WEB_ROOT` | `web` | native/src/app/browser_files.cpp | 配る画面のファイルの置き場所。起動時に全部読むので、変えたら再起動する。`CERNERE_WEB_PORT` も要る |
-| `CERNERE_OWNER_RECEIVER` | なし | native/src/app/browser_files.cpp | Concordia の本人認可の結果を受け取る、同じ機械の https のアドレス (`https://127.0.0.1:<port>`)。`CERNERE_WEB_PORT` と `CERNERE_EX_SETTINGS_*` も要る |
+| `CERNERE_WEB_PORT` | なし | native/src/app/browser_config.cpp | 画面、公開してよい API、WebSocket をブラウザへ開くポート。C++ 版だけ。`127.0.0.1` で待つので、公開はトンネルや中継から行う。無ければ開かない。ほかの待受と別にする |
+| `CERNERE_OWNER_RECEIVER` | なし | native/src/app/browser_config.cpp | Concordia の本人認可の結果を受け取る、同じ機械の https のアドレス (`https://127.0.0.1:<port>`)。`CERNERE_WEB_PORT` と `CERNERE_EX_SETTINGS_*` も要る |
 | `CERNERE_ENV` / `APP_ENV` / `NODE_ENV` | `""` (=development) | config.ts / ws/handler.ts | `production`/`prod` で本番モード |
 
 ## 環境判定の補足

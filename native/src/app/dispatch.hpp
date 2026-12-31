@@ -60,6 +60,8 @@ public:
 	};
 	/** dispatch と同じ確かめ (回数の上限・許可待ち・操作の証明)。通らなければ、監査に残して AppError。 */
 	void authorize(const HttpCall& call, const std::string& proof);
+	/** authorize・実行・record をまとめて行う (サーバが組み立てる画面から)。成功なら結果。失敗は dispatch と同じ。 */
+	Json call(const HttpCall& call, const std::string& proof);
 	/** authorize を通った操作の結果を、監査に残す。 */
 	void record(const HttpCall& call, const std::optional<std::string>& error);
 	/** 確かめを通った後の、操作ごとの権限の確かめに渡すもの。 */

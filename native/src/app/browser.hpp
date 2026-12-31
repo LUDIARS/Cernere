@@ -1,34 +1,34 @@
 // Domain: web-frontend
 #pragma once
-// ブラウザへ開く口。画面のファイルを配り、公開してよい API と WebSocket だけを、同じサーバの経路へ渡す。
+// ブラウザへ開く口。画面 (app/screens.hpp) を配り、公開してよい API と WebSocket だけを、同じサーバの経路へ渡す。
 // 中継はしない (接続・認証・上限は、もう一方の口と同じ物を使う)。
 // Thread-safety: Browser は作ったあと変えない。policy だけ mutex で守る。
 
 #include <chrono>
-#include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 
 #include "app/http_routes.hpp"
+#include "app/screens.hpp"
 #include "core/env.hpp"
 
 namespace cr::app::front {
 
 struct Browser {
-	struct Asset {
-		std::string type, data;
-	};
 	unsigned short port{};
-	std::map<std::string, Asset, std::less<>> files;
+	screens::Site screens;
+	/** Concordia の本人認可の結果を受け取る、同じ機械のアドレス。使わなければ空。 */
+	std::string owner_receiver;
 	mutable std::mutex mutex;
 	mutable std::string policy;
 	mutable std::chrono::steady_clock::time_point expires{};
 };
 
-/** CERNERE_WEB_PORT が無ければ null (口を開かない)。設定か画面のファイルに誤りがあれば core::ConfigError。 */
-std::shared_ptr<const Browser> load_browser(const core::EnvSource&, const Config&);
+/** CERNERE_WEB_PORT が無ければ null (口を開かない)。設定に誤りがあれば core::ConfigError。 */
+std::shared_ptr<const Browser> load_browser(const core::EnvSource&, const Config&, std::span<const screens::File> files);
 /** 受けてよい要求行か。どこで読んでも同じ意味になるパスだけを受ける。 */
 bool browser_target(std::string_view target);
 /** 公開してよい API か。 */

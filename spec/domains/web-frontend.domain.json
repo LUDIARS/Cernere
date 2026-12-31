@@ -8,7 +8,13 @@
       "pathPattern": "(^|/)frontend/"
     },
     {
-      "pathPattern": "(^|/)native/src/app/browser(?:_files)?\\.[^/]+$"
+      "pathPattern": "(^|/)native/src/app/(?:browser(?:_config)?|screens?(?:_[a-z]+)?)\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/cmake/EmbedScreens\\.cmake$"
+    },
+    {
+      "pathPattern": "(^|/)native/web/"
     },
     {
       "pathPattern": "(^|/)native/tests/app_browser_tests\\.[^/]+$"

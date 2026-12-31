@@ -9,7 +9,8 @@
 | | 切り替え後 |
 |---|---|
 | サーバ (`cernere`、8086) | `node --run start:server` → C++ 版のコンテナ (`cernere-container.sh serve`) |
-| 画面 (`cernere-frontend`、5173)、cloudflared | そのまま (Node で配る) |
+| 画面 (5173) | `cernere-frontend` (Node) → 同じ C++ 版のコンテナ。使う画面だけに減る ([無くなる画面](../../spec/feature/screens.md#移していない画面)) |
+| cloudflared | そのまま。行き先の `127.0.0.1:5173` も同じ |
 | Postgres / Redis | 同じものを同じ接続先で使う。データの移行は無い |
 | 鍵と設定 | 同じ名前・同じ値を Excubitor から渡す (§4) |
 | ログイン中の利用者、発行済みの token、パスキー | そのまま使える。つながっていた WebSocket は 1 度切れ、利用側がつなぎ直す |
@@ -87,7 +88,11 @@
    ```diff
    -    command: node --run start:server
    +    command: sh native/deploy/cernere-container.sh serve
+          env:
+   +      CERNERE_WEB_PORT: "5173"
    ```
+   画面の口が同じ 5173 なので、先に `cernere-frontend` を止める (止めないと、`cernere` は口を開けずに起動しない)。
+   画面だけを後から替えるなら、この日は `CERNERE_WEB_PORT` を足さず、`cernere-frontend` を動かしたままにする。
    `scripts/site/setup.mjs` は Node 版のビルドを続けたままにする (戻すときに使う)。
 4. 確かめる。1 つでもだめなら §3 で戻す。
    - `http://127.0.0.1:8086/health` と `https://cr.ai-run-do.com/`
@@ -98,7 +103,7 @@
 
 ## 3. 戻し方
 
-catalog の `command` を `node --run start:server` に戻して deploy する。それだけで、同じ DB と Redis のまま Node 版に戻る。
+catalog の `command` を `node --run start:server` に戻し、`CERNERE_WEB_PORT` を消して deploy し、`cernere-frontend` を起動する。それだけで、同じ DB と Redis のまま Node 版に戻る。
 
 - C++ 版が出したログインと token、書いたデータは Node 版でそのまま使える。DB の形はどちらの版も変えない。
 - DB の控えから戻すのは、データが壊れていたときだけ。戻すと控えの後の書き込みが消えるので、人が決める。
@@ -117,7 +122,7 @@ catalog の `command` を `node --run start:server` に戻して deploy する�
 | 外部 | `GITHUB_*` `GOOGLE_*` `DISCORD_*` `CERNERE_DISCORD_ALERT_BOT_TOKEN` `CERNERE_GLAB_*` | その連携だけ使えない |
 | workload | `CERNERE_TLS_CERT_FILE` `CERNERE_TLS_KEY_FILE` `CERNERE_WORKLOAD_TLS_PORT` | 3 つとも無ければ待ち受けない。一部だけなら起動しない |
 | サービス間の接続 | `CERNERE_SERVICE_LINK_KEY` `CERNERE_SERVICE_LINK_PORT` `CERNERE_SERVICE_LINK_HOST` | 受け口を開かない。Node 版には無い |
-| ブラウザ向けの口 | `CERNERE_WEB_PORT` `CERNERE_WEB_ROOT` `CERNERE_OWNER_RECEIVER` | 口を開かない (画面は今までどおり Node 版の配信が出す)。画面のファイルはまだコンテナに入れていない |
+| 画面とブラウザ向けの口 | `CERNERE_WEB_PORT` `CERNERE_OWNER_RECEIVER` | 口を開かない (画面は今までどおり Node 版の配信が出す)。画面は実行ファイルに入っているので、ほかに置くファイルは無い。[画面の一覧と、無くなる画面](../../spec/feature/screens.md) |
 | [Concordia 初回設定の本人認可](CONCORDIA_BIND.md) | `CERNERE_EX_SETTINGS_OWNER_ID` `CERNERE_EX_SETTINGS_ORG_ID` `CERNERE_EX_SETTINGS_PIN` | 全て無ければ無効。一部だけなら起動拒否 |
 | 切り替えで足す | `CERNERE_IMAGE` | 起動しない |
 

@@ -112,4 +112,4 @@ HTTP `POST /api/glab/github/webhook` (`X-Hub-Signature-256` 必須): `repository
 | 反映 | `server/src/glab/github-sync.ts` |
 | webhook | `server/src/glab/github-webhook.ts`、HTTP は `server/src/http/glab-github-routes.ts` |
 | WebSocket コマンド | `server/src/glab/glab-membership-command.ts` |
-| 画面 | `frontend/src/pages/organizations/GlabMembershipPanel.tsx` (組織画面の GLab 組織に出す) |
+| 画面 | `native/src/app/screen_glab.cpp` (組織画面の GLab 組織に出す)。Node 版は `frontend/src/pages/organizations/GlabMembershipPanel.tsx` |

@@ -84,6 +84,16 @@ jobs:
             exit 1
           fi
 
+      # ブラウザは runner に入っている Chrome を使う。
+      - name: Walk through the screens with a browser
+        if: matrix.config.name == 'release'
+        env:
+          CR_JOURNEY_DATABASE_URL: postgres://cernere@127.0.0.1:55432/cernere_journey
+          CR_JOURNEY_REDIS_URL: redis://127.0.0.1:6379/14
+        run: |
+          psql "$CR_TEST_DATABASE_URL" -c 'CREATE DATABASE cernere_journey'
+          sh native/tests/journeys.sh build
+
   # コンテナを作り、Node 版との入れ替えを通しで動かす (native/deploy/CUTOVER.md)。
   # main では、稽古に通った image だけを 90 日残す。本番の機械へはここから届ける。
   container:
@@ -121,6 +131,9 @@ jobs:
           docker image rm cernere-native
           sh native/deploy/load-image.sh native-image "$REVISION" > loaded
           tee -a "$GITHUB_ENV" < loaded
+
+      - name: Serve the screens from the container alone
+        run: sh native/deploy/check-screens.sh "$CERNERE_IMAGE"
 
       # compile-check.yml と同じ手順。
       - name: Build the Node version

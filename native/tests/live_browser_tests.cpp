@@ -4,7 +4,6 @@
 #include <boost/beast/websocket.hpp>
 
 #include <chrono>
-#include <fstream>
 #include <thread>
 
 #include "app/browser.hpp"
@@ -21,37 +20,16 @@ World& world() {
 
 namespace {
 
-namespace fs = std::filesystem;
 namespace websocket = beast::websocket;
 
-/** 試験用の画面のファイル。 */
-struct Files {
-	fs::path root = fs::temp_directory_path() / ("cernere-web-" + app::random_uuid());
-	Files() {
-		fs::create_directories(root / "assets");
-		put("index.html", "<!doctype html><title>screens</title>");
-		put("assets/app-1234.js", "export {}");
-		put("notes.md", "not served");
-		put(".secret.js", "not served");
-		fs::create_symlink("/etc/hostname", root / "outside.js");
-	}
-	~Files() {
-		std::error_code ignored;
-		fs::remove_all(root, ignored);
-	}
-	Files(const Files&) = delete;
-	Files& operator=(const Files&) = delete;
-	void put(const std::string& name, const std::string& text) const { std::ofstream(root / name) << text; }
-	[[nodiscard]] core::EnvSource env(std::map<std::string, std::string> extra = {}) const {
-		extra.try_emplace("CERNERE_WEB_ROOT", root.string());
-		extra.try_emplace("CERNERE_WEB_PORT", "1");
-		return [values = std::move(extra)](const std::string& key) { return values.contains(key) ? std::optional(values.at(key)) : std::nullopt; };
-	}
-};
+/** 口の設定。port は、待ち受けのときに別の番号を渡すので、何でもよい。 */
+core::EnvSource settings(std::map<std::string, std::string> extra = {}) {
+	extra.try_emplace("CERNERE_WEB_PORT", "1");
+	return [values = std::move(extra)](const std::string& key) { return values.contains(key) ? std::optional(values.at(key)) : std::nullopt; };
+}
 
 /** World と同じ依存で、ブラウザ向けの口も持つサーバ。 */
 struct Site {
-	Files files;
 	std::unique_ptr<app::WsServer> server;
 	unsigned short port = 0;
 	Site() {
@@ -59,7 +37,7 @@ struct Site {
 		server = std::make_unique<app::WsServer>(
 		    app::ServerDeps{w.config, w.db, w.redis, *w.sessions, *w.dispatcher, w.registry, w.projects, w.project_dispatcher, nullptr, &w.external, nullptr, w.chains.get()});
 		server->listen("127.0.0.1", 0);
-		port = server->listen_browser("127.0.0.1", 0, app::front::load_browser(files.env(), w.config));
+		port = server->listen_browser("127.0.0.1", 0, app::front::load_browser(settings(), w.config, app::screens::embedded_files()));
 		server->start();
 	}
 };
@@ -83,7 +61,15 @@ Answer ask(unsigned short port, http::verb verb, const std::string& target, cons
 	return parser.release();
 }
 
-const std::string self_only = "frame-ancestors 'self'; object-src 'none'; base-uri 'self'";
+const std::string rest = "; object-src 'none'; base-uri 'self'; default-src 'self'; img-src 'self' data: blob:; form-action 'self'";
+
+/** 画面の中身を、本人として求める。 */
+Answer part(unsigned short port, const std::string& path, const std::string& user, const std::string& form = {}, const std::string& proof = {}) {
+	std::vector<std::pair<std::string, std::string>> headers{{"Content-Type", "application/x-www-form-urlencoded"}};
+	if (!user.empty()) headers.emplace_back("Authorization", "Bearer " + world().token_for(user));
+	if (!proof.empty()) headers.emplace_back("X-Cernere-Action-Proof", proof);
+	return ask(port, http::verb::post, "/screen" + path, headers, form);
+}
 
 } // namespace
 
@@ -92,22 +78,50 @@ LAPILLI_TEST("browser: screens, unknown files, methods and headers") {
 	for (const std::string path : {"/", "/login", "/oidc/consent?request_id=1", "/composite/login?origin=https%3A%2F%2Fservice.example&state=a"}) {
 		const auto answer = ask(site.port, http::verb::get, path);
 		LAPILLI_CHECK_EQ(answer.result_int(), 200u);
-		LAPILLI_CHECK(answer.body().contains("<title>screens</title>"));
-		LAPILLI_CHECK_EQ(std::string(answer["Content-Security-Policy"]), self_only);
+		LAPILLI_CHECK(answer.body().contains(" - Cernere</title>"));
+		LAPILLI_CHECK_EQ(std::string(answer["Content-Security-Policy"]), std::string(path == "/" ? "frame-ancestors 'none'" : "frame-ancestors 'self'") + rest);
 		LAPILLI_CHECK_EQ(std::string(answer["X-Content-Type-Options"]), std::string("nosniff"));
-		LAPILLI_CHECK_EQ(std::string(answer["Cache-Control"]), std::string("no-cache"));
+		LAPILLI_CHECK_EQ(std::string(answer["Cache-Control"]), std::string("no-store"));
 		LAPILLI_CHECK(answer["Cross-Origin-Opener-Policy"].empty());
 	}
-	const auto script = ask(site.port, http::verb::get, "/assets/app-1234.js");
-	LAPILLI_CHECK_EQ(script.body(), std::string("export {}"));
-	LAPILLI_CHECK(std::string(script["Cache-Control"]).contains("immutable"));
-	for (const std::string path : {"/notes.md", "/.secret.js", "/outside.js", "/assets/none.js", "/%61", "/health", "/api/health"}) LAPILLI_CHECK_EQ(ask(site.port, http::verb::get, path).result_int(), 404u);
+	// 画面が指す script と CSS は、全部この口から取れる。
+	const auto page = ask(site.port, http::verb::get, "/login").body();
+	for (const std::string kind : {"/css/app.css", "/js/login.js"}) {
+		const auto end = page.find(kind), begin = page.rfind("/assets/", end);
+		LAPILLI_CHECK(end != std::string::npos);
+		const auto file = ask(site.port, http::verb::get, page.substr(begin, end - begin) + kind);
+		LAPILLI_CHECK(file.result_int() == 200 && std::string(file["Cache-Control"]).contains("immutable"));
+	}
+	LAPILLI_CHECK_EQ(ask(site.port, http::verb::get, "/favicon.svg").result_int(), 200u);
+	for (const std::string path : {"/.secret.js", "/assets/none.js", "/%61", "/health", "/api/health", "/nothing"}) LAPILLI_CHECK_EQ(ask(site.port, http::verb::get, path).result_int(), 404u);
 	for (const std::string path : {"/a%2Fb", "/x/../login", "//other"}) LAPILLI_CHECK_EQ(ask(site.port, http::verb::get, path).result_int(), 400u);
 	const auto posted = ask(site.port, http::verb::post, "/login", {}, "x");
 	LAPILLI_CHECK(posted.result_int() == 405 && posted["Allow"] == "GET, HEAD");
+	const auto fetched = ask(site.port, http::verb::get, "/screen/");
+	LAPILLI_CHECK(fetched.result_int() == 405 && fetched["Allow"] == "POST");
 	const auto head = ask(site.port, http::verb::head, "/login");
 	LAPILLI_CHECK(head.result_int() == 200 && head.body().empty());
 	LAPILLI_CHECK_EQ(ask(site.port, http::verb::get, "/api/auth/me", {}, "x").result_int(), 400u);
+}
+
+LAPILLI_TEST("browser: the inside of a screen needs the person, their role, and a proof") {
+	const Site site;
+	LAPILLI_CHECK_EQ(part(site.port, "/", "").result_int(), 401u);
+	LAPILLI_CHECK_EQ(part(site.port, "/login", alice).result_int(), 404u);
+	const auto own = part(site.port, "/profile", alice);
+	LAPILLI_CHECK(own.result_int() == 200 && own.body().contains("data-title=\"自分のデータ\""));
+	LAPILLI_CHECK_EQ(std::string(own["Cache-Control"]), std::string("no-store"));
+	// 画面が無い操作と、管理者だけの画面。
+	LAPILLI_CHECK_EQ(part(site.port, "/profile", alice, "do=unknown").result_int(), 400u);
+	const auto closed = part(site.port, "/admin/services", alice, "do=register&definition=%7B%7D");
+	LAPILLI_CHECK(closed.result_int() == 403 && !closed.body().contains("name=\"definition\""));
+	// 大事な操作は、証明が無ければ何もせずに求め、合わない証明は受けない。
+	const std::string everywhere = "do=revoke_all";
+	const auto unproven = part(site.port, "/devices", alice, everywhere);
+	LAPILLI_CHECK_EQ(unproven.result_int(), 428u);
+	LAPILLI_CHECK_EQ(Json::parse(unproven.body()).at("action").get<std::string>(), std::string("device_session.revoke_all"));
+	LAPILLI_CHECK(part(site.port, "/devices", alice, everywhere, "made-up").result_int() >= 400);
+	LAPILLI_CHECK_EQ(part(site.port, "/profile", alice).result_int(), 200u);
 }
 
 LAPILLI_TEST("browser: the public API answers as on the other listener") {
@@ -152,7 +166,7 @@ LAPILLI_TEST("browser: embedding origins come from the registered services, and 
 	{
 		const Site site;
 		LAPILLI_CHECK_EQ(std::string(ask(site.port, http::verb::get, "/composite/login")["Content-Security-Policy"]),
-		                 std::string("frame-ancestors 'self' https://service.example.test; object-src 'none'; base-uri 'self'"));
+		                 "frame-ancestors 'self' https://service.example.test" + rest);
 	}
 	w.db.query("ALTER TABLE managed_projects RENAME TO managed_projects_away");
 	{
@@ -210,23 +224,13 @@ LAPILLI_TEST("browser: many visitors at once, then a stop with a WebSocket still
 }
 
 LAPILLI_TEST("browser: settings that cannot work stop the start") {
-	const Files files;
 	auto& config = world().config;
-	const auto fails = [&](std::map<std::string, std::string> values) {
-		try {
-			app::front::load_browser(files.env(std::move(values)), config);
-		} catch (const core::ConfigError&) {
-			return true;
-		}
-		return false;
-	};
-	LAPILLI_CHECK(!fails({}));
-	LAPILLI_CHECK(fails({{"CERNERE_WEB_PORT", std::to_string(config.listen_port)}}));
-	LAPILLI_CHECK(fails({{"CERNERE_WEB_ROOT", (files.root / "none").string()}}));
-	LAPILLI_CHECK(fails({{"CERNERE_WEB_ROOT", (files.root / "assets").string()}}));
-	LAPILLI_CHECK(fails({{"CERNERE_OWNER_RECEIVER", "https://127.0.0.1:8443"}}));
-	LAPILLI_CHECK(app::front::load_browser([](const std::string&) { return std::optional<std::string>(); }, config) == nullptr);
-	LAPILLI_CHECK_THROWS_AS(app::front::load_browser([](const std::string& key) { return key == "CERNERE_WEB_ROOT" ? std::optional<std::string>("x") : std::nullopt; }, config), core::ConfigError);
+	const auto load = [&](const core::EnvSource& env) { return app::front::load_browser(env, config, app::screens::embedded_files()); };
+	LAPILLI_CHECK(load(settings()) != nullptr);
+	LAPILLI_CHECK_THROWS_AS(load(settings({{"CERNERE_WEB_PORT", std::to_string(config.listen_port)}})), core::ConfigError);
+	LAPILLI_CHECK_THROWS_AS(load(settings({{"CERNERE_OWNER_RECEIVER", "https://127.0.0.1:8443"}})), core::ConfigError);
+	LAPILLI_CHECK(load([](const std::string&) { return std::optional<std::string>(); }) == nullptr);
+	LAPILLI_CHECK_THROWS_AS(load([](const std::string& key) { return key == "CERNERE_OWNER_RECEIVER" ? std::optional<std::string>("x") : std::nullopt; }), core::ConfigError);
 }
 
 } // namespace cr::test

@@ -10,6 +10,7 @@
 #include <boost/asio/post.hpp>
 
 #include "app/auth_http.hpp"
+#include "app/oidc_keys.hpp"
 #include "core/client_ip.hpp"
 #include "core/log.hpp"
 #include "lapilli/text.hpp"
@@ -24,15 +25,23 @@ namespace {
 constexpr std::size_t max_target_bytes = 4096;
 constexpr auto policy_lifetime = 60s;
 
-Response page(int status, std::string body, std::string type = "text/plain; charset=utf-8", std::string policy = "frame-ancestors 'none'", std::string cache = "no-store") {
-	auto r = Response::text(status, std::move(body), std::move(type));
+bool header_missing(const Response& r, std::string_view name) {
+	return std::ranges::none_of(r.headers, [name](const auto& header) { return lapilli::text::ascii_iequals(header.first, name); });
+}
+
+/** どの応答にも付ける。Cross-Origin-Opener-Policy は付けない: 別の窓で開いたログインが、開いた側へ結果を返せなくなる。 */
+Response secured(Response r) {
 	r.headers.emplace_back("Strict-Transport-Security", "max-age=31536000");
 	r.headers.emplace_back("Referrer-Policy", "strict-origin-when-cross-origin");
 	r.headers.emplace_back("X-Content-Type-Options", "nosniff");
-	// Cross-Origin-Opener-Policy は付けない。別の窓で開いたログインが、開いた側へ結果を返せなくなる。
-	r.headers.emplace_back("Content-Security-Policy", std::move(policy));
-	r.headers.emplace_back("Cache-Control", std::move(cache));
+	if (header_missing(r, "Content-Security-Policy")) r.headers.emplace_back("Content-Security-Policy", "frame-ancestors 'none'");
 	return r;
+}
+
+Response refusal(int status, std::string body) {
+	auto r = Response::text(status, std::move(body), "text/plain; charset=utf-8");
+	r.headers.emplace_back("Cache-Control", "no-store");
+	return secured(std::move(r));
 }
 
 /** 覚えた CSP が古ければ読み直す。DB を待つ間は mutex を持たない (ほかの要求を止めない)。 */
@@ -49,13 +58,6 @@ std::string policy_for(const Browser& site, const ServerDeps& deps) {
 	site.policy = policy;
 	site.expires = std::chrono::steady_clock::now() + policy_lifetime;
 	return policy;
-}
-
-/** 名前に中身の印が付くファイルは変わらない。ほかは毎回確かめさせる。 */
-std::string cache_for(std::string_view path, bool fallback) {
-	if (!fallback && path == "/owner-config.js") return "no-store";
-	if (!fallback && path.starts_with("/assets/")) return "public, max-age=31536000, immutable";
-	return "no-cache";
 }
 
 } // namespace
@@ -104,43 +106,44 @@ void browser_request(const std::shared_ptr<const Browser>& site, const std::shar
 	// 本文を持たないはずの要求に本文が付いていたら、読み違えの元なので受けない。
 	const bool bodyless = method == "GET" || method == "HEAD" || method == "DELETE" || method == "OPTIONS";
 	if (!browser_target(request.target) || (bodyless && (!request.body.empty() || request.header("transfer-encoding")))) {
-		responder.send(page(400, "Bad request"));
+		responder.send(refusal(400, "Bad request"));
 		return;
 	}
 	// 死活の応答は、同じ機械の管理だけが使う。
 	if (path == "/api/health" || path == "/health" || (request.upgrade && path != "/auth" && path != "/auth/composite-ws" && path != "/ws/project")) {
-		responder.send(page(404, "Not found"));
+		responder.send(refusal(404, "Not found"));
 		return;
 	}
+	// 相手の IP は 1 つの正しい値だけを渡す。その値を信じるかは、経路の側が trusted_proxies と接続の相手で決める。
+	const auto forwarded = [](const auto& h) { return lapilli::text::ascii_iequals(h.first, "cf-connecting-ip"); };
+	const auto count = std::ranges::count_if(request.headers, forwarded);
+	if (count > 1 || (count == 1 && !core::normalize_ip(header_or_empty(request, "cf-connecting-ip")))) std::erase_if(request.headers, forwarded);
 	if (public_api(path)) {
-		// 相手の IP は 1 つの正しい値だけを渡す。その値を信じるかは、経路の側が trusted_proxies と接続の相手で決める。
-		const auto forwarded = [](const auto& h) { return lapilli::text::ascii_iequals(h.first, "cf-connecting-ip"); };
-		const auto count = std::ranges::count_if(request.headers, forwarded);
-		if (count > 1 || (count == 1 && !core::normalize_ip(header_or_empty(request, "cf-connecting-ip")))) std::erase_if(request.headers, forwarded);
 		handle_request(server, std::move(request), std::move(responder));
 		return;
 	}
-	if (method != "GET" && method != "HEAD") {
-		auto r = page(405, "Method not allowed");
-		r.headers.emplace_back("Allow", "GET, HEAD");
+	const bool part = screens::is_part(path);
+	if (part ? method != "POST" : method != "GET" && method != "HEAD") {
+		auto r = refusal(405, "Method not allowed");
+		r.headers.emplace_back("Allow", part ? "POST" : "GET, HEAD");
 		responder.send(std::move(r));
 		return;
 	}
-	boost::asio::post(server->pool(), [site, server, responder = std::move(responder), path] {
+	boost::asio::post(server->pool(), [site, server, part, responder = std::move(responder), request = std::make_shared<const Request>(std::move(request))] {
 		try {
-			const auto policy = policy_for(*site, server->deps);
-			auto found = site->files.find(path);
-			const bool fallback = found == site->files.end() && !path.contains('%') && !path.substr(path.rfind('/') + 1).contains('.');
-			if (fallback) found = site->files.find("/index.html");
-			if (found == site->files.end()) {
-				responder.send(page(404, "Not found", "text/plain; charset=utf-8", policy));
+			if (!part) {
+				responder.send(secured(site->screens.answer(*request, [&] { return policy_for(*site, server->deps); })));
 				return;
 			}
-			responder.send(page(200, found->second.data, found->second.type, policy, cache_for(path, fallback)));
+			static const OidcKeys disabled;
+			auto& deps = server->deps;
+			const screens::Desk::Services services{{deps.db, deps.sessions, deps.config, &deps.projects, &deps.registry, deps.external},
+			                                       deps.dispatcher, deps.registry, deps.oidc_keys != nullptr ? *deps.oidc_keys : disabled, deps.redis, site->owner_receiver};
+			responder.send(secured(screens::Site::part(services, *request, auth_context(deps.config, *request))));
 		} catch (const std::exception& error) {
 			// 埋め込んでよい相手が分からない間は、画面を出さない。
 			core::log::error(std::string("[browser] embedding policy unavailable: ") + error.what());
-			responder.send(page(503, "Login embedding policy is temporarily unavailable"));
+			responder.send(refusal(503, "Login embedding policy is temporarily unavailable"));
 		}
 	});
 }

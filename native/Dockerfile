@@ -12,6 +12,7 @@ WORKDIR /src
 COPY native/CMakeLists.txt native/
 COPY native/cmake native/cmake
 COPY native/src native/src
+COPY native/web native/web
 ARG CR_BUILD_JOBS=
 RUN cmake -S native -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
     && cmake --build /build ${CR_BUILD_JOBS:+-j "$CR_BUILD_JOBS"} --target cernere-server cernere-migrate cernere-admin \
