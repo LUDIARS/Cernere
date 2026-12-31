@@ -90,7 +90,6 @@ public:
 	Services services;
 
 private:
-	const front::Request& request_;
 	AuthRequestCtx context_;
 	lapilli::url::QueryList form_, address_;
 	std::string authorization_;
