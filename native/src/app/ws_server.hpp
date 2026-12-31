@@ -71,9 +71,10 @@ struct ServerDeps {
 	chain::Service* chains = nullptr;
 };
 
+namespace front { struct Browser; }
 class WsServer {
 public:
-	WsServer(ServerDeps deps, ServerLimits limits = {});
+	WsServer(ServerDeps deps, ServerLimits limits = {}, std::shared_ptr<const front::Browser> browser = {});
 	~WsServer();
 	WsServer(const WsServer&) = delete;
 	WsServer& operator=(const WsServer&) = delete;
