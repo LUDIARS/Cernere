@@ -126,6 +126,10 @@ Html permissions(const Json& view, const std::vector<std::string>* chosen = null
 Html signup_inputs(Desk& desk, const std::string& service, const Json& declared);
 /** signup_inputs の欄から送られた値。 */
 Json signup_values(const Desk& desk, const Json& declared);
+/** 組織の画面に足す「GLab の在籍」。その組織でないか、扱えない人なら空。 */
+Html glab_members(Desk& desk, const std::string& organization);
+/** 「GLab の在籍」の操作。別の操作なら false。 */
+bool act_on_glab(Desk& desk, const std::string& operation);
 
 extern const Page own_data_page, own_profile_page, permissions_page, devices_page, access_page, onboarding_page, organizations_page, services_page,
     review_page, consent_page, oidc_consent_page, concordia_page;

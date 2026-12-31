@@ -146,6 +146,16 @@ LAPILLI_TEST("サービスの権限: 許可したサービスが並び、利用�
 	device.wait("location.pathname === '/consent'");
 }
 
+namespace {
+
+/** 設定が指す組織。Concordia の本人の組織と、GLab の組織を兼ねる。 */
+void make_shared_organization(const std::string& creator) {
+	site().db.query("INSERT INTO organizations (id, name, slug, description, created_by) VALUES ($1, 'Owners', 'journey-owners', '', $2) ON CONFLICT (id) DO NOTHING",
+	                {env_or_empty("CR_JOURNEY_ORGANIZATION"), creator});
+}
+
+} // namespace
+
 LAPILLI_TEST("組織: 作り、さがして加え、役割を変え、外し、消せる") {
 	Device boss(site().browser, service_pages()), guest(site().browser, service_pages());
 	sign_up_admin(boss, "おさ 五郎");
@@ -177,6 +187,35 @@ LAPILLI_TEST("組織: 作り、さがして加え、役割を変え、外し、�
 	boss.press("組織を削除");
 	boss.wait("location.pathname === '/organizations' && !location.search");
 	LAPILLI_CHECK_EQ(one("SELECT slug FROM organizations WHERE slug = $1", {slug}), std::string("(none)"));
+}
+
+LAPILLI_TEST("組織: GLab の組織でだけ、入会と OB を記録でき、自分の区分は変えられない") {
+	Device boss(site().browser, service_pages()), guest(site().browser, service_pages());
+	const auto admin = sign_up_admin(boss, "かんり 十四");
+	const auto member = sign_up(guest, "せいと 十五");
+	const auto organization = env_or_empty("CR_JOURNEY_ORGANIZATION");
+	make_shared_organization(admin.id);
+	const std::string join = "INSERT INTO organization_members (organization_id, user_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING";
+	site().db.query(join, {organization, admin.id, "owner"});
+	site().db.query(join, {organization, member.id, "member"});
+	const auto press = [&](const std::string& operation) {
+		const auto button = "[...document.querySelectorAll('form')].filter(form => form.elements.userId?.value === " + Device::quoted(member.id) + ").map(form => form.querySelector('[value=" + operation + "]')).find(Boolean)";
+		boss.wait("!!" + button);
+		boss.run(button + ".click()");
+	};
+	const std::string status = "SELECT status FROM glab_memberships WHERE organization_id = $1 AND user_id = $2";
+	visit(boss, "/organizations?id=" + organization, "GLab の在籍と GitHub");
+	LAPILLI_CHECK(boss.shows("記録だけを行います") && !boss.shows("GitHub と照合する"));
+	LAPILLI_CHECK_EQ(boss.run("[...document.querySelectorAll('form')].filter(form => form.elements.userId?.value === " + Device::quoted(admin.id) + " && form.querySelector('button')).length"), 0);
+	press("glab-join");
+	boss.wait_text("入会を記録しました");
+	LAPILLI_CHECK_EQ(one(status, {organization, member.id}), std::string("student"));
+	press("glab-graduate");
+	boss.wait_text("OB にしました");
+	LAPILLI_CHECK_EQ(one(status, {organization, member.id}), std::string("alumni"));
+	boss.picture_of_screen("organization-glab");
+	visit(guest, "/organizations?id=" + organization, member.name);
+	LAPILLI_CHECK(!guest.shows("GLab の在籍と GitHub"));
 }
 
 LAPILLI_TEST("利用の許可: 申請を管理者が許可すると使え、止めるとログアウトになる") {
@@ -277,7 +316,7 @@ int become_owner(Device& device) {
 	auto& db = site().db;
 	db.query("INSERT INTO users (id, login, display_name, role, access_status) VALUES ($1, 'journey-owner', 'ほんにん 十三', 'admin', 'active') ON CONFLICT (id) DO NOTHING", {owner});
 	db.query("INSERT INTO users (id, login, display_name, role, access_status) VALUES ($1, $2, 'Issuer', 'admin', 'active')", {issuer, "journey-" + issuer});
-	db.query("INSERT INTO organizations (id, name, slug, description, created_by) VALUES ($1, 'Owners', 'journey-owners', '', $2) ON CONFLICT (id) DO NOTHING", {organization, owner});
+	make_shared_organization(owner);
 	db.query("INSERT INTO organization_members (organization_id, user_id, role) VALUES ($1, $2, 'owner') ON CONFLICT DO NOTHING", {organization, owner});
 	db.query("INSERT INTO registration_grants (id, purpose, subject_user_id, created_by_user_id, revoke_all_existing_passkeys, token_hash, expires_at, target_auth_epoch, issuer_auth_epoch, issuer_mfa_revision) "
 	         "SELECT $1, 'recover_user', u.id, a.id, true, $4, now() + interval '15 minutes', u.auth_epoch, a.auth_epoch, a.mfa_revision FROM users u, users a WHERE u.id = $2 AND a.id = $3",

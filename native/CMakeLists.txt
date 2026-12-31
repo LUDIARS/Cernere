@@ -202,6 +202,7 @@ add_library(cr_app STATIC
   src/app/screen_consent.cpp
   src/app/screen_desk.cpp
   src/app/screen_doors.cpp
+  src/app/screen_glab.cpp
   src/app/screen_organizations.cpp
   src/app/screens.cpp
   src/app/http_upgrade.cpp

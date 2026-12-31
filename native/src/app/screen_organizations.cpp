@@ -56,7 +56,7 @@ void act(Desk& desk, const std::string& operation) {
 	} else if (operation == "remove") {
 		desk.ask("member", "remove", Json{{"organizationId", id}, {"userId", user}});
 		desk.say("メンバーを外しました。");
-	} else if (operation != "search") {
+	} else if (operation != "search" && !act_on_glab(desk, operation)) {
 		unknown_operation();
 	}
 }
@@ -127,8 +127,8 @@ Html detail(Desk& desk, const std::string& id) {
 <button class="danger" name="do" value="delete" formnovalidate data-confirm="「{}」を削除しますか？ メンバーの所属も消え、元に戻せません。">組織を削除</button><button class="primary" name="do" value="update">保存</button></div></form></section>)",
 		              text(organization, "name"), text(organization, "description"), text(organization, "name"));
 	}
-	return html(R"(<p><a href="/organizations">組織の一覧へ</a></p><section class="panel"><h2>{}</h2><p class="note">{}</p>{}</section>{}{})", text(organization, "name"),
-	            text(organization, "description"), rows, rank >= manager_rank ? candidates(desk, present, rank) : Html(), manage);
+	return html(R"(<p><a href="/organizations">組織の一覧へ</a></p><section class="panel"><h2>{}</h2><p class="note">{}</p>{}</section>{}{}{})", text(organization, "name"),
+	            text(organization, "description"), rows, rank >= manager_rank ? candidates(desk, present, rank) : Html(), glab_members(desk, id), manage);
 }
 
 Html show(Desk& desk) {

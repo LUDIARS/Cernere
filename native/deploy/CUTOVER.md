@@ -9,7 +9,8 @@
 | | 切り替え後 |
 |---|---|
 | サーバ (`cernere`、8086) | `node --run start:server` → C++ 版のコンテナ (`cernere-container.sh serve`) |
-| 画面 (`cernere-frontend`、5173)、cloudflared | そのまま (Node で配る) |
+| 画面 (5173) | `cernere-frontend` (Node) → 同じ C++ 版のコンテナ。使う画面だけに減る ([無くなる画面](../../spec/feature/screens.md#移していない画面)) |
+| cloudflared | そのまま。行き先の `127.0.0.1:5173` も同じ |
 | Postgres / Redis | 同じものを同じ接続先で使う。データの移行は無い |
 | 鍵と設定 | 同じ名前・同じ値を Excubitor から渡す (§4) |
 | ログイン中の利用者、発行済みの token、パスキー | そのまま使える。つながっていた WebSocket は 1 度切れ、利用側がつなぎ直す |
@@ -87,7 +88,11 @@
    ```diff
    -    command: node --run start:server
    +    command: sh native/deploy/cernere-container.sh serve
+          env:
+   +      CERNERE_WEB_PORT: "5173"
    ```
+   画面の口が同じ 5173 なので、先に `cernere-frontend` を止める (止めないと、`cernere` は口を開けずに起動しない)。
+   画面だけを後から替えるなら、この日は `CERNERE_WEB_PORT` を足さず、`cernere-frontend` を動かしたままにする。
    `scripts/site/setup.mjs` は Node 版のビルドを続けたままにする (戻すときに使う)。
 4. 確かめる。1 つでもだめなら §3 で戻す。
    - `http://127.0.0.1:8086/health` と `https://cr.ai-run-do.com/`
@@ -98,7 +103,7 @@
 
 ## 3. 戻し方
 
-catalog の `command` を `node --run start:server` に戻して deploy する。それだけで、同じ DB と Redis のまま Node 版に戻る。
+catalog の `command` を `node --run start:server` に戻し、`CERNERE_WEB_PORT` を消して deploy し、`cernere-frontend` を起動する。それだけで、同じ DB と Redis のまま Node 版に戻る。
 
 - C++ 版が出したログインと token、書いたデータは Node 版でそのまま使える。DB の形はどちらの版も変えない。
 - DB の控えから戻すのは、データが壊れていたときだけ。戻すと控えの後の書き込みが消えるので、人が決める。
