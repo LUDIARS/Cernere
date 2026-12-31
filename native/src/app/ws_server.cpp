@@ -15,14 +15,14 @@
 #include <boost/system/error_code.hpp>
 #include <openssl/crypto.h>
 
-#include "app/http_routes.hpp"
+#include "app/browser.hpp"
 #include "app/ws_server_impl.hpp"
 
 namespace cr::app {
 
 namespace asio = boost::asio;
 
-WsServer::WsServer(ServerDeps deps, ServerLimits limits) : impl_(std::make_shared<Impl>(deps, limits)) {
+WsServer::WsServer(ServerDeps deps, ServerLimits limits, std::shared_ptr<const front::Browser> browser) : impl_(std::make_shared<Impl>(deps, limits)) {
 	lapilli::http::ServerOptions options;
 	options.threads = limits.io_threads;
 	options.ipv6_only = true; // "0.0.0.0" と "::" を同じポートで別々に待ち受ける
@@ -34,8 +34,11 @@ WsServer::WsServer(ServerDeps deps, ServerLimits limits) : impl_(std::make_share
 	options.limits.requests_per_connection = std::numeric_limits<std::size_t>::max();
 	// 受け口は Impl が持つので、経路からは weak で引く (Impl → 受け口 → 経路 → Impl の循環にしない)。
 	impl_->server = std::make_unique<lapilli::http::Server>(
-	    std::move(options), [weak = std::weak_ptr<Impl>(impl_)](lapilli::http::ServerRequest&& request, lapilli::http::Responder responder) {
-		    if (const auto impl = weak.lock()) front::handle_request(impl, std::move(request), std::move(responder));
+	    std::move(options), [weak = std::weak_ptr<Impl>(impl_), browser = std::move(browser)](lapilli::http::ServerRequest&& request, lapilli::http::Responder responder) {
+		    if (const auto impl = weak.lock()) {
+                if (browser) front::browser_request(browser, impl, std::move(request), std::move(responder));
+                else front::handle_request(impl, std::move(request), std::move(responder));
+            }
 	    });
 }
 

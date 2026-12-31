@@ -33,6 +33,7 @@
 #include "app/vob.hpp"
 #include "app/workload.hpp"
 #include "app/ws_server.hpp"
+#include "app/browser.hpp"
 #include "core/log.hpp"
 #include "core/time.hpp"
 #include "app/install_keys.hpp"
@@ -50,6 +51,8 @@ int check() {
 	try {
 		const auto env = core::process_env();
 		const app::Config config = app::startup_config(env);
+		const auto site = app::front::load_browser(env, config);
+		if (site) say("ok    browser: static manifest verified");
 		io::PgPoolOptions options;
 		options.max_connections = 1;
 		io::PgPool db(config.database_url, options);
@@ -133,8 +136,14 @@ int main(int argc, char** argv) {
 		app::register_signup_chain(chains, app::AuthDeps{db, sessions, config, &projects, &registry, &external});
 		chains.start();
 
-		app::WsServer server({config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, &oidc_keys, &external, &glab, &chains});
-		const auto port = static_cast<unsigned short>(config.listen_port);
+		const app::ServerDeps deps{config, db, redis, sessions, dispatcher, registry, projects, project_dispatcher, &oidc_keys, &external, &glab, &chains};
+        app::WsServer server(deps);
+        std::optional<app::WsServer> browser;
+        if (auto site = app::front::load_browser(env, config)) {
+            browser.emplace(deps, app::ServerLimits{}, site);
+            browser->listen("127.0.0.1", site->port);
+        }
+        const auto port = static_cast<unsigned short>(config.listen_port);
 		if (config.listen_hosts.empty()) {
 			server.listen("0.0.0.0", port);
 			try {
@@ -150,6 +159,7 @@ int main(int argc, char** argv) {
 			}
 		}
 		server.start();
+		if (browser) browser->start();
 		// workload の token の発行と確認だけを、別のポートの TLS で受ける。
 		std::optional<app::workload::WorkloadListener> workload;
 		if (config.workload_tls) {
