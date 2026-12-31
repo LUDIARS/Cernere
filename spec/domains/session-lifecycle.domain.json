@@ -12,18 +12,6 @@
     },
     {
       "pathPattern": "(^|/)native/tests/(?:app_session_registry_tests|live_redis_tests)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/(?:redis|redis-db)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/auth/auth-session\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/ws/session-registry\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/(?:redis-db|redis-session-expiry)\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"session-lifecycle\" domain: 常時接続セッションの状態と置き場。Redis の利用者の状態 (ustate) と TTL (7 日)、None→LoggedIn→SessionExpired の遷移、プロセス内のセッション表、session ID での再接続を持つ。接続の受け口とメッセージの分配は websocket-transport が持つ。",

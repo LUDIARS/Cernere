@@ -15,21 +15,6 @@
     },
     {
       "pathPattern": "(^|/)native/tests/(?:app_ws_inbox_tests|core_guest_slots_tests|core_ws_protocol_tests|live_ws_tests)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/(?:app|commands|error)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/http/listen-host\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/ws/(?:auth|events|guest|guest-limits|handler|protocol)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/http/(?:app-plain-listener|classify-error|listen-host)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/ws/guest-limits\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"websocket-transport\" domain: 常駐サーバの受け口。HTTP の経路の振り分けと応答、WebSocket の upgrade・接続・ping/pong (30s/10s)・ゲストの上限、module_request / module_response / error の分配を持つ。各モジュールの中身と、セッションの状態 (session-lifecycle) は持たない。",

@@ -1,6 +1,6 @@
 # PASETO 署名鍵 (project-token) の生成・設定
 
-「ログイン中ユーザ × ある project (Memoria Hub 等)」向けに発行する **project-token** を Ed25519 公開鍵署名 (PASETO v4) で署名するための鍵設定を扱う。実装は `server/src/auth/paseto.ts`、鍵生成は `scripts/generate-paseto-keypair.ts`、公開は `GET /.well-known/cernere-public-key` (`server/src/app.ts`)。背景は Cernere Issue #91。
+「ログイン中ユーザ × ある project (Memoria Hub 等)」向けに発行する **project-token** を Ed25519 公開鍵署名 (PASETO v4) で署名するための鍵設定を扱う。実装は `native/src/core/paseto.cpp`、鍵生成は `openssl`、公開は `GET /.well-known/cernere-public-key` (`native/src/app/http_routes.cpp`)。背景は Cernere Issue #91。
 
 ## なぜ PASETO (Ed25519) か
 
@@ -12,8 +12,6 @@ HS256 共有 secret 時代は「Hub が secret を持つ = Hub 漏洩で偽造�
 > 鍵が未設定なら PASETO は無効化され、project-token は旧 **HS256** 経路 (`JWT_SECRET` 署名) で発行される (`loadKeys()` が undefined を返し legacy mode)。移行期間中の互換動作。
 
 ## 設定キー
-
-`server/src/auth/paseto.ts` の `loadKeys()` が読むキー。`config.ts` ではなくこのモジュールが直接 `process.env` を読む。
 
 | キー | 必須 | 形式 | 用途 |
 |---|---|---|---|
@@ -29,7 +27,10 @@ HS256 共有 secret 時代は「Hub が secret を持つ = Hub 漏洩で偽造�
 ### 1. 鍵ペアを生成
 
 ```bash
-npx tsx scripts/generate-paseto-keypair.ts
+openssl genpkey -algorithm ed25519 -outform DER -out key.der
+echo "CERNERE_PASETO_SECRET_KEY=$(tail -c 32 key.der | base64)"
+echo "CERNERE_PASETO_PUBLIC_KEY=$(openssl pkey -in key.der -inform DER -pubout -outform DER | tail -c 32 | base64)"
+rm key.der
 ```
 
 出力例 (そのまま env / Excubitor Vault に貼れる形式):

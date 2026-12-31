@@ -94,8 +94,8 @@ jobs:
           psql "$CR_TEST_DATABASE_URL" -c 'CREATE DATABASE cernere_journey'
           sh native/tests/journeys.sh build
 
-  # コンテナを作り、Node 版との入れ替えを通しで動かす (native/deploy/CUTOVER.md)。
-  # main では、稽古に通った image だけを 90 日残す。本番の機械へはここから届ける。
+  # コンテナを作り、それだけで起動して画面を配れることを見る (native/deploy/CUTOVER.md)。
+  # main では、確かめた image だけを 90 日残す。本番の機械へはここから届ける。
   container:
     strategy:
       fail-fast: false
@@ -103,7 +103,7 @@ jobs:
         include:
           - { runner: ubuntu-24.04, arch: x64 }
           - { runner: ubuntu-24.04-arm, arch: arm64 }
-    name: container and cutover rehearsal (${{ matrix.arch }})
+    name: container (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     env:
       REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -111,12 +111,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: recursive
           ref: ${{ env.REVISION }}
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24.14.1'
 
       - name: Every setting the server reads is passed to the container
         run: sh native/deploy/check-env-names.sh
@@ -124,7 +119,7 @@ jobs:
       - name: Build the container
         run: docker build -f native/Dockerfile -t cernere-native --build-arg CERNERE_REVISION="$REVISION" .
 
-      # 書き出して読み込み直したものを稽古に使う。残すのは、確かめたものと同じファイルになる。
+      # 書き出して読み込み直したものをこの先で使う。残すのは、確かめたものと同じファイルになる。
       - name: Save, verify and load the container
         run: |
           sh native/deploy/save-image.sh cernere-native "$REVISION" native-image
@@ -134,16 +129,6 @@ jobs:
 
       - name: Serve the screens from the container alone
         run: sh native/deploy/check-screens.sh "$CERNERE_IMAGE"
-
-      # compile-check.yml と同じ手順。
-      - name: Build the Node version
-        run: |
-          (cd lib/vestigium && npm ci --ignore-scripts && npm run build)
-          (cd server && npm ci --include=dev --ignore-scripts && npm run build)
-          (cd frontend && npm ci && npm run build)
-
-      - name: Rehearse the cutover and the rollback
-        run: node native/deploy/rehearsal.mjs --node "$PWD"
 
       - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/main' || (matrix.arch == 'arm64' && github.event_name == 'pull_request')

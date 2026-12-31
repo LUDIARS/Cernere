@@ -11,30 +11,6 @@
       "pathPattern": "(^|/)native/tests/app_consent_tests\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)server/src/auth/(?:action-policy|action-proof|composite-delegation-policy|composite-delegation-store|composite-operation-permission|composite-session-redis|composite-session-store|composite-upload-record|composite-upload-store)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/consent/"
-    },
-    {
-      "pathPattern": "(^|/)server/src/http/(?:composite-delegation-handler|composite-upload-handler|composite-upload-issue|consent-handler)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/project/service-operation-policy\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/auth/(?:action-policy|action-policy-passkey-only|action-proof|composite-delegation-store|composite-session-redis|composite-session-store|composite-upload-store)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/consent/"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/http/(?:composite-delegation-handler|composite-upload-handler)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/project/service-operation-policy\\.[^/]+$"
-    },
-    {
       "pathPattern": "(^|/)spec/plan/2026-11-06-composite-consumer-cutover\\.md$"
     }
   ],

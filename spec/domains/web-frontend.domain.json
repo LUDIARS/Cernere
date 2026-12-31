@@ -5,9 +5,6 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "(^|/)frontend/"
-    },
-    {
       "pathPattern": "(^|/)native/src/app/(?:browser(?:_config)?|screens?(?:_[a-z]+)?)\\.[^/]+$"
     },
     {
@@ -18,12 +15,6 @@
     },
     {
       "pathPattern": "(^|/)native/tests/app_browser_tests\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/auth/frame-ancestors\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/frontend/"
     },
     {
       "pathPattern": "(^|/)site/assets/"

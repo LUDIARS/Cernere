@@ -1,5 +1,5 @@
 // Domain: signup-fields
-// Generated with signup_samples.mjs
+// Node 版で作った値。Node 版は消したので、直すときはここを直す。
 #pragma once
 inline constexpr char signup_samples[] = R"signup({
   "definition": {

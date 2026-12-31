@@ -5,15 +5,17 @@ Excubitor の `data-export` / `data-import` が呼ぶ Cernere 所有の手順。
 
 ## 入口と実体
 
-| 入口 (`excubitor.bootstrap.json`) | 実体 |
+| 入口 | 実体 |
 |---|---|
-| `scripts/site/export-data.mjs --output <絶対パス>` | `server/scripts/site-data/export-cli.ts` |
-| `scripts/site/import-data.mjs --input <絶対パス> --sha256 <64 桁 hex>` | `server/scripts/site-data/import-cli.ts` |
+| `cernere-admin export-data --output <絶対パス>` | `native/src/app/site_data*` |
+| `cernere-admin import-data --input <絶対パス> --sha256 <64 桁 hex>` | 同上 |
 
-入口は setup が入れた server の `tsx` を `node --import` ローダにして TypeScript を実行する (shell 無し)。
-server の依存が無ければ「setup を先に流す」と出して非 0 で止まる。
-`DATABASE_URL` は他の CLI と同じく注入済み env、無ければ Excubitor の secret agent (`cernere` の Vault 紐付け) から取る。
+`DATABASE_URL` は他の道具と同じく注入済み env、無ければ Excubitor の secret agent (`cernere` の Vault 紐付け) から取る。
 出力は分類済みのエラーコードと表名・件数だけで、DSN・password・行データは出さない。
+
+**Excubitor からはまだ呼べない。** `excubitor.bootstrap.json` の入口 (`scripts/site/*-data.mjs`) は、理由を出して止まる。
+`cernere-admin` はコンテナの中にあり、その中に pg_dump / pg_restore 17 も docker も無いため。どこで動かすかを決めるまでは、
+Linux で `cernere-admin` をビルドし、pg の道具がある機械で直に動かす。
 
 ## bundle 形式 (formatVersion 1)
 

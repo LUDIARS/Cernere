@@ -6,12 +6,6 @@
   "membership": [
     {
       "pathPattern": "(^|/)native/src/app/managed_relay\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/project/relay-service\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/project/relay-optout\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"message-relay\" domain: Cross-session/cross-device message relay: broadcast, per-user, and per-session targets, restricted to same-user sessions by default.",

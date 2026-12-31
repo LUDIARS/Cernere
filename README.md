@@ -38,88 +38,45 @@ Layer 4: リソース所有権・ロールチェック (403)
 
 | 分類 | 技術 |
 |------|------|
-| Web サーバー | TypeScript / uWebSockets.js |
-| データベース | PostgreSQL 17 (Drizzle ORM) |
-| セッション管理 | Redis 7 (ioredis / TTL 7 日) |
-| 認証 | GitHub OAuth / Google OAuth / パスワード (bcrypt) |
-| MFA | TOTP / SMS (AWS SNS) / Email (AWS SES) |
+| サーバーと画面 | C++23 (Boost.Beast / Lapilli / Portus)。画面も同じ実行ファイルが配る |
+| データベース | PostgreSQL 17 (libpq) |
+| セッション管理 | Redis 7 (TTL 7 日) |
+| 認証 | パスキー。GitHub / Google / Discord は連携だけ |
 | JWT | アクセストークン (60 分) / リフレッシュトークン (30 日) |
-| フロントエンド | React 19 / React Router 7 / TanStack Query / TypeScript / Vite |
 
 ## プロジェクト構成
 
 ```
-├── server/                # TypeScript バックエンド (uWebSockets.js)
-│   └── src/
-│       ├── index.ts       # エントリポイント
-│       ├── app.ts         # ルーティング + WebSocket
-│       ├── config.ts      # 環境変数設定
-│       ├── commands.ts    # WS コマンドディスパッチ
-│       ├── redis.ts       # Redis クライアント・セッション管理
-│       ├── auth/          # 認証 (JWT, OAuth, パスワード)
-│       ├── ws/            # WebSocket (セッション, ゲスト, リレー)
-│       └── db/            # Drizzle ORM スキーマ + 接続
-├── packages/
-│   ├── id-service/        # 汎用 Identity Service SDK
-│   ├── id-cache/          # Id Service 用キャッシュレイヤー
-│   ├── service-adapter/   # 外部サービス用 WebSocket 認証アダプタ
-│   └── env-cli/           # 他リポ向け互換 CLI
-├── frontend/              # React フロントエンド
+├── native/                # サーバと画面 (C++)。組み立て方は native/Dockerfile
+│   ├── src/               # core (部品) / io (Postgres・Redis) / app (サーバ本体と画面) / wire (サービス間の接続)
+│   ├── web/               # 画面の CSS と script。実行ファイルに入れる
+│   ├── tests/             # 試験。ブラウザの試験は tests/journeys.sh
+│   └── deploy/            # コンテナの起動と、入れ替えの手順
+├── packages/              # ほかのサービスが使う npm の SDK (使う側が離れたら消す)
 ├── migrations/            # SQL マイグレーション
-├── docs/                  # 設計ドキュメント
-├── spec/                  # セキュリティ仕様
-├── docker-compose.yaml           # 本番 + dev profile (DB 外部)
-└── docker-compose.standalone.yaml # All-in-One 用 (DB 内蔵)
+├── docs/ と spec/          # 設計と仕様
+└── site/                  # 公開のドキュメントサイト
 ```
 
-## セットアップ
-
-### 依存インストール
-
-clone 直後・`git worktree add` 直後は、まずルートで bootstrap を実行する:
+## 組み立てと起動
 
 ```bash
-npm run bootstrap
+docker build -f native/Dockerfile -t cernere-native .
+CERNERE_IMAGE=cernere-native sh native/deploy/cernere-container.sh check   # 設定を確かめる
+CERNERE_IMAGE=cernere-native sh native/deploy/cernere-container.sh serve
 ```
 
-`lib/vestigium` は git submodule で、 server が `file:../lib/vestigium` で参照している。
-submodule が空のまま `npm ci` すると解決に失敗し、 submodule を取得しただけでも
-vestigium の `prepare` が `npx tsc` を解決できずに失敗する。 bootstrap は
-「submodule 取得 → vestigium ビルド → ルート・server・frontend・bootstrap 対象 package を install」を
-正しい順序で実行する。
-
-依存を個別に入れ直す場合は bootstrap 後に:
-
-```bash
-cd server && npm install
-cd frontend && npm install
-```
-
-> パッケージマネージャは **npm に統一**している (lockfile は `package-lock.json` のみ)。
-> pnpm で install すると CI・Revisor と別のツリーになるため使わないこと。
-
-### 環境変数
-
-Cernere の秘密情報は Excubitor の共有 Vault / プロジェクト Vault に保存し、`cernere` の紐付けから起動プロセスへ注入します。`.env.example` は設定名の参考資料です。
-Cernere サーバは `.env` の生成・読み込みや外部 secret store への直接取得を行いません。必須値が不足すると変数名だけを示して起動を停止します。
-
-運用スクリプトは Excubitor が動いている PC で、そのまま実行できます。管理 endpoint の `EXCUBITOR_URL`（または明示 `EXCUBITOR_PORT`）を設定すると、secret-agent 経由で不足する環境変数を補います。既存値は保持し、`.env` は不要です。agent token の解決順序と対象 CLI は [運用手順](spec/setup/vault-secrets.md#運用スクリプトの環境補完) を参照してください。
-
-## 起動方法
-
-Excubitor のサービス操作で `cernere` と `cernere-frontend` を起動します。定義は `excubitor.catalog.yaml`、PostgreSQL / Redis は既存インフラを利用します。
-`dev` / `dev:server` / `dev:front` は注入済み環境向けの内部コマンドです。`env:gen` や `dotenv-cli` を起動前に呼びません。
+本番では Excubitor が `cernere` を起動します。定義は `excubitor.catalog.yaml`、PostgreSQL / Redis は既存インフラを利用します。
+秘密情報は Excubitor の Vault から起動のときに渡します。`.env` は読みません (`.env.example` は設定名の参考)。必須値が不足すると変数名だけを示して止まります。
 
 - [起動設定](spec/setup/server-bootstrap.md)
-- [Vault の保存・紐付けと project secret CLI](spec/setup/vault-secrets.md)
-- [OAuth・署名鍵等の設定一覧](spec/setup/config-reference.md)
-
-`packages/env-cli`、`dotenv-cli` と互換 `env:*` コマンドは他リポの利用のために保持しています。利用時は対象リポ自身の設定を使います。Cernere 固有の `env-cli.config.ts` は廃止しました。
-従来の compose ファイルも互換資産として残しますが、自動の secret 取得元ではありません。
+- [Vault の保存・紐付け](spec/setup/vault-secrets.md)
+- [設定の一覧](spec/setup/config-reference.md)
+- [画面](spec/feature/screens.md)
 
 ## API
 
-> **セキュリティモデル**: 公開エンドポイントは **認証 (`/auth`)** のみです。セッションの確立（WebSocket アップグレード）および現在の状態確認はすべて `/auth` で行われます。データの参照・変更を含む操作は WebSocket セッション経由で実行されます。エンドポイントの詳細は `server/src/app.ts` を参照してください。
+> **セキュリティモデル**: 公開エンドポイントは **認証 (`/auth`)** のみです。セッションの確立（WebSocket アップグレード）および現在の状態確認はすべて `/auth` で行われます。データの参照・変更を含む操作は WebSocket セッション経由で実行されます。エンドポイントの詳細は `native/src/app/http_routes.cpp` を参照してください。
 
 ## WebSocket
 

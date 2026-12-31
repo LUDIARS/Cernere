@@ -8,18 +8,6 @@
       "pathPattern": "(^|/)native/src/app/(?:enterprise_admin|enterprise_policy|enterprise_session)\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)server/src/enterprise/"
-    },
-    {
-      "pathPattern": "(^|/)server/src/lib/(?:authentication-evidence|authentication-freshness)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/auth/(?:enterprise-assertion|enterprise-authentication)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/enterprise/"
-    },
-    {
       "pathPattern": "(^|/)migrations/048_enterprise_cloudflare"
     }
   ],

@@ -3,20 +3,7 @@
   "description": "Edge/gateway-issued identity assertion path (Cloudflare Access bypass): edge JWKS verification, edge identities, and project edge bindings/offboarding.",
   "presetRules": [],
   "templateRules": [],
-  "membership": [
-    {
-      "pathPattern": "(^|/)server/src/auth/(?:edge-assertion|edge-identity|edge-jwks)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/project/(?:edge-bindings|edge-offboarding)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/auth/(?:edge-assertion-verify|edge-identity|edge-jwks)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/project/edge-bindings-input\\.[^/]+$"
-    }
-  ],
+  "membership": [],
   "cardTemplate": "Summarise the \"edge-authentication\" domain: Edge/gateway-issued identity assertion path (Cloudflare Access bypass): edge JWKS verification, edge identities, and project edge bindings/offboarding.",
   "specRefs": [
     "1.4 脅威モデルと対策",
