@@ -98,6 +98,7 @@ const std::set<std::string> actions{
     "managed_project.delete",
     "managed_project.update_schema",
     "managed_project.rotate_secret",
+    "service_connect.relink",
     "oidc_client.rotate_secret",
     "oidc_client.update_redirect_uris",
     "oidc_client.disable",

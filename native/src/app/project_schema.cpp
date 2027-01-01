@@ -9,6 +9,7 @@
 #include "app/auth_code.hpp"
 #include "app/command_util.hpp"
 #include "app/input_uuid.hpp"
+#include "app/service_connect.hpp"
 #include "app/signup_fields.hpp"
 #include "core/time.hpp"
 #include "lapilli/text.hpp"
@@ -82,7 +83,8 @@ namespace {
 const char *const admin_fields[] = {"data_sharing",      "identity_claims", "service_scopes",
                                     "profile_access",    "onsite_mfa",      "consent_mode",
                                     "composite_origins", "hub_url",         "service_operations",
-                                    "session_operations"};
+                                    "session_operations",
+                                    "connected_host"};
 const Json &get(const Json &j, std::string_view key) {
 	static const Json nil = nullptr;
 	auto it = j.find(std::string(key));
@@ -224,6 +226,8 @@ void check_admin(Json &d, const Json &columns) {
 		auto mode = str(d, "consent_mode");
 		valid(mode == "off" || mode == "warn" || mode == "enforce", "consent_mode");
 	}
+	if (d.contains("connected_host"))
+		valid(connect::is_domain(str(d, "connected_host")), "connected_host");
 	if (d.contains("composite_origins"))
 		strings(d.at("composite_origins"), "composite_origins", 100);
 }

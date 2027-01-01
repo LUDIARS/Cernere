@@ -5,6 +5,7 @@
 #include "app/identity.hpp"
 #include "app/logging.hpp"
 #include "app/service.hpp"
+#include "app/service_connect.hpp"
 #include "app/federation_http.hpp"
 #include "app/device.hpp"
 #include "app/consent_flow.hpp"
@@ -915,6 +916,8 @@ HttpReply handle_auth_route(AuthDeps& deps, const std::string& action, const std
 	if (action == "unlink") return unlink_provider(deps, parse_body(body), auth_header, ctx);
 	if (action == "exchange") return service::exchange(deps, parse_body(body), auth_header);
 	if (action == "composite-session-code") return service::session_code(deps, parse_body(body), auth_header);
+	if (action == "service-connect/about") return connect::about(deps);
+	if (action == "service-connect/redeem") return connect::redeem(deps, parse_body(body), ctx);
 	if (action.starts_with("service/")) return service::authority(deps, action.substr(8), body, auth_header);
 	if (action.starts_with("venue/")) return venue_route(deps, action.substr(6), body, auth_header, ctx);
 	if (action.starts_with("kiosk/")) return kiosk_route(deps, action.substr(6), body, auth_header, ctx);

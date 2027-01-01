@@ -85,6 +85,8 @@ struct Config {
 	// SES only. A sender must be configured explicitly. Portus resolves credentials on demand.
 	/** CERNERE_PUBLIC_URL (末尾の / なし)。外から見えるこのサーバの URL。 */
 	std::string public_url = "http://localhost:8080";
+	/** ログインのときに自動でつなぐサービスの親ドメイン (CERNERE_CONNECT_DOMAIN。既定は FRONTEND_URL の 1 つ上)。空なら、つながない。 */
+	std::string connect_domain;
 	/** OIDC の iss と discovery の基準 (既定は public_url)。 */
 	std::string oidc_issuer = "http://localhost:8080";
 	/** CERNERE_OIDC_* の鍵。秘密鍵が無ければ DB の鍵を使う (app/oidc_keys)。 */

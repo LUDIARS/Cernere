@@ -65,6 +65,7 @@ Cernere の画面は、C++ のサーバ自身が組み立てて配る。Node も
 | ログインした人 | `/devices`、`/onboarding`、`/profile`、`/access` | 端末とログイン、はじめの設定、名前とプロフィール、利用の申請 |
 | 管理者 | `/admin/services` | サービスの登録と、トークンの発行、作り直し、停止 |
 | 管理者 | `/admin/access` | 利用者の審査と、回復リンク |
+| 管理者 | `/connect` | [サービスの自動接続](../interface/service-connect.md)。サービスから来たときだけ開く |
 | サービスから来た人 | `/consent`、`/oidc/consent` | 権限の確認 |
 | 設定で決めた本人 | `/settings/concordia-approval` | [Concordia の初回設定](../../native/deploy/CONCORDIA_BIND.md) |
 

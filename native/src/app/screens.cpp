@@ -48,7 +48,7 @@ Response plain(int status, std::string_view body) {
 }
 
 const std::array pages{&own_data_page, &own_profile_page, &permissions_page, &devices_page, &access_page, &onboarding_page,
-                       &organizations_page, &services_page, &review_page, &consent_page, &oidc_consent_page, &concordia_page};
+                       &organizations_page, &services_page, &review_page, &consent_page, &oidc_consent_page, &concordia_page, &connect_page};
 /** 前の版の名前。通知メール、ほかのサービスのリンク、人のブックマークが指している。 */
 constexpr auto old_names = std::to_array<std::pair<std::string_view, std::string_view>>({
     {"/security", "/devices"}, {"/passkeys/register", "/devices"}, {"/account-recovery", "/admin/access"}, {"/continue", "/login"},

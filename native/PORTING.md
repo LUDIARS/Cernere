@@ -134,6 +134,7 @@ hiredis・uWebSockets・ORM・CBOR / WebAuthn のライブラリは入れない 
 | `passkey:*`・`action-auth:challenge:*`・`action-proof:*`・`recovery-ceremony:*`・`device_challenge:*`・`composite:device:proof:*` | SET EX、GETDEL、DEL、SET KEEPTTL、EVAL | 3 |
 | `oauthlink:*`・`googleoidc:*` (`edge:identity:*` は使わない、§4) | SET EX、GET、GETDEL、DEL | 3 (済) |
 | `enterprise-session:*` | SET EX、GET、GETDEL、DEL | 4 (済) |
+| `service-connect:*`・`operator-session:*` | SET EX、GET、GETDEL、DEL | C++ 版だけ ([自動接続](../spec/interface/service-connect.md)) |
 | `federation:join:*` | SET PX (NX)、GET、GETDEL、DEL、EVAL | 3 済 |
 | `mcp:oauth:*` | SET EX、GET、DEL、GETDEL | 3 (済) |
 | `project_data:{user}:{project}` | GET、SET EX 300、DEL、SCAN MATCH + 複数 DEL | 2 |

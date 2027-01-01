@@ -83,6 +83,8 @@ constexpr auto routes = std::to_array<RouteView>({
     {"POST", "/api/auth/venue-registration/start", "venue/start"},
     {"POST", "/api/auth/venue-registration/attestations", "venue/attestations"},
     {"GET", "/api/admin/projects/schema-export", "admin/schema-export"},
+    {"GET", "/api/auth/service-connect/about", "service-connect/about"},
+    {"POST", "/api/auth/service-connect/redeem", "service-connect/redeem"},
     {"GET", "/api/auth/composite/allowed-origins", "public/composite-origins"},
     {"GET", "/api/admin/onsite-kiosks", "kiosk/list"},
     {"POST", "/api/admin/onsite-kiosks", "kiosk/register"},

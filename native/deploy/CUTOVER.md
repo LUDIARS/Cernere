@@ -123,6 +123,7 @@ catalog の `command` を `node --run start:server` に戻し、`CERNERE_WEB_POR
 | workload | `CERNERE_TLS_CERT_FILE` `CERNERE_TLS_KEY_FILE` `CERNERE_WORKLOAD_TLS_PORT` | 3 つとも無ければ待ち受けない。一部だけなら起動しない |
 | サービス間の接続 | `CERNERE_SERVICE_LINK_KEY` `CERNERE_SERVICE_LINK_PORT` `CERNERE_SERVICE_LINK_HOST` | 受け口を開かない。Node 版には無い |
 | 画面とブラウザ向けの口 | `CERNERE_WEB_PORT` `CERNERE_OWNER_RECEIVER` | 口を開かない (画面は今までどおり Node 版の配信が出す)。画面は実行ファイルに入っているので、ほかに置くファイルは無い。[画面の一覧と、無くなる画面](../../spec/feature/screens.md) |
+| サービスの自動接続 | `CERNERE_CONNECT_DOMAIN` | `FRONTEND_URL` の 1 つ上のドメインの下のサービスを、管理者のログインでつなぐ。[約束](../../spec/interface/service-connect.md) |
 | [Concordia 初回設定の本人認可](CONCORDIA_BIND.md) | `CERNERE_EX_SETTINGS_OWNER_ID` `CERNERE_EX_SETTINGS_ORG_ID` `CERNERE_EX_SETTINGS_PIN` | 全て無ければ無効。一部だけなら起動拒否 |
 | 切り替えで足す | `CERNERE_IMAGE` | 起動しない |
 
