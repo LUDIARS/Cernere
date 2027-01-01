@@ -47,7 +47,7 @@ Response plain(int status, std::string_view body) {
 	return res;
 }
 
-const std::array pages{&own_data_page, &own_profile_page, &permissions_page, &devices_page, &access_page, &onboarding_page,
+const std::array pages{&own_data_page, &own_profile_page, &permissions_page, &devices_page, &logins_page, &access_page, &onboarding_page,
                        &organizations_page, &services_page, &review_page, &consent_page, &oidc_consent_page, &concordia_page, &connect_page};
 /** 前の版の名前。通知メール、ほかのサービスのリンク、人のブックマークが指している。 */
 constexpr auto old_names = std::to_array<std::pair<std::string_view, std::string_view>>({
@@ -67,7 +67,7 @@ Html menu(const Visitor& person, const Page& current) {
 		}
 		return out;
 	};
-	const Html general = person.approved ? row({&own_data_page, &permissions_page, &organizations_page, &devices_page}) : row({&access_page, &own_profile_page, &devices_page});
+	const Html general = person.approved ? row({&own_data_page, &permissions_page, &organizations_page, &devices_page, &logins_page}) : row({&access_page, &own_profile_page, &devices_page, &logins_page});
 	const Html admin = person.admin && person.approved ? html(R"(<nav class="admin" aria-label="管理者"><span>管理者</span>{}</nav>)", row({&services_page, &review_page})) : Html();
 	return html(R"(<header class="bar"><a class="brand" href="/">Cernere</a><nav aria-label="メニュー">{}</nav><div class="who"><span>{}</span><button type="button" data-sign-out>ログアウト</button></div>{}</header>)", general,
 	            person.name, admin);

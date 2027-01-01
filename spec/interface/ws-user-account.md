@@ -176,10 +176,11 @@ login か表示名の一部で利用者を探す。組織へ人を足すとき�
 自分のアカウントに起きた、ログインや回復などの出来事を読む。口は `security_event.list`、認可は本人、proof は不要、
 副作用は無く、使う相手は `browser`。
 
-- 要求: なし。
-- 応答: `events` に `{ id, kind, severity, detail, createdAt }` の配列。新しい順に 50 件まで。続きを読む方法は無い。
+- 要求: どちらも省略できる。`only` は `"login"` だけで、ログイン (`session.new` と、回復が済んで入った `recovery.completed`) に絞る。
+  `before` は出来事の `id` で、それより古い物を返す。自分の出来事でない `id` なら空。
+- 応答: `events` に `{ id, kind, severity, detail, createdAt }` の配列。新しい順に 50 件まで。`more` は、もっと古い物があるか。
   `severity` は `normal`、`high`、`critical` のどれか。
-- ケース: 出来事が 2 件 → 新しい方が先。
+- ケース: 出来事が 2 件 → 新しい方が先。`only` が別の値 → 400「only must be login」。`before` が UUID でない → 400「before must be an event id」。
 
 ## user_access
 

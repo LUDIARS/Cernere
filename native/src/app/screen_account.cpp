@@ -1,6 +1,6 @@
 // Domain: web-frontend
 // @spec 画面の配信 / 4. 画面の一覧
-// 本人の画面: 自分のデータ、サービスの権限、端末とログイン、利用の許可、はじめの設定。
+// 本人の画面: 自分のデータ、サービスの権限、端末とログイン、ログイン履歴、利用の許可、はじめの設定。
 #include <algorithm>
 #include <array>
 #include <map>
@@ -263,6 +263,28 @@ Html show_devices(Desk& desk) {
 	            passkeys, passkeys.empty() ? "" : desk.member().id, pairing_panel(), recovery_panel(desk), sessions);
 }
 
+// ── ログイン履歴 ──
+
+void act_on_logins(Desk&, const std::string&) { unknown_operation(); }
+
+Html show_logins(Desk& desk) {
+	const auto before = desk.at("before");
+	Json asked{{"only", "login"}};
+	if (!before.empty()) asked["before"] = before;
+	const Json found = desk.ask("security_event", "list", asked);
+	Html rows;
+	for (const auto& event : found.at("events")) {
+		const auto device = text(event.at("detail"), "device");
+		rows += html(R"(<li><strong>{}</strong>{}<span class="note">{}</span></li>)", device.empty() || device == "Unknown device" ? "端末不明" : device,
+		             text(event, "kind") == "recovery.completed" ? html(R"( <span class="badge blue">回復</span>)") : Html(), when(text(event, "createdAt")));
+	}
+	const Html newest = before.empty() ? Html() : html(R"(<a class="button" href="/login-history">最新に戻る</a>)");
+	const Html older = truth(found, "more") ? html(R"(<a class="button" href="{}">前の記録を見る</a>)", Link("/login-history?before=" + text(found.at("events").back(), "id"))) : Html();
+	return html(R"(<section class="panel"><p class="note">パスキーでログインするたびに残ります。ログインしたままで開き直したときと、はじめて登録したときは残りません。心当たりのないログインがあれば、<a href="/devices">端末とログイン</a>で端末をログアウトさせ、覚えのないパスキーを削除してください。</p>{}{}</section>)",
+	            rows.empty() ? html(R"(<p>{}</p>)", before.empty() ? "ログインの記録はまだありません。" : "これより前の記録はありません。") : html(R"(<ul class="log">{}</ul>)", rows),
+	            newest.empty() && older.empty() ? Html() : html(R"(<div class="actions">{}{}</div>)", newest, older));
+}
+
 // ── 利用の許可 ──
 
 void act_on_access(Desk& desk, const std::string& operation) {
@@ -309,6 +331,7 @@ const Page own_data_page{"/", "自分のデータ", Page::For::member, false, fa
 const Page own_profile_page{"/profile", "自分のデータ", Page::For::member, true, false, false, show_own_profile, act_on_own_data};
 const Page permissions_page{"/data-optout", "サービスの権限", Page::For::member, false, false, false, show_permissions, act_on_permissions};
 const Page devices_page{"/devices", "端末とログイン", Page::For::member, true, false, false, show_devices, act_on_devices};
+const Page logins_page{"/login-history", "ログイン履歴", Page::For::member, true, false, false, show_logins, act_on_logins};
 const Page access_page{"/access", "利用の許可", Page::For::member, true, false, true, show_access, act_on_access};
 const Page onboarding_page{"/onboarding", "はじめの設定", Page::For::member, true, false, true, show_onboarding, act_on_onboarding};
 

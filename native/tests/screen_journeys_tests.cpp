@@ -280,6 +280,33 @@ LAPILLI_TEST("ログインしていない人が OIDC から来ると、ログイ
 	LAPILLI_CHECK(!returned(device, "code").empty() && returned(device, "state") == "late");
 }
 
+LAPILLI_TEST("ログイン履歴: ログインするたびに、時刻と端末が残り、メニューから見られる") {
+	Device device(site().browser, service_pages());
+	const auto person = sign_up(device, "りれき 十三");
+	visit(device, "/login-history", "ログインの記録はまだありません");
+	const std::string entries = "document.querySelectorAll('.log li').length";
+	for (int times = 1; times <= 2; ++times) {
+		sign_out(device);
+		sign_in(device);
+		visit(device, "/", "データを登録しているサービス");
+		device.press("ログイン履歴");
+		device.wait("location.pathname === '/login-history' && " + entries + " === " + std::to_string(times));
+	}
+	LAPILLI_CHECK(device.shows("Chrome"));
+	LAPILLI_CHECK_EQ(device.run("document.querySelector('.log time').textContent.startsWith(String(new Date().getFullYear()))").get<bool>(), true);
+	// 長く使った人の見え方。端末の名前は、ログインのときに残す物と同じ形。
+	site().db.query("INSERT INTO security_events(id,user_id,kind,severity,detail,created_at) SELECT gen_random_uuid(),$1,CASE WHEN n=5 THEN 'recovery.completed' ELSE 'session.new' END,'normal',"
+	                "jsonb_build_object('device',(ARRAY['Chrome / Windows','Safari / iPhone','Chrome / Android','Unknown device'])[1+n%4]),now()-n*interval '19 hours' FROM generate_series(1,60) n",
+	                {person.id});
+	visit(device, "/login-history", "前の記録を見る");
+	device.picture_of_screen("general-login-history");
+	device.picture_of_screen("general-login-history-phone", 390);
+	device.press("前の記録を見る");
+	device.wait(entries + " === 12");
+	device.press("最新に戻る");
+	device.wait(entries + " === 50");
+}
+
 LAPILLI_TEST("使わなくなったアドレスは、今の画面へ移るか、無いことを伝える") {
 	Device device(site().browser, service_pages());
 	sign_up(device, "ふるい 十二");

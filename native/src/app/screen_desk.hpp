@@ -130,7 +130,7 @@ Html glab_members(Desk& desk, const std::string& organization);
 /** 「GLab の在籍」の操作。別の操作なら false。 */
 bool act_on_glab(Desk& desk, const std::string& operation);
 
-extern const Page own_data_page, own_profile_page, permissions_page, devices_page, access_page, onboarding_page, organizations_page, services_page,
+extern const Page own_data_page, own_profile_page, permissions_page, devices_page, logins_page, access_page, onboarding_page, organizations_page, services_page,
     review_page, consent_page, oidc_consent_page, concordia_page, connect_page;
 
 } // namespace cr::app::screens

@@ -2,6 +2,8 @@
 // @implements SPEC-DEVICE-REVOCATION
 // @implements SPEC-HQ-TEST-ACCOUNT-DELETION
 // @spec 認証フロー一覧 / 利用許可 (許可制 案 A、2026-10-15)
+#include <algorithm>
+
 #include "app/enterprise_admin.hpp"
 #include "app/service_connect.hpp"
 #include "app/mcp.hpp"
@@ -252,19 +254,33 @@ Json user_get_profile(CommandContext& ctx, const Json& p) {
 
 // ── security_event ───────────────────────────────────────────
 
-Json security_event_list(CommandContext& ctx, const Json&) {
+/** 新しい順に 50 件。only は "login" (ログインだけ)、before は続きを読むときの、最後に読んだ出来事の id。 */
+Json security_event_list(CommandContext& ctx, const Json& p) {
+	constexpr std::size_t page = 50;
+	const Json *only = cmd::field(p, "only"), *before = cmd::field(p, "before");
+	if (only != nullptr && *only != "login") throw AppError(400, "only must be login");
+	if (before != nullptr && !(before->is_string() && is_input_uuid(before->get<std::string>()))) throw AppError(400, "before must be an event id");
+	std::vector<std::optional<std::string>> values{ctx.user_id};
+	std::string narrowed;
+	// 回復が済むと、その端末はそのままログインする。
+	if (only != nullptr) narrowed += " AND kind IN ('session.new', 'recovery.completed')";
+	if (before != nullptr) {
+		narrowed += " AND (created_at, id) < (SELECT created_at, id FROM security_events WHERE id = $2 AND user_id = $1)";
+		values.emplace_back(before->get<std::string>());
+	}
 	const auto rows = ctx.db.query("SELECT id::text AS id, kind, severity, detail::text AS detail, " + iso("created_at") +
-	                                   " AS created_at FROM security_events WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50",
-	                               {ctx.user_id});
+	                                   " AS created_at FROM security_events WHERE user_id = $1" + narrowed +
+	                                   " ORDER BY security_events.created_at DESC, security_events.id DESC LIMIT " + std::to_string(page + 1),
+	                               values);
 	Json events = Json::array();
-	for (std::size_t i = 0; i < rows.size(); ++i) {
+	for (std::size_t i = 0; i < std::min(rows.size(), page); ++i) {
 		events.push_back(Json{{"id", rows.at(i, "id").value_or("")},
 		                      {"kind", rows.at(i, "kind").value_or("")},
 		                      {"severity", rows.at(i, "severity").value_or("")},
 		                      {"detail", parse_jsonb(rows.at(i, "detail"))},
 		                      {"createdAt", rows.at(i, "created_at").value_or("")}});
 	}
-	return Json{{"events", std::move(events)}};
+	return Json{{"events", std::move(events)}, {"more", rows.size() > page}};
 }
 
 // ── user_access ──────────────────────────────────────────────
