@@ -63,7 +63,7 @@ Cernere の画面は、C++ のサーバ自身が組み立てて配る。Node も
 | 許可された人 | `/data-optout` | サービスの権限と、データの停止 |
 | 許可された人 | `/organizations` | 組織 (一覧、メンバー、役割)。GLab の組織では[在籍と GitHub](glab-membership-github.md) も |
 | ログインした人 | `/devices`、`/onboarding`、`/profile`、`/access` | 端末とログイン、はじめの設定、名前とプロフィール、利用の申請 |
-| ログインした人 | `/login-history` | ログイン履歴。自分がログインした時刻と端末を、新しい順に 50 件ずつ |
+| ログインした人 | `/login-history` | ログイン履歴。自分がログインした時刻、端末、接続元の IP アドレスを、新しい順に 50 件ずつ |
 | 管理者 | `/admin/services` | サービスの登録と、トークンの発行、作り直し、停止 |
 | 管理者 | `/admin/access` | 利用者の審査と、回復リンク |
 | 管理者 | `/connect` | [サービスの自動接続](../interface/service-connect.md)。サービスから来たときだけ開く |

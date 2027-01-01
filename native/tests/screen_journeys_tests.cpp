@@ -280,7 +280,9 @@ LAPILLI_TEST("ログインしていない人が OIDC から来ると、ログイ
 	LAPILLI_CHECK(!returned(device, "code").empty() && returned(device, "state") == "late");
 }
 
-LAPILLI_TEST("ログイン履歴: ログインするたびに、時刻と端末が残り、メニューから見られる") {
+LAPILLI_TEST("ログイン履歴: ログインするたびに、時刻と端末と接続元が残り、メニューから見られる") {
+	const std::string address = "198.51.100.23";
+	site().browser.added_by_proxy = {{"CF-Connecting-IP", address}};
 	Device device(site().browser, service_pages());
 	const auto person = sign_up(device, "りれき 十三");
 	visit(device, "/login-history", "ログインの記録はまだありません");
@@ -292,10 +294,11 @@ LAPILLI_TEST("ログイン履歴: ログインするたびに、時刻と端末�
 		device.press("ログイン履歴");
 		device.wait("location.pathname === '/login-history' && " + entries + " === " + std::to_string(times));
 	}
-	LAPILLI_CHECK(device.shows("Chrome"));
+	LAPILLI_CHECK(device.shows("Chrome") && device.shows("IP: " + address));
 	LAPILLI_CHECK_EQ(device.run("document.querySelector('.log time').textContent.startsWith(String(new Date().getFullYear()))").get<bool>(), true);
 	// 長く使った人の見え方。端末の名前は、ログインのときに残す物と同じ形。
-	site().db.query("INSERT INTO security_events(id,user_id,kind,severity,detail,created_at) SELECT gen_random_uuid(),$1,CASE WHEN n=5 THEN 'recovery.completed' ELSE 'session.new' END,'normal',"
+	site().db.query("INSERT INTO security_events(id,user_id,kind,severity,ip,detail,created_at) SELECT gen_random_uuid(),$1,CASE WHEN n=5 THEN 'recovery.completed' ELSE 'session.new' END,'normal',"
+	                "CASE WHEN n>9 THEN NULL WHEN n%3=0 THEN '2001:db8:85a3:1234:5678:8a2e:370:7334' ELSE '203.0.113.'||n END,"
 	                "jsonb_build_object('device',(ARRAY['Chrome / Windows','Safari / iPhone','Chrome / Android','Unknown device'])[1+n%4]),now()-n*interval '19 hours' FROM generate_series(1,60) n",
 	                {person.id});
 	visit(device, "/login-history", "前の記録を見る");
@@ -305,6 +308,7 @@ LAPILLI_TEST("ログイン履歴: ログインするたびに、時刻と端末�
 	device.wait(entries + " === 12");
 	device.press("最新に戻る");
 	device.wait(entries + " === 50");
+	site().browser.added_by_proxy.clear();
 }
 
 LAPILLI_TEST("使わなくなったアドレスは、今の画面へ移るか、無いことを伝える") {

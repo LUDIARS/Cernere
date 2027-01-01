@@ -268,7 +268,7 @@ Json security_event_list(CommandContext& ctx, const Json& p) {
 		narrowed += " AND (created_at, id) < (SELECT created_at, id FROM security_events WHERE id = $2 AND user_id = $1)";
 		values.emplace_back(before->get<std::string>());
 	}
-	const auto rows = ctx.db.query("SELECT id::text AS id, kind, severity, detail::text AS detail, " + iso("created_at") +
+	const auto rows = ctx.db.query("SELECT id::text AS id, kind, severity, detail::text AS detail, ip, " + iso("created_at") +
 	                                   " AS created_at FROM security_events WHERE user_id = $1" + narrowed +
 	                                   " ORDER BY security_events.created_at DESC, security_events.id DESC LIMIT " + std::to_string(page + 1),
 	                               values);
@@ -278,6 +278,7 @@ Json security_event_list(CommandContext& ctx, const Json& p) {
 		                      {"kind", rows.at(i, "kind").value_or("")},
 		                      {"severity", rows.at(i, "severity").value_or("")},
 		                      {"detail", parse_jsonb(rows.at(i, "detail"))},
+		                      {"ip", cmd::nullable(rows.at(i, "ip"))},
 		                      {"createdAt", rows.at(i, "created_at").value_or("")}});
 	}
 	return Json{{"events", std::move(events)}, {"more", rows.size() > page}};

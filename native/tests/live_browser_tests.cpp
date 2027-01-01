@@ -128,8 +128,8 @@ LAPILLI_TEST("browser: people read their own sign-ins, page by page, also while 
 	const Site site;
 	auto& w = world();
 	const auto add = [&](const std::string& user, const std::string& kind, const std::string& device, int minutes) {
-		w.db.query("INSERT INTO security_events(id,user_id,kind,severity,detail,created_at) VALUES(gen_random_uuid(),$1,$2,'normal',jsonb_build_object('device',$3::text),now()-$4::int*interval '1 minute')",
-		           {user, kind, device, std::to_string(minutes)});
+		w.db.query("INSERT INTO security_events(id,user_id,kind,severity,detail,ip,created_at) VALUES(gen_random_uuid(),$1,$2,'normal',jsonb_build_object('device',$3::text),$5,now()-$4::int*interval '1 minute')",
+		           {user, kind, device, std::to_string(minutes), minutes == 100 ? std::optional<std::string>("2001:db8::7") : std::nullopt});
 	};
 	LAPILLI_CHECK(part(site.port, "/login-history", bob).body().contains("ログインの記録はまだありません"));
 	for (int i = 0; i < 50; ++i) add(bob, "session.new", "Chrome / Windows", i);
@@ -147,7 +147,7 @@ LAPILLI_TEST("browser: people read their own sign-ins, page by page, also while 
 	LAPILLI_CHECK(begin != std::string::npos);
 	const auto second = part(site.port, "/login-history?before=" + first.body().substr(begin + link.size(), 36), bob);
 	LAPILLI_CHECK(second.result_int() == 200);
-	for (const std::string shown : {"&lt;b&gt;old", "Safari / iPhone", ">回復<", "端末不明", "最新に戻る"}) LAPILLI_CHECK(second.body().contains(shown));
+	for (const std::string shown : {"&lt;b&gt;old", "Safari / iPhone", ">回復<", "端末不明", "最新に戻る", "IP: 2001:db8::7<", "IP: 記録なし<"}) LAPILLI_CHECK(second.body().contains(shown));
 	for (const std::string hidden : {"<b>old", "not a sign-in", "someone else", "前の記録を見る", "Windows"}) LAPILLI_CHECK(!second.body().contains(hidden));
 	LAPILLI_CHECK_EQ(part(site.port, "/login-history?before=x", bob).result_int(), 400u);
 	LAPILLI_CHECK_EQ(part(site.port, "/login-history", "").result_int(), 401u);
@@ -187,6 +187,30 @@ LAPILLI_TEST("browser: only one well-formed forwarded address counts, and only f
 	const auto untrusted = seen({{"CF-Connecting-IP", "192.0.2.7"}});
 	w.config.trusted_proxies.insert("127.0.0.1");
 	LAPILLI_CHECK(untrusted.contains("127.0.0.1") && !untrusted.contains("192.0.2"));
+}
+
+LAPILLI_TEST("browser: the address kept with a sign-in is the visitor behind the tunnel or nginx, and nothing a visitor can write") {
+	using Headers = std::vector<std::pair<std::string, std::string>>;
+	app::Config config;
+	config.trusted_proxies = {"127.0.0.1", "::1"};
+	const auto kept = [&](const std::string& peer, const Headers& headers) {
+		app::front::Request request;
+		request.remote_address = peer;
+		request.headers = headers;
+		return app::front::auth_context(config, request).device_ip.value_or("(none)");
+	};
+	// トンネル (Cloudflare が付ける) も、CloudFront の後ろの nginx (上書きして付ける) も、同じ機械から同じ見出しで届く。
+	LAPILLI_CHECK_EQ(kept("127.0.0.1", {{"CF-Connecting-IP", "198.51.100.23"}}), std::string("198.51.100.23"));
+	LAPILLI_CHECK_EQ(kept("::1", {{"cf-connecting-ip", "2001:DB8::7"}}), std::string("2001:db8::7"));
+	// 利用者が書ける見出しは読まない。
+	LAPILLI_CHECK_EQ(kept("127.0.0.1", {{"CF-Connecting-IP", "198.51.100.23"}, {"X-Forwarded-For", "203.0.113.66"}, {"X-Real-IP", "203.0.113.66"}, {"Forwarded", "for=203.0.113.66"}, {"CloudFront-Viewer-Address", "203.0.113.66:1"}}),
+	                 std::string("198.51.100.23"));
+	// 2 つあるか、無いか、IP でなければ、分からないままにする (中継の 127.0.0.1 を本人の物として残さない)。
+	for (const Headers& unclear : std::vector<Headers>{{{"CF-Connecting-IP", "198.51.100.23"}, {"CF-Connecting-IP", "203.0.113.66"}}, {}, {{"X-Forwarded-For", "203.0.113.66"}}, {{"CF-Connecting-IP", "198.51.100.23, 203.0.113.66"}}, {{"CF-Connecting-IP", "<b>"}}}) {
+		LAPILLI_CHECK_EQ(kept("127.0.0.1", unclear), std::string("(none)"));
+	}
+	// 信頼していない相手が名乗っても、つないできた相手のまま。
+	LAPILLI_CHECK_EQ(kept("192.0.2.50", {{"CF-Connecting-IP", "198.51.100.23"}}), std::string("192.0.2.50"));
 }
 
 LAPILLI_TEST("browser: embedding origins come from the registered services, and screens close when they cannot be read") {
