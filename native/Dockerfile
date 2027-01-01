@@ -15,7 +15,7 @@ COPY native/src native/src
 COPY native/web native/web
 ARG CR_BUILD_JOBS=
 RUN cmake -S native -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-    && cmake --build /build ${CR_BUILD_JOBS:+-j "$CR_BUILD_JOBS"} --target cernere-server cernere-migrate cernere-admin \
+    && cmake --build /build ${CR_BUILD_JOBS:+-j "$CR_BUILD_JOBS"} --target cernere-server cernere-migrate cernere-admin cernere-private-owner \
     && strip /build/bin/cernere-*
 
 FROM ubuntu:24.04

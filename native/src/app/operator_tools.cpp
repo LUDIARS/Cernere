@@ -207,6 +207,21 @@ std::string register_oidc_client(const std::vector<std::string>& arguments, cons
 	       "\n  scopes         : " + joined(made.client.scopes, " ") + "\n\nDiscovery URL: <CERNERE_PUBLIC_URL>/.well-known/openid-configuration";
 }
 
+// An operator confirms the fingerprint displayed by their own registration
+// ceremony. It is not a bearer credential and cannot be presented over HTTP.
+std::string approve_first_admin(const std::vector<std::string>& arguments, const core::EnvSource& env) {
+	if (arguments.size() != 2 || arguments[1].size() != 64 ||
+	    arguments[1].find_first_not_of("0123456789abcdef") != std::string::npos) throw ToolError(usage());
+	if (trimmed(env, "DATABASE_URL").empty()) throw ToolError("Explicit administrative database required");
+	Stores stores(env);
+	if (stores.db.query("UPDATE public.first_admin_setup SET approval_sha256=$1, "
+	                    "approved_until=clock_timestamp()+interval '120 seconds' WHERE singleton AND consumed_at IS NULL "
+	                    "AND (approved_until IS NULL OR approved_until<=clock_timestamp()) "
+	                    "AND NOT EXISTS (SELECT 1 FROM public.users) RETURNING singleton", {arguments[1]}).empty())
+		throw ToolError("First administrator approval unavailable");
+	return "Approved one direct passkey registration for up to 120 seconds";
+}
+
 std::string grant_admin_command(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback) {
 	if (arguments.size() != 2) throw ToolError(usage());
 	const auto user = lapilli::text::ascii_lower(arguments[1]);
@@ -308,6 +323,7 @@ std::string camel_case(const std::string& name) {
 
 std::string usage() {
 	return "usage:\n"
+	       "  cernere-admin approve-first-admin <registration-sha256>\n"
 	       "  cernere-admin grant-admin <userId>\n"
 	       "  cernere-admin register-project --file <definition.json> --service <code> [--vault-project <id>] [--env-prefix <PREFIX>]\n"
 	       "  cernere-admin rotate-project-secret --project <key> --service <code> [--vault-project <id>] [--env-prefix <PREFIX>]\n"
@@ -473,6 +489,7 @@ AdminGrant grant_admin(io::Database& db, const std::string& user_id) {
 Outcome run(const std::vector<std::string>& arguments, const core::EnvSource& env, const Outbound& loopback, core::Steps& steps) {
 	const auto name = arguments.empty() ? std::string() : arguments[0];
 	const auto message_only = [](std::string message) { return Outcome{std::move(message), Json::object()}; };
+	if (name == "approve-first-admin") return message_only(approve_first_admin(arguments, env));
 	if (name == "grant-admin") return message_only(grant_admin_command(arguments, env, loopback));
 	if (name == "register-project" || name == "rotate-project-secret") return project_credentials(arguments, env, loopback, steps);
 	if (name == "grant-data-sharing") return message_only(grant_data_sharing(arguments, env, loopback));

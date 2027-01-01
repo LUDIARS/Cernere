@@ -84,6 +84,19 @@ jobs:
             exit 1
           fi
 
+      - name: Check owner-only private approval on an isolated database
+        if: matrix.config.name == 'release'
+        run: |
+          sudo apt-get install -y postgresql-16 python3-cryptography
+          for mode in "" "--local"; do
+            /usr/bin/python3 -B native/tests/private_approval.py --bin build/bin \
+              --fixture build/private_owner_fixture --pg /usr/lib/postgresql/16/bin $mode
+          done
+
+      - name: Verify first administrator on a disposable installation
+        if: matrix.config.name == 'release'
+        run: /usr/bin/python3 -B native/tests/first_admin.py --bin build/bin --pg /usr/lib/postgresql/16/bin
+
       # ブラウザは runner に入っている Chrome を使う。
       - name: Walk through the screens with a browser
         if: matrix.config.name == 'release'
@@ -126,6 +139,16 @@ jobs:
           docker image rm cernere-native
           sh native/deploy/load-image.sh native-image "$REVISION" > loaded
           tee -a "$GITHUB_ENV" < loaded
+
+      - name: Check packaged private commands fail closed without operator provisioning
+        run: |
+          check_refusal() {
+            status=0
+            docker run --rm --network none --read-only --cap-drop ALL "$CERNERE_IMAGE" "$@" >out 2>err || status=$?
+            test "$status" = 1 && test ! -s out && grep -q '^.*Check the audit before retrying[.]$' err
+          }
+          check_refusal cernere-admin issue-private /absent
+          check_refusal cernere-private-owner /absent /dev/hidraw0 demo DEMO_PASSWORD 1
 
       - name: Serve the screens from the container alone
         run: sh native/deploy/check-screens.sh "$CERNERE_IMAGE"

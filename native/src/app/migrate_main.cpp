@@ -58,6 +58,31 @@ io::MigrateResult migrate(const core::EnvSource& env, const Plan& plan, std::ost
 	return result;
 }
 
+// This path is deliberately unavailable to --json and regular server startup.
+// Hold the installation lock across the empty-database check and all migration
+// connections. Partial migrations cannot later be mistaken for a fresh DB.
+void prepare_owner(const core::EnvSource& env, const Plan& plan) {
+	const auto url = env("DATABASE_URL");
+	if (!url || url->empty() || app::key_mode(env) == app::KeyMode::legacy)
+		throw std::runtime_error("Explicit installation settings required");
+	io::PgSession coordinator(*url);
+	coordinator.transaction([&](io::Database& tx) {
+		tx.query("SELECT pg_advisory_xact_lock(hashtext('cernere:first-admin:v1'))");
+		if (!tx.query("SELECT 1 WHERE current_schema() IS DISTINCT FROM 'public' OR EXISTS ("
+		              "SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON c.relnamespace=n.oid "
+		              "WHERE n.nspname NOT IN ('pg_catalog','information_schema','pg_toast') "
+		              "AND c.relkind IN ('r','p','f','m','S','v'))").empty())
+			throw std::runtime_error("Initial owner setup requires an empty database");
+		migrate(env, plan, std::cout, core::silent_steps(), std::numeric_limits<std::size_t>::max());
+		tx.query("LOCK TABLE public.users IN SHARE ROW EXCLUSIVE MODE");
+		if (!tx.query("SELECT 1 FROM public.users LIMIT 1").empty())
+			throw std::runtime_error("Initial owner setup refused");
+		tx.query("INSERT INTO public.first_admin_setup(singleton) VALUES(true)");
+		tx.query("CREATE TRIGGER cr_first_admin_gate BEFORE INSERT ON public.users "
+		         "FOR EACH ROW EXECUTE FUNCTION public.cr_require_first_admin_consumed()");
+	});
+}
+
 void report_failure(const std::exception& error) { std::cerr << "[migrate] fatal: " << error.what() << "\n"; }
 
 int run_json(const core::EnvSource& env) {
@@ -89,6 +114,11 @@ int main(int argc, char** argv) {
 	try {
 		const auto env = core::process_env();
 		if (argc == 2 && std::string_view(argv[1]) == "--json") return run_json(env);
+		if (argc > 1 && std::string_view(argv[1]) == "--owner-only-first-admin") {
+			if (argc > 3) return 1;
+			prepare_owner(env, make_plan(env, argc == 3 ? std::optional<std::string>(argv[2]) : std::nullopt));
+			return 0;
+		}
 		const auto plan = make_plan(env, argc > 1 ? std::optional<std::string>(argv[1]) : std::nullopt);
 		migrate(env, plan, std::cout, core::silent_steps(), std::numeric_limits<std::size_t>::max());
 		return 0;

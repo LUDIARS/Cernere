@@ -226,6 +226,10 @@ void venue_signup(io::Database &db, const std::string &id, const std::string &us
 	db.query("INSERT INTO access_decisions(id,target_user_id,expected_revision,before_status,after_status,reason_code) "
 	         "VALUES($1,$2,0,'pending','active','venue_registration')", {random_uuid(), user});
 }
+bool owner_origin(const AuthDeps &d, const AuthRequestCtx &ctx) {
+	return ctx.origin.starts_with("https://") && ctx.origin == d.config.frontend_url &&
+	       std::ranges::find(d.config.webauthn_origins, ctx.origin) != d.config.webauthn_origins.end();
+}
 Json signup_begin(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
 	const bool venue = p.is_object() && p.size() == 1 && p.contains("venueChallengeId");
 	if (!p.is_object() || (!p.empty() && !venue))
@@ -241,11 +245,19 @@ Json signup_begin(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
 		subject = "venue:" + lapilli::text::ascii_lower(ticket);
 	}
 	d.sessions.check_rate_limit("passkey-signup:" + subject, 5, 600);
+	const bool first = !d.db.query("SELECT 1 FROM public.first_admin_setup WHERE singleton AND consumed_at IS NULL").empty();
+	if (first && (venue || !owner_origin(d, ctx)))
+		throw AppError(403, "Direct owner setup required");
 	auto user = random_uuid(), id = random_uuid(), label = "Cernere " + user.substr(0, 8);
 	auto options = registration_options(d, user, Json::array(), label, label);
 	Json pending{{"challenge", options.at("challenge")}, {"userId", user}};
+	Json result{{"signupId", id}, {"options", options}};
+	if (first) {
+		pending["ownerSetup"] = true;
+		result["ownerSetup"] = true;
+	}
 	d.sessions.redis().set_ex("passkey:signup:" + id, pending.dump(), ttl);
-	return Json{{"signupId", id}, {"options", options}};
+	return result;
 }
 bool is_vob_token(const std::string &token) {
 	return token.size() >= 20 && token.size() <= 200 &&
@@ -267,6 +279,7 @@ struct NewPasskey {
 	std::string user;
 	core::webauthn::Credential credential;
 	std::string transports;
+	std::string first_approval;
 };
 /** begin の記録を使い切り、応答を確かめる。 */
 NewPasskey verify_signup(AuthDeps &d, const Json &p) {
@@ -281,7 +294,16 @@ NewPasskey verify_signup(AuthDeps &d, const Json &p) {
 		throw AppError(400, "Invalid signup challenge");
 	const auto &response = p.at("response");
 	try {
-		out.credential = core::webauthn::registration(response, context(d, challenge));
+		if (pending.value("ownerSetup", false)) {
+			// The browser computes the same fingerprint locally. Do not accept a
+			// digest, role, user id or setup flag supplied by the HTTP caller.
+			out.credential = core::webauthn::registration(response, {challenge, d.config.rp_id, {d.config.frontend_url}, {}, false});
+			const auto &data = response.at("response");
+			out.first_approval = sha256_hex("cernere:first-admin:v1." + str(p, "signupId") + "." +
+			                                str(data, "clientDataJSON") + "." + str(data, "attestationObject"));
+		} else {
+			out.credential = core::webauthn::registration(response, context(d, challenge));
+		}
 	} catch (const core::webauthn::Invalid &) {
 		throw AppError(400, "Passkey registration failed verification");
 	}
@@ -300,10 +322,27 @@ Json create_account(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const
 	Json name = nullptr;
 	TokenPair pair;
 	bool vob_pending = false;
+	const bool first = !passkey.first_approval.empty();
+	if (first && (venue || linked || composite || vob_plan || !transfer.is_null() || !owner_origin(d, ctx)))
+		throw AppError(403, "Direct owner setup required");
 	d.db.transaction([&](io::Database &tx) {
+		if (first) {
+			// Consume the single reserved slot, account, key, audit and session
+			// together. A stale setup request cannot fall back to a normal signup.
+			tx.query("LOCK TABLE public.users IN SHARE ROW EXCLUSIVE MODE");
+			if (tx.query("UPDATE public.first_admin_setup SET consumed_at=clock_timestamp(), "
+			             "approval_sha256=NULL, approved_until=NULL WHERE singleton AND consumed_at IS NULL "
+			             "AND approval_sha256=$1 AND approved_until>clock_timestamp() "
+			             "AND NOT EXISTS (SELECT 1 FROM public.users) RETURNING singleton",
+			             {passkey.first_approval}).empty())
+				throw AppError(403, "Initial registration was not approved");
+		}
 		tx.query("INSERT INTO users(id,login,display_name,display_name_source,role,access_status,registration_origin) "
-		         "VALUES($1,'','','unset','general','pending','outside_venue')",
-		         {user});
+		         "VALUES($1,'','','unset',$2,$3,'outside_venue')",
+		         {user, first ? "admin" : "general", first ? "active" : "pending"});
+		if (first)
+			tx.query("INSERT INTO security_events(id,user_id,kind,severity,detail) "
+			         "VALUES($1,$2,'admin.first_registration','critical','{}'::jsonb)", {random_uuid(), user});
 		tx.query("INSERT INTO passkeys(id,user_id,credential_id,public_key,counter,device_type,backed_up,transports,"
 		         "aaguid) VALUES($1,$2,$3,decode($4,'hex'),$5,$6,$7,$8::jsonb,$9)",
 		         {random_uuid(), user, cred.id, to_hex(cred.cose), std::to_string(cred.counter),
@@ -317,7 +356,7 @@ Json create_account(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const
 			name = join_new_device(d, tx, transfer, user);
 		if (composite)
 			return;
-		pair = generate_token_pair(tx, d.config, user, "general", std::nullopt, std::nullopt, std::nullopt);
+		pair = generate_token_pair(tx, d.config, user, first ? "admin" : "general", std::nullopt, std::nullopt, std::nullopt);
 		tx.query("INSERT INTO refresh_sessions(auth_epoch,id,user_id,refresh_token,expires_at) "
 		         "VALUES($1,$2,$3,$4,now()+interval '30 days')",
 		         {std::to_string(pair.auth_epoch), random_uuid(), user, hash_refresh_token(pair.refresh_token)});
