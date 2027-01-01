@@ -1,6 +1,7 @@
 // Domain: project-definition
 // @spec WebSocket プロトコル / 経路 2: `/ws/project` (プロジェクト WS)
 #include "app/enterprise_session.hpp"
+#include "app/service_connect.hpp"
 #include "app/project_schema.hpp"
 #include "app/project_dispatch.hpp"
 
@@ -237,6 +238,7 @@ void register_project_ws_commands(ProjectDispatcher& d) {
 	});
 
 	enterprise::register_project_commands(d);
+	connect::register_project_commands(d);
 	d.add("managed_project", "update_schema", [](ProjectCommandContext &ctx, const Json &p) {
 		return update_schema(ctx.db, ctx.redis, ctx.config, ctx.project_key, p);
 	});

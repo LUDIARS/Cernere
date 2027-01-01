@@ -1,6 +1,7 @@
 // Domain: configuration-secrets
 // @spec Cernere 設定キー リファレンス
 #include "app/config.hpp"
+#include "app/service_connect.hpp"
 
 #include <algorithm>
 #include <regex>
@@ -203,6 +204,10 @@ Config load_config(const core::EnvSource& env) {
 	c.secret_key = core::secret_box::load_key(env);
 	c.public_url = without_trailing_slash(
 	    core::env_string(env, "CERNERE_PUBLIC_URL", "http://localhost:" + std::to_string(c.listen_port)));
+	c.connect_domain = core::env_string(env, "CERNERE_CONNECT_DOMAIN", connect::default_domain(c.frontend_url));
+	if (!c.connect_domain.empty() && (!connect::is_domain(c.connect_domain) || !c.frontend_url.starts_with("https://"))) {
+		throw core::ConfigError("CERNERE_CONNECT_DOMAIN must be a lowercase domain name, and FRONTEND_URL must be https");
+	}
 	c.oidc_issuer = without_trailing_slash(core::env_string(env, "CERNERE_OIDC_ISSUER", c.public_url));
 	c.oidc_keys = load_oidc_keys(env);
 	c.mcp_dcr_hosts = load_dcr_hosts(env, c);

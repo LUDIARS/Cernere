@@ -1,0 +1,315 @@
+// Domain: service-connect
+// @spec サービスの自動接続
+#include "app/service_connect.hpp"
+
+#include <algorithm>
+#include <array>
+
+#include "app/auth_code.hpp"
+#include "app/command_util.hpp"
+#include "app/project_schema.hpp"
+#include "core/integer.hpp"
+#include "core/time.hpp"
+#include "lapilli/crypto.hpp"
+#include "lapilli/url.hpp"
+
+namespace cr::app::connect {
+
+namespace {
+
+constexpr std::int64_t code_ttl_seconds = 60;
+constexpr std::int64_t session_ttl_seconds = 12LL * 60 * 60;
+constexpr std::size_t secret_bytes = 32, secret_length = 43;
+constexpr std::string_view code_prefix = "scc_", session_prefix = "cop_";
+
+constexpr std::array kinds{Kind{"concordia", "Concordia", "concordia"}};
+
+std::string text(const Json& object, const char* key) {
+	const Json* value = cmd::field(object, key);
+	return value != nullptr && value->is_string() ? value->get<std::string>() : std::string();
+}
+
+std::int64_t integer(const Json& value) { return static_cast<std::int64_t>(lapilli::json::js_number_value(value)); }
+
+std::string new_secret(std::string_view prefix) {
+	return std::string(prefix) + lapilli::crypto::base64url_encode(lapilli::crypto::random_bytes(secret_bytes));
+}
+
+/** 値そのものは Redis に置かず、hash を鍵にする。形が違えば nullopt。 */
+std::optional<std::string> store_key(std::string_view place, std::string_view prefix, const std::string& secret) {
+	if (secret.size() != prefix.size() + secret_length || !secret.starts_with(prefix)) return std::nullopt;
+	if (const auto raw = lapilli::crypto::base64url_decode(secret.substr(prefix.size())); !raw || raw->size() != secret_bytes) return std::nullopt;
+	return std::string(place) + lapilli::crypto::sha256_hex(secret);
+}
+
+// ── 人の今の状態 ──
+
+/** 番号とセッションに書く、発行したときの本人の状態。 */
+Json person_facts(io::Database& db, const std::string& user_id) {
+	const auto state = current_user_state(db, user_id);
+	if (state.role != "admin" || state.effective_access_status != "active") throw AppError(403, "System admin required");
+	return Json{{"userId", user_id}, {"authEpoch", state.auth_epoch}, {"mfaRevision", state.mfa_revision}};
+}
+
+/** 発行したときから、管理者のまま、認証の世代も変わっていないこと。 */
+void require_unchanged(io::Database& db, const Json& record) {
+	const Json now = person_facts(db, text(record, "userId"));
+	if (now.at("authEpoch") != record.at("authEpoch") || now.at("mfaRevision") != record.at("mfaRevision")) throw AppError(401, "Operator authorization changed");
+}
+
+// ── 登録 ──
+
+struct Registration {
+	std::string key, client_id, connected_host;
+	bool active = false;
+	std::int64_t generation = 0;
+};
+
+std::optional<Registration> find_registration(io::Database& db, const std::string& key) {
+	const auto rows = db.query("SELECT client_id, coalesce(schema_definition->>'connected_host',''), is_active, credential_generation FROM managed_projects WHERE key = $1", {key});
+	if (rows.empty()) return std::nullopt;
+	const auto& row = rows.rows[0];
+	return Registration{key, *row[0], *row[1], row[2] == "t", core::require_integer<std::int64_t>(*row[3])};
+}
+
+/** 生きている登録が、別の使い方で先に取られた鍵ではないこと。 */
+void require_same_host(const Registration& found, const std::string& host) {
+	if (found.active && found.connected_host != host) throw AppError(409, "The project key for this service is used by another registration", "service_connect_taken");
+}
+
+// ── 画面からの操作 ──
+
+struct Asked {
+	const Kind& kind;
+	std::string host, challenge;
+};
+
+Asked read_asked(const CommandContext& ctx, const Json& p) {
+	const Kind* kind = find_kind(text(p, "service"));
+	const auto host = text(p, "host");
+	if (kind == nullptr) throw AppError(400, "Unknown service");
+	if (!is_connectable(ctx.config, host)) throw AppError(400, "This host cannot be connected");
+	return {*kind, host, text(p, "codeChallenge")};
+}
+
+Json describe(CommandContext& ctx, const Json& p) {
+	const auto asked = read_asked(ctx, p);
+	person_facts(ctx.db, ctx.user_id);
+	const auto found = find_registration(ctx.db, project_key(asked.kind, asked.host));
+	if (found) require_same_host(*found, asked.host);
+	const bool registered = found && found->active;
+	return Json{{"registered", registered}, {"linked", registered && !text(p, "clientId").empty() && text(p, "clientId") == found->client_id}};
+}
+
+/** 番号を出す。登録も鍵の作り直しも、番号が使われるまで起きない。 */
+Json issue_code(CommandContext& ctx, const Json& p, const std::string& purpose) {
+	const auto asked = read_asked(ctx, p);
+	if (!is_pkce_s256_challenge(std::string_view(asked.challenge))) throw AppError(400, "codeChallenge must be a PKCE S256 challenge");
+	Json record = person_facts(ctx.db, ctx.user_id);
+	const auto key = project_key(asked.kind, asked.host);
+	const auto found = find_registration(ctx.db, key);
+	if (found) require_same_host(*found, asked.host);
+	const bool registered = found && found->active;
+	if (purpose == "link" && registered) throw AppError(409, "This service is already connected", "service_connect_exists");
+	if (purpose == "relink" && !registered) throw AppError(409, "This service is not connected yet", "service_connect_missing");
+	if (purpose == "login" && (!registered || found->client_id != text(p, "clientId"))) throw AppError(409, "This service is not connected", "service_connect_missing");
+	record["purpose"] = purpose;
+	record["service"] = asked.kind.name;
+	record["host"] = asked.host;
+	record["projectKey"] = key;
+	record["challenge"] = asked.challenge;
+	const auto code = new_secret(code_prefix);
+	ctx.sessions.redis().set_ex(*store_key("service-connect:", code_prefix, code), lapilli::json::stringify(record), code_ttl_seconds);
+	return Json{{"code", code}};
+}
+
+/** 番号を使い切る。合わない試みでも、番号は消える。 */
+Json take_code(io::Redis& redis, const std::string& code, const std::string& verifier) {
+	const auto refuse = [] { return AppError(401, "The connection code is invalid, used or expired", "service_connect_code"); };
+	const auto key = store_key("service-connect:", code_prefix, code);
+	if (!key) throw refuse();
+	const auto raw = redis.getdel(*key);
+	if (!raw) throw refuse();
+	auto record = lapilli::json::try_parse(*raw);
+	if (!record || !record->is_object() || !verify_pkce_s256(verifier, text(*record, "challenge"))) throw refuse();
+	return std::move(*record);
+}
+
+// ── サーバどうしの受け渡し ──
+
+/** 登録するか、鍵を作り直す。鍵の平文はここと、応答にだけある。 */
+Json give_credentials(AuthDeps& deps, const Json& record) {
+	const auto key = text(record, "projectKey"), host = text(record, "host"), user = text(record, "userId");
+	const Kind* kind = find_kind(text(record, "service"));
+	if (kind == nullptr) throw AppError(400, "Unknown service");
+	const auto found = find_registration(deps.db, key);
+	if (found) require_same_host(*found, host);
+	Json issued;
+	if (!found || !found->active) {
+		const Json definition{{"project", {{"key", key}, {"name", std::string(kind->title) + " (" + host + ")"}, {"description", "ログインのときに自動でつないだサービス"}}},
+		                      {"endpoint", {{"url", "https://" + host}}},
+		                      {"connected_host", host}};
+		// 同じときに別の要求が先に登録していれば、ここで 409 になる。
+		issued = update_schema(deps.db, deps.sessions.redis(), deps.config, key, definition, {.admin = user, .create = true});
+	} else if (text(record, "purpose") != "relink") {
+		throw AppError(409, "This service is already connected", "service_connect_exists");
+	}
+	// 止めてあった登録を戻したときと、つなぎ直すときは、前の鍵を使えなくする。
+	if (!issued.contains("clientSecret")) {
+		issued = rotate_project_secret(deps.db, key);
+		const auto now = find_registration(deps.db, key);
+		if (deps.projects != nullptr && now) deps.projects->close_before_generation(key, now->generation);
+	}
+	return Json{{"projectKey", key}, {"clientId", issued.at("clientId")}, {"clientSecret", issued.at("clientSecret")}};
+}
+
+// ── 管理者のセッション (/ws/project の operator.*) ──
+
+/** 自動接続で登録した、その名前のサービスだけが使える。 */
+void require_connected(ProjectCommandContext& ctx, const std::string& host = {}) {
+	const auto found = find_registration(ctx.db, ctx.project_key);
+	if (!found || !found->active || found->connected_host.empty() || (!host.empty() && found->connected_host != host)) {
+		throw AppError(403, "Operator login is only available to a connected service");
+	}
+}
+
+Json view(const Json& record) {
+	return Json{{"userId", record.at("userId")}, {"projectKey", record.at("projectKey")}, {"role", "admin"}, {"authTime", record.at("authTime")}, {"expiresAt", record.at("expiresAt")}};
+}
+
+Json operator_login(ProjectCommandContext& ctx, const Json& p) {
+	SessionStore(ctx.redis, ctx.db, ctx.config).check_rate_limit("operator-login:" + ctx.project_key, 60, 60);
+	const Json record = take_code(ctx.redis, text(p, "code"), text(p, "codeVerifier"));
+	if (text(record, "purpose") != "login" || text(record, "projectKey") != ctx.project_key) throw AppError(401, "The connection code is for another use", "service_connect_code");
+	require_connected(ctx, text(record, "host"));
+	require_unchanged(ctx.db, record);
+	const auto now = core::now_ms() / 1000;
+	const Json session{{"userId", record.at("userId")}, {"projectKey", ctx.project_key}, {"authEpoch", record.at("authEpoch")}, {"mfaRevision", record.at("mfaRevision")},
+	                   {"authTime", now}, {"expiresAt", now + session_ttl_seconds}};
+	const auto token = new_secret(session_prefix);
+	ctx.redis.set_ex(*store_key("operator-session:", session_prefix, token), lapilli::json::stringify(session), session_ttl_seconds);
+	return Json{{"operatorToken", token}, {"session", view(session)}};
+}
+
+struct Session {
+	std::string key;
+	Json record;
+};
+
+Session operator_session(ProjectCommandContext& ctx, const Json& p) {
+	const auto refuse = [] { return AppError(401, "Operator session expired or revoked"); };
+	const auto key = store_key("operator-session:", session_prefix, text(p, "operatorToken"));
+	if (!key) throw refuse();
+	const auto raw = ctx.redis.get(*key);
+	if (!raw) throw refuse();
+	auto record = lapilli::json::try_parse(*raw);
+	if (!record || !record->is_object() || text(*record, "projectKey") != ctx.project_key || integer(record->at("expiresAt")) * 1000 <= core::now_ms()) throw refuse();
+	require_connected(ctx);
+	require_unchanged(ctx.db, *record);
+	return {*key, std::move(*record)};
+}
+
+} // namespace
+
+const Kind* find_kind(std::string_view name) {
+	const auto found = std::ranges::find(kinds, name, &Kind::name);
+	return found == kinds.end() ? nullptr : &*found;
+}
+
+bool is_domain(std::string_view text) {
+	if (text.size() > 253 || !text.contains('.')) return false;
+	std::size_t label = 0;
+	char before = '.';
+	for (const char c : text) {
+		if (c == '.') {
+			if (label == 0 || before == '-') return false;
+			label = 0;
+		} else {
+			const bool letter = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+			if (!letter && (c != '-' || label == 0)) return false;
+			if (++label > 63) return false;
+		}
+		before = c;
+	}
+	// 数字で終わる名前は IP アドレス。
+	return label > 0 && before != '-' && !(before >= '0' && before <= '9');
+}
+
+std::string default_domain(std::string_view frontend_url) {
+	const auto url = lapilli::url::parse(std::string(frontend_url));
+	if (!url || url->protocol != "https:") return {};
+	const auto& host = url->hostname;
+	const auto dot = host.find('.');
+	if (!is_domain(host) || dot == std::string::npos) return {};
+	const auto parent = std::string_view(host).substr(dot + 1);
+	if (!is_domain(parent)) return {};
+	// example.co.jp のように、2 段目までが誰でも取れる名前なら、その下を丸ごと仲間とは見なさない。
+	constexpr std::array<std::string_view, 14> shared{"co", "or", "ne", "ac", "go", "ed", "gr", "lg", "ad", "com", "net", "org", "gov", "edu"};
+	const auto end = parent.find('.');
+	const bool two = parent.find('.', end + 1) == std::string_view::npos;
+	if (two && parent.size() - end == 3 && std::ranges::contains(shared, parent.substr(0, end))) return {};
+	return std::string(parent);
+}
+
+bool is_connectable(const Config& config, std::string_view host) {
+	if (config.connect_domain.empty() || !is_domain(host)) return false;
+	if (!host.ends_with("." + config.connect_domain)) return false;
+	for (const auto& own : {config.frontend_url, config.public_url}) {
+		if (const auto url = lapilli::url::parse(own); url && url->hostname == host) return false;
+	}
+	return true;
+}
+
+std::string project_key(const Kind& kind, std::string_view host) {
+	return std::string(kind.prefix) + "-" + lapilli::crypto::sha256_hex(std::string(host)).substr(0, 10);
+}
+
+std::string return_url(std::string_view host, std::string_view answer) { return "https://" + std::string(host) + "/auth/cernere/callback?" + std::string(answer); }
+
+void register_commands(Dispatcher& d) {
+	d.declare_module("service_connect", "Unknown service_connect action", true);
+	d.add("service_connect", "describe", describe);
+	for (const std::string purpose : {"link", "relink", "login"}) {
+		d.add("service_connect", purpose, [purpose](CommandContext& ctx, const Json& p) { return issue_code(ctx, p, purpose); });
+	}
+}
+
+void register_project_commands(ProjectDispatcher& d) {
+	d.add("operator", "login", [](ProjectCommandContext& ctx, const Json& p) {
+		Json result = operator_login(ctx, p);
+		log_auth_event("operator.session", Json{{"projectKey", ctx.project_key}, {"userId", result.at("session").at("userId")}});
+		return result;
+	});
+	d.add("operator", "verify", [](ProjectCommandContext& ctx, const Json& p) { return view(operator_session(ctx, p).record); });
+	d.add("operator", "logout", [](ProjectCommandContext& ctx, const Json& p) {
+		ctx.redis.del({operator_session(ctx, p).key});
+		return Json{{"revoked", true}};
+	});
+}
+
+HttpReply about(const AuthDeps& deps) {
+	if (deps.config.connect_domain.empty()) throw AppError(404, "Service connection is not available", "service_connect_off");
+	const auto screens = lapilli::url::parse(deps.config.frontend_url);
+	return {200, Json{{"connectUrl", screens.value().origin() + "/connect"}}, {}, {}};
+}
+
+HttpReply redeem(AuthDeps& deps, const Json& body, const AuthRequestCtx& ctx) {
+	deps.sessions.check_rate_limit("service-connect:" + ctx.ip.value_or("unknown"), 20, 60);
+	const Json record = take_code(deps.sessions.redis(), text(body, "code"), text(body, "codeVerifier"));
+	const auto purpose = text(record, "purpose");
+	if ((purpose != "link" && purpose != "relink") || text(record, "host") != text(body, "host")) {
+		throw AppError(401, "The connection code is for another use", "service_connect_code");
+	}
+	require_unchanged(deps.db, record);
+	Json given = give_credentials(deps, record);
+	// 続けてログインも済ませる。同じ人、同じ PKCE の番号を、その登録のためだけに出す。
+	Json next = record;
+	next["purpose"] = "login";
+	const auto code = new_secret(code_prefix);
+	deps.sessions.redis().set_ex(*store_key("service-connect:", code_prefix, code), lapilli::json::stringify(next), code_ttl_seconds);
+	given["loginCode"] = code;
+	log_auth_event("service_connect." + purpose, Json{{"projectKey", given.at("projectKey")}, {"host", record.at("host")}, {"userId", record.at("userId")}}, &ctx);
+	return {200, std::move(given), {}, {}};
+}
+
+} // namespace cr::app::connect

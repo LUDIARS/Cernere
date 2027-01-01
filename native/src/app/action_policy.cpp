@@ -49,6 +49,7 @@ constexpr auto rules = std::to_array<RuleView>({
     {"service_link.register_key", "projectKey"},
     {"service_link.revoke_key", "id"},
     {"service_link.allow", "from", "to"},
+    {"service_connect.relink", "host"},
     {"consent.decide", "subjectKind", "subjectKey"},
     {"consent.revoke", "subjectKind", "subjectKey"},
 });

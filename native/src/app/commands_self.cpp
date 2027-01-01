@@ -3,6 +3,7 @@
 // @implements SPEC-HQ-TEST-ACCOUNT-DELETION
 // @spec 認証フロー一覧 / 利用許可 (許可制 案 A、2026-10-15)
 #include "app/enterprise_admin.hpp"
+#include "app/service_connect.hpp"
 #include "app/mcp.hpp"
 #include "core/integer.hpp"
 #include "lapilli/crypto.hpp"
@@ -727,6 +728,7 @@ void register_commands(Dispatcher& d) {
 	register_project_commands(d);
 	mcp::register_mcp_commands(d);
 	enterprise::register_admin_commands(d);
+	connect::register_commands(d);
 }
 
 } // namespace cr::app

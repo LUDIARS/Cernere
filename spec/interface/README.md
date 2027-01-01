@@ -16,6 +16,7 @@ C++ 版 (`native/`) が外へ開く口の一覧と、共通の決まりを置く
 | [service-auth.md](service-auth.md) | サービスのトークンと、ログインの引き取り |
 | [service-authority.md](service-authority.md) | サービスから見たログインの確認、一回限りの券、受け渡し |
 | [service-link.md](service-link.md) | サービス間の接続。鍵の登録、相手の一覧、呼び出しの資格、同じ接続で頼む操作、利用者の代わりに呼ぶときの証明 |
+| [service-connect.md](service-connect.md) | サービスの自動接続。管理者のログインだけで登録し、鍵を渡す |
 | [workload.md](workload.md) | 拠点のプロセスどうしの短い token |
 | [identity-data.md](identity-data.md) | 施設の名簿、パスキーの公開鍵、顔の同意 |
 | [account-link.md](account-link.md)、[integrations.md](integrations.md) | 外部アカウントの連携、Discord と GitHub からの呼び出し |
@@ -108,7 +109,7 @@ HTTP は `{ "error": "<文>", "code"?: "<語>" }`。`code` は、画面が動き
 
 ## 一覧
 
-全部で 294 件。このうちチェーンにするものは 14 件。使う相手の「見つからない」は、公開リポに呼ぶコードが無いこと、
+全部で 303 件。このうちチェーンにするものは 14 件。使う相手の「見つからない」は、公開リポに呼ぶコードが無いこと、
 「なし」は、廃止したか、まだ画面が無いことを示す。
 
 ### サーバーの資格とトークン
@@ -129,6 +130,8 @@ HTTP は `{ "error": "<文>", "code"?: "<語>" }`。`code` は、画面が動き
 | [`auth.session.refresh`](service-auth.md#authsessionrefresh) | `POST /api/auth/refresh` | 単発 | 1000 / - | あり | `browser`、`tirocinium` |
 | [`auth.session.logout`](service-auth.md#authsessionlogout) | `POST /api/auth/logout` | 単発 | 1000 / - | あり | `browser` |
 | [`auth.public-keys.read`](service-auth.md#authpublic-keysread) | `GET /.well-known/cernere-public-key` | 単発 | 1000 / - | なし | `actio`、`aedilis`、`bibliotheca`、`calliope`、`corpus`、`discutere`、`praeforma`、`tirocinium`、`volputas` |
+| [`service-connect.about`](service-connect.md#service-connectabout) | `GET /api/auth/service-connect/about` | 単発 | 1000 / - | なし | `concordia` |
+| [`service-connect.redeem`](service-connect.md#service-connectredeem) | `POST /api/auth/service-connect/redeem` | 単発 | 1000 / - | あり | `concordia` |
 | [`auth.composite-origins.read`](service-auth.md#authcomposite-originsread) | `GET /api/auth/composite/allowed-origins` | 単発 | 1000 / - | なし | `browser` |
 | [`auth.project-schemas.export`](service-auth.md#authproject-schemasexport) | `GET /api/admin/projects/schema-export` | 単発 | 1000 / - | なし | `foedus` |
 | [`auth.health.read`](service-auth.md#authhealthread) | `GET /health` | 単発 | 1000 / - | なし | `excubitor` |
@@ -327,6 +330,10 @@ HTTP は `{ "error": "<文>", "code"?: "<語>" }`。`code` は、画面が動き
 | [`managed-project.delete`](ws-user-admin.md#managed-projectdelete) | `managed_project.delete` | 単発 | 1000 / - | あり | `browser` |
 | [`managed-project.rotate-secret`](ws-user-admin.md#managed-projectrotate-secret) | `managed_project.rotate_secret` | 単発 | 1000 / - | あり | `browser` |
 | [`managed-project.definition-history`](ws-user-admin.md#managed-projectdefinition-history) | `managed_project.definition_history` | 単発 | 1000 / - | なし | なし |
+| [`service-connect.describe`](service-connect.md#画面の操作) | `service_connect.describe` | 単発 | 1000 / - | なし | `browser` |
+| [`service-connect.link`](service-connect.md#画面の操作) | `service_connect.link` | 単発 | 1000 / - | あり | `browser` |
+| [`service-connect.relink`](service-connect.md#画面の操作) | `service_connect.relink` | 単発 | 1000 / - | あり | `browser` |
+| [`service-connect.login`](service-connect.md#画面の操作) | `service_connect.login` | 単発 | 1000 / - | あり | `browser` |
 | [`account-recovery.issue`](ws-user-admin.md#account-recoveryissue) | `account_recovery.issue` | 単発 | 1000 / - | あり | `browser` |
 | [`account-recovery.revoke`](ws-user-admin.md#account-recoveryrevoke) | `account_recovery.revoke` | 単発 | 1000 / - | あり | `browser` |
 | [`account-recovery.freeze`](ws-user-admin.md#account-recoveryfreeze) | `account_recovery.freeze` | 単発 | 1000 / - | あり | なし |
@@ -399,6 +406,9 @@ HTTP は `{ "error": "<文>", "code"?: "<語>" }`。`code` は、画面が動き
 | [`enterprise-session.refresh`](ws-project.md#enterprise-sessionrefresh) | `enterprise.refresh` | 単発 | 1000 / - | あり | `packages/service-adapter` |
 | [`enterprise-session.logout`](ws-project.md#enterprise-sessionlogout) | `enterprise.logout` | 単発 | 1000 / - | あり | `concordia` |
 | [`enterprise-session.revoke-user`](ws-project.md#enterprise-sessionrevoke-user) | `enterprise.revoke_user` | 単発 | 1000 / - | あり | `packages/service-adapter` |
+| [`operator-session.login`](service-connect.md#operator-sessionlogin) | `operator.login` | 単発 | 1000 / - | あり | `concordia` |
+| [`operator-session.verify`](service-connect.md#operator-sessionverify) | `operator.verify` | 単発 | 1000 / - | なし | `concordia` |
+| [`operator-session.logout`](service-connect.md#operator-sessionlogout) | `operator.logout` | 単発 | 1000 / - | あり | なし |
 | [`project-passkey.begin-login`](ws-project.md#project-passkeybegin-login) | `auth.passkey-login-begin` | 単発 | 1000 / - | あり | `tirocinium` |
 | [`project-passkey.finish-login`](ws-project.md#project-passkeyfinish-login) | `auth.passkey-login-finish` | 単発 | 1000 / - | あり | `tirocinium` |
 | [`project-auth.retired`](ws-project.md#project-authretired) | `/ws/project` の `auth.login` など 6 つ | 単発 | 1000 / - | なし | `schedula` |

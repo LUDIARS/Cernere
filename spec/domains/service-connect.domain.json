@@ -1,0 +1,19 @@
+{
+  "name": "service-connect",
+  "description": "サービスの自動接続。管理者がサービスを開いてログインするだけで、登録と鍵の受け渡しを済ませる。つなげる名前の決まり、1 回だけの番号、サーバどうしの受け渡し、そのサービスで使う管理者のセッションを持つ。",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "(^|/)native/src/app/service_connect\\.[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)native/tests/app_service_connect_tests\\.[^/]+$"
+    }
+  ],
+  "cardTemplate": "Summarise the \"service-connect\" domain: サービスの自動接続。管理者がサービスを開いてログインするだけで、登録と鍵の受け渡しを済ませる。",
+  "specRefs": [
+    "spec/interface/service-connect.md"
+  ],
+  "rationale": "登録そのものは project-definition が持つ。ここは、人の画面とサーバどうしの通信をまたぐ一回限りの受け渡しと、その後の照らし合わせだけを持つ。"
+}
