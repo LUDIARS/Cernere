@@ -1,5 +1,7 @@
 # Cernere Composite - 設計書
 
+> npm の部品 (`packages/`) は、このリポジトリから消した。公開済みの版はそのまま使える。ソースは `git log -- packages` の消す前のコミットにある。
+
 ## 概要
 
 Cernere Composite は、他サービスの **バックエンド** とログイン UI に組み込むための認証パッケージである。

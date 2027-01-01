@@ -1,5 +1,7 @@
 # peer relay (サービス間直接 WS 通信)
 
+> npm の部品 (`packages/`) は、このリポジトリから消した。公開済みの版はそのまま使える。ソースは `git log -- packages` の消す前のコミットにある。
+
 LUDIARS バックエンド (Actio / Imperativus 等) が **Cernere をデータ経路に挟まずに** 直接 WebSocket で呼び出し合うための仕組み。Cernere は **認証局** (control-plane) としてのみ介在する。
 
 ## 関連パッケージ

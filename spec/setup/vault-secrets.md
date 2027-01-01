@@ -57,5 +57,5 @@ secret PUT の応答喪失や、その後の DB 保存失敗でも Vault 側だ�
 
 ## 互換範囲
 
-`packages/env-cli`、dotenv-cli、他リポの設定は保持します。Cernere 専用 `env-cli.config.ts` は参照調査で外部利用を確認できなかったため撤去しました。
+`packages/env-cli` は消しました。dotenv-cli と他リポの設定は変えていません。Cernere 専用 `env-cli.config.ts` は参照調査で外部利用を確認できなかったため撤去しました。
 旧 `env:*` コマンドは互換 CLI の入口であり、Cernere の起動手順ではありません。利用するリポジトリ自身の設定を使います。

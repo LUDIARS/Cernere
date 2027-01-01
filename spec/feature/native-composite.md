@@ -1,5 +1,7 @@
 # SPEC-CR-NATIVE-COMPOSITE {#SPEC-CR-NATIVE-COMPOSITE}
 
+> npm の部品 (`packages/`) は、このリポジトリから消した。公開済みの版はそのまま使える。ソースは `git log -- packages` の消す前のコミットにある。
+
 Requested by neco on 2026-10-18 as part of Cocoiru's minimal app/plugin split.
 Source baseline: Cernere 616b6d1. Public package: `@ludiars/cernere-native-composite`.
 
