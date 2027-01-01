@@ -13,6 +13,7 @@
 // /ws/project (project トークン・request_id・世代の入れ替えと期限で 4001・managed_project.list の接続数)。
 
 #include <filesystem>
+#include <set>
 #include <thread>
 
 #include <boost/asio/connect.hpp>
@@ -798,7 +799,31 @@ LAPILLI_TEST("security_event.list and device_session.list") {
 	LAPILLI_CHECK_EQ(r["payload"]["events"].size(), std::size_t{2});
 	LAPILLI_CHECK_EQ(r["payload"]["events"][0]["kind"].get<std::string>(), std::string("access.approved"));
 	LAPILLI_CHECK_EQ(r["payload"]["events"][1]["detail"]["ip"].get<std::string>(), std::string("x"));
+	LAPILLI_CHECK(r["payload"]["more"] == false);
 	LAPILLI_CHECK_EQ(error_of(request(c, "security_event", "zzz")), std::string("Unknown security_event action"));
+
+	// ログインだけを、同じ時刻が続いても抜けも重なりもなく、最後まで読める。
+	w.db.query("INSERT INTO security_events (id, user_id, kind, severity, detail, created_at) SELECT gen_random_uuid(), $1, CASE WHEN n = 7 THEN 'recovery.completed' ELSE 'session.new' END, 'normal', "
+	           "jsonb_build_object('device', 'd' || n), now() - (n / 10) * interval '1 day' FROM generate_series(1, 120) n",
+	           {user_c});
+	std::set<std::string> seen;
+	Json asked{{"only", "login"}};
+	std::vector<std::size_t> sizes;
+	for (bool more = true; more;) {
+		r = request(c, "security_event", "list", asked)["payload"];
+		sizes.push_back(r["events"].size());
+		for (const auto& event : r["events"]) seen.insert(event.at("detail").at("device").get<std::string>());
+		more = r.at("more").get<bool>();
+		asked["before"] = r["events"].back().at("id");
+	}
+	LAPILLI_CHECK(sizes == std::vector<std::size_t>({50, 50, 20}) && seen.size() == 120);
+	LAPILLI_CHECK(request(c, "security_event", "list", asked)["payload"]["events"].empty());
+	// ほかの人の出来事は、続きの目印にもならない。
+	const auto other = app::random_uuid();
+	w.db.query("INSERT INTO security_events (id, user_id, kind, severity, created_at) VALUES ($1, $2, 'session.new', 'normal', now() + interval '1 hour')", {other, user_a});
+	LAPILLI_CHECK(request(c, "security_event", "list", Json{{"before", other}})["payload"]["events"].empty());
+	LAPILLI_CHECK_EQ(error_of(request(c, "security_event", "list", Json{{"only", "passkey"}})), std::string("only must be login"));
+	LAPILLI_CHECK_EQ(error_of(request(c, "security_event", "list", Json{{"before", "x"}})), std::string("before must be an event id"));
 
 	r = request(c, "device_session", "list");
 	LAPILLI_CHECK(r["payload"]["enabled"] == false);

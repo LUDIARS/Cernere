@@ -98,6 +98,9 @@ input + .note, .wide + .note { margin-top: .35rem; }
 .notice.good { border-color: var(--green); }
 .notice.bad { border-color: var(--red); }
 .secret { border-color: var(--accent); }
+.log { list-style: none; padding: 0; }
+.log li { display: flex; flex-wrap: wrap; gap: .1rem .6rem; align-items: center; padding: .5rem 0; border-top: 1px solid var(--border); }
+.log .note { margin-left: auto; }
 .permissions { list-style: none; padding: 0; }
 .permissions li { display: flex; gap: .6rem; padding: .6rem 0; border-top: 1px solid var(--border); }
 .permissions p { margin: 0; }

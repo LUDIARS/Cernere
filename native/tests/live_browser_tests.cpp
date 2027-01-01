@@ -124,6 +124,36 @@ LAPILLI_TEST("browser: the inside of a screen needs the person, their role, and 
 	LAPILLI_CHECK_EQ(part(site.port, "/profile", alice).result_int(), 200u);
 }
 
+LAPILLI_TEST("browser: people read their own sign-ins, page by page, also while they wait for approval") {
+	const Site site;
+	auto& w = world();
+	const auto add = [&](const std::string& user, const std::string& kind, const std::string& device, int minutes) {
+		w.db.query("INSERT INTO security_events(id,user_id,kind,severity,detail,created_at) VALUES(gen_random_uuid(),$1,$2,'normal',jsonb_build_object('device',$3::text),now()-$4::int*interval '1 minute')",
+		           {user, kind, device, std::to_string(minutes)});
+	};
+	LAPILLI_CHECK(part(site.port, "/login-history", bob).body().contains("ログインの記録はまだありません"));
+	for (int i = 0; i < 50; ++i) add(bob, "session.new", "Chrome / Windows", i);
+	add(bob, "session.new", "<b>old</b>", 100);
+	add(bob, "recovery.completed", "Safari / iPhone", 101);
+	add(bob, "session.new", "Unknown device", 102);
+	add(bob, "passkey.added", "not a sign-in", 103);
+	add(alice, "session.new", "someone else", 104);
+	w.db.query("UPDATE users SET access_status='pending' WHERE id=$1", {bob});
+	const auto first = part(site.port, "/login-history", bob);
+	LAPILLI_CHECK(first.result_int() == 200 && first.body().contains("data-title=\"ログイン履歴\"") && first.body().contains("Chrome / Windows"));
+	LAPILLI_CHECK(!first.body().contains("最新に戻る") && !first.body().contains("iPhone"));
+	const std::string link = "href=\"/login-history?before=";
+	const auto begin = first.body().find(link);
+	LAPILLI_CHECK(begin != std::string::npos);
+	const auto second = part(site.port, "/login-history?before=" + first.body().substr(begin + link.size(), 36), bob);
+	LAPILLI_CHECK(second.result_int() == 200);
+	for (const std::string shown : {"&lt;b&gt;old", "Safari / iPhone", ">回復<", "端末不明", "最新に戻る"}) LAPILLI_CHECK(second.body().contains(shown));
+	for (const std::string hidden : {"<b>old", "not a sign-in", "someone else", "前の記録を見る", "Windows"}) LAPILLI_CHECK(!second.body().contains(hidden));
+	LAPILLI_CHECK_EQ(part(site.port, "/login-history?before=x", bob).result_int(), 400u);
+	LAPILLI_CHECK_EQ(part(site.port, "/login-history", "").result_int(), 401u);
+	w.db.query("UPDATE users SET access_status='active' WHERE id=$1", {bob});
+}
+
 LAPILLI_TEST("browser: the public API answers as on the other listener") {
 	const Site site;
 	auto& w = world();
