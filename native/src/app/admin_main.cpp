@@ -13,6 +13,7 @@
 #include "app/chain_lines.hpp"
 #include "app/logging.hpp"
 #include "app/operator_tools.hpp"
+#include "app/private_channel.hpp"
 #include "app/site_data.hpp"
 #include "core/log.hpp"
 
@@ -72,6 +73,7 @@ int run_json(const operators::ChainCommand& command, const core::EnvSource& env)
 
 int main(int argc, char** argv) {
 	const std::vector<std::string> arguments(argv + 1, argv + argc);
+	if (arguments.size() == 2 && arguments[0] == "issue-private") return approval::issue(arguments[1]);
 	const auto env = core::process_env();
 	app::site_data::stop_tools_on_signal();
 	try {

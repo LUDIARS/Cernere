@@ -92,7 +92,7 @@ sequenceDiagram
 3. 新しく始める: Cernere の origin で `signup-begin` (name・email を受け取らない) → `create()` → `signup-finish` → `/onboarding` (名前・リカバリー QR・PC ならスマホ追加・通知)。埋め込み先から来た場合は戻って silent SSO で authCode を渡す。project WS の `passkey-signup-*` は 410 `signup_moved_to_popup`。
 4. 別端末の追加 (`device-link` → `device-register-begin/finish`) は候補を保留し、追加する端末に出た 4 桁を元端末で入力して承認 (`device-pairing-approve`、action proof `passkey.pairing_approve`) したときだけ有効になる。
 5. リカバリー QR (`recovery-code-*`, `recovery-confirm-*`) は 24 時間の回復待機の後に確定する。待機中は旧キーで取り消せる。admin は対象外。
-6. 最初のユーザーを自動で admin にしない (`npm run bootstrap-admin -- <userId>`)。
+6. 最初のユーザーを自動で admin にしない (`cernere-container.sh admin grant-admin <userId>`)。新設時だけは [本人限定の初回設定](../../native/deploy/FIRST_INSTALL.md#最初の管理者を登録する新設専用) を使う。
 
 ## 利用許可 (許可制 案 A、2026-10-15)
 
@@ -108,7 +108,7 @@ sequenceDiagram
   Cernere 自身の `/login` 用 (`cernere`) は pending でも出すが、`/api/auth/exchange` は Origin が Cernere の画面のときだけ受け付け、kiosk 交換は拒否する。
 - user×project token と OIDC の同意・トークン交換・userinfo は active 必須。
 - WS `user_access`: 本人の `status` / `apply` / `withdraw`、admin の `list` / `decide` (action proof `user_access.decide`、expected revision)。
-- `bootstrap-admin` は admin と active を同時に付ける。migration 071 は 068 適用前からいた pending の利用者を active にする (監査 `pre_approval_backfill`、068 以降の登録者は対象外)。審査待ちの申請は 15 分ごとに件数だけ admin へ通知する。
+- `grant-admin` は admin と active を同時に付ける。migration 071 は 068 適用前からいた pending の利用者を active にする (監査 `pre_approval_backfill`、068 以降の登録者は対象外)。審査待ちの申請は 15 分ごとに件数だけ admin へ通知する。
 - ロックアウトの下流サービスへの伝播 (失効イベント・オンライン認可) は未実装 (設計書 §3.5)。
 
 ## サービスの権限確認 (同意、2026-10-15)

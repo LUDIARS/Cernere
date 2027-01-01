@@ -274,7 +274,7 @@ Cernere へのログインを始める。
 | 口 | `POST /api/auth/passkey/login-begin` |
 | 認証と認可 | 不要 |
 | 副作用 | あり。ログインの記録を 300 秒置く |
-| 使う相手 | `cli` (`native/deploy/rehearsal.mjs`)。今の画面は `passkey.composite-login-begin` を使う |
+| 使う相手 | `cli` (`native/tests/live_http_tests.cpp`)。今の画面は `passkey.composite-login-begin` を使う |
 | 回数の上限 | 接続元ごとに 900 秒で 300 回 (`passkey.composite-login-begin` と合わせて数える) |
 
 要求は `{}`。サービスへのログインの項目を付けると 400。成功は `{ options, challengeOwner }`。
@@ -288,7 +288,7 @@ Cernere へのログインを終え、トークンを受け取る。
 | 口 | `POST /api/auth/passkey/login-finish` |
 | 認証と認可 | 不要。パスキーの署名を確かめる |
 | 副作用 | あり。refresh の記録か端末の資格を作り、ログインの出来事を記録する |
-| 使う相手 | `cli` (`native/deploy/rehearsal.mjs`) |
+| 使う相手 | `cli` (`native/tests/live_http_tests.cpp`) |
 
 | 項目 | 型 | 必須 | 値域 |
 |---|---|---|---|

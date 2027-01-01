@@ -1,7 +1,7 @@
 /target
 .env
 .env.secrets
-# 手元だけの compose の上書き (鍵を含みうる)。見本は docker-compose.override.example.yaml
+# 手元だけの compose の上書き (鍵を含みうる)
 docker-compose.override.yaml
 docker-compose.override.yml
 node_modules
