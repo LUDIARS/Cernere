@@ -38,6 +38,7 @@ struct AuthRequestCtx {
 	std::string action_proof;
 	std::string origin;
 	std::string hostname{}, cookie_header{}, rotation_id{}, query{};
+	/** 信頼する中継が 1 つだけ伝えた接続元 (中継の無い接続は、つないできた相手)。確かめられなければ無い。 */
 	std::optional<std::string> device_ip{};
 };
 

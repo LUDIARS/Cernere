@@ -178,8 +178,9 @@ login か表示名の一部で利用者を探す。組織へ人を足すとき�
 
 - 要求: どちらも省略できる。`only` は `"login"` だけで、ログイン (`session.new` と、回復が済んで入った `recovery.completed`) に絞る。
   `before` は出来事の `id` で、それより古い物を返す。自分の出来事でない `id` なら空。
-- 応答: `events` に `{ id, kind, severity, detail, createdAt }` の配列。新しい順に 50 件まで。`more` は、もっと古い物があるか。
-  `severity` は `normal`、`high`、`critical` のどれか。
+- 応答: `events` に `{ id, kind, severity, detail, ip, createdAt }` の配列。新しい順に 50 件まで。`more` は、もっと古い物があるか。
+  `severity` は `normal`、`high`、`critical` のどれか。`ip` はログインの接続元で、ログイン以外の出来事、残し始める前のログイン、
+  接続元を確かめられなかったログインでは `null`。信頼する中継 (`CERNERE_TRUSTED_PROXIES`) が 1 つだけ伝えた値を残し、画面への知らせ (`security_alert`) と Discord の通知には入れない。
 - ケース: 出来事が 2 件 → 新しい方が先。`only` が別の値 → 400「only must be login」。`before` が UUID でない → 400「before must be an event id」。
 
 ## user_access

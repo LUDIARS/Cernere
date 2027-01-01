@@ -259,7 +259,8 @@ ExportAuth / ProjScope / ToolScope = サービス scope、Admin、Proof = action
     サービスと道具の鍵、OIDC の提供側、MFA の設定と現地確認 (ログインした後の追加の確認)。
   - 残す: 企業認証 (`enterprise.*`)。**先に Cernere にパスキーでログインした本人**を、Access が OIDC で中継する。
     assertion にその認証の記録 (`cr_user_id`・`cr_auth_revision`・`auth_time`・`amr`) が無ければ通さず、メールでは対応付けない。
-- `security_event.list` は、ログインだけに絞る `only` と、続きを読む `before` を受け、もっと古い物があるかを `more` で返す
+- `security_event.list` は、ログインだけに絞る `only` と、続きを読む `before` を受け、もっと古い物があるかを `more`、
+  ログインの接続元を `ip` (migration 091 の列) で返す
   (画面の「ログイン履歴」が使う)。どちらも付けなければ、返す出来事は Node 版と同じ。
 - 組織管理 (`app/commands_project`) は組織の作成と owner 登録を同時に確定する。所属ロールがある場合は
   システム権限より先に評価し、未知のロールは一覧・在席確認の権限に使わない。メール列は誰にも返さない。

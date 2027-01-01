@@ -595,7 +595,7 @@ Json login_finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx, const J
 			throw AppError(401, "Passkey authorization changed; authenticate again");
 		advance(tx, v);
 		tx.query("UPDATE users SET last_login_at=now(),updated_at=now() WHERE id=$1", {v.user});
-		record_security_event(tx, v.user, "session.new", Json{{"device", device(ctx.user_agent)}});
+		record_security_event(tx, v.user, "session.new", Json{{"device", device(ctx.user_agent)}}, ctx.device_ip);
 		const auto &u = user.rows[0];
 		Json auth{{"authTime", v.time / 1000},
 		          {"authTimeMs", v.time},

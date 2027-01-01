@@ -1053,9 +1053,12 @@ LAPILLI_TEST("WebAuthn HTTP: register, action, MFA, self login and destination b
 	record["challenge"] = second.at("challenge");
 	w.redis.set_ex(key, record.dump(), 300);
 	body = Json{{"challengeOwner", owner}, {"response", second.at("assertion")}}.dump();
-	auto logged = post("/api/auth/passkey/login-finish", body);
+	auto logged = request(http::verb::post, "/api/auth/passkey/login-finish", body, "", "", "", "", "", "198.51.100.23");
 	LAPILLI_CHECK(logged.status == 200 && !w.redis.get(key));
 	LAPILLI_CHECK(logged.body.at("user").at("id").get<std::string>() == user_b && logged.body.contains("refreshToken"));
+	// 接続元は履歴の列にだけ残り、画面への知らせに入る detail には入らない。
+	const auto entry = w.db.query("SELECT ip,detail::text FROM security_events WHERE user_id=$1 AND kind='session.new' ORDER BY created_at DESC LIMIT 1", {user_b});
+	LAPILLI_CHECK(entry.size() == 1 && entry.rows[0][0] == std::optional<std::string>("198.51.100.23") && !entry.rows[0][1]->contains("198.51"));
 	LAPILLI_CHECK(w.db.query("SELECT 1 FROM users WHERE id=$1 AND email IS NOT NULL", {user_b}).size() == 1 &&
 	              logged.body.at("user").at("email").is_null());
 	LAPILLI_CHECK(get("/api/auth/me", "Bearer " + logged.body.at("accessToken").get<std::string>()).status == 200);
@@ -2544,7 +2547,7 @@ LAPILLI_TEST("self recovery: issue, reissue, conflict, waiting, hold, generation
 		w.redis.set_ex(key, samples.at(index).at("confirm").get<std::string>(), 300);
 		return Json{{"confirmId", id}, {"response", samples.at(index).at("assertion")}};
 	};
-	auto confirm = [&](const Json &p) { return post(root + "confirm-finish", p.dump()); };
+	auto confirm = [&](const Json &p) { return request(http::verb::post, root + "confirm-finish", p.dump(), "", "", "", "", "", "2001:DB8::7"); };
 	LAPILLI_CHECK(confirm(confirmation(1)).status == 401 && same());
 	auto early = confirmation();
 	auto waiting = confirm(early);
@@ -2578,6 +2581,7 @@ LAPILLI_TEST("self recovery: issue, reissue, conflict, waiting, hold, generation
 	LAPILLI_CHECK(result.status == 200 && result.body.at("recovered") == true &&
 	              result.body.at("user").at("id") == user);
 	LAPILLI_CHECK(confirm(valid).status == 401 && confirm(confirmation()).status == 401);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM security_events WHERE user_id=$1 AND kind='recovery.completed' AND ip='2001:db8::7'", {user}).size() == 1);
 	LAPILLI_CHECK(get("/api/auth/me", token).status == 401);
 	LAPILLI_CHECK(get("/api/auth/me", "Bearer " + result.body.at("accessToken").get<std::string>()).status == 200);
 	LAPILLI_CHECK(begin(next.body.at("code")).status == 401);

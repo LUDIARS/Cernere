@@ -148,6 +148,8 @@ public:
 		return found;
 	}
 	[[nodiscard]] const std::string& relayed() const { return relayed_; }
+	/** 公開のときに中継が足す見出し。窓を開いていない間に変える。 */
+	std::vector<std::pair<std::string, std::string>> added_by_proxy;
 	/** ブラウザが relayed() へ出した要求を、サーバへ届けて答える。cookie は、送るのもしまうのもブラウザの決まりのとおり。 */
 	void relay(const BrowserJson& paused, const std::string& session) {
 		const auto& asked = paused.at("request");
@@ -162,6 +164,7 @@ public:
 			cookies += (cookies.empty() ? "" : "; ") + cookie.at("name").get<std::string>() + "=" + cookie.at("value").get<std::string>();
 		}
 		if (!cookies.empty()) request.headers.emplace_back("Cookie", cookies);
+		for (const auto& header : added_by_proxy) request.headers.push_back(header);
 		if (asked.contains("postData")) request.body = asked.at("postData").get<std::string>();
 		const auto reply = portus::fetch(relay_ + url.substr(relayed_.size()), request);
 		BrowserJson headers = BrowserJson::array();

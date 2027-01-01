@@ -222,7 +222,7 @@ Json finish(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
 	});
 	return Json{{"pending", true}, {"eligibleAt", eligible}};
 }
-Json confirm(AuthDeps &d, const Json &p) {
+Json confirm(AuthDeps &d, const Json &p, const AuthRequestCtx &ctx) {
 	auto id = field(p, "confirmId");
 	if (!is_input_uuid(id) || !p.contains("response") || !p.at("response").is_object())
 		throw AppError(400, "confirmId and response are required");
@@ -300,7 +300,7 @@ Json confirm(AuthDeps &d, const Json &p) {
 		Json detail = Json::object();
 		if (r[4])
 			detail["device"] = *r[4];
-		record_security_event(tx, user, "recovery.completed", detail);
+		record_security_event(tx, user, "recovery.completed", detail, ctx.device_ip);
 		Json auth{{"authTime", verified / 1000},
 		          {"authTimeMs", verified},
 		          {"revision", core::require_integer<std::int64_t>(*u[4])},
@@ -344,7 +344,7 @@ HttpReply self_service(AuthDeps &d, const std::string &action, const Json &p, co
 		return {200, Json{{"confirmId", id}, {"options", options}}, {}, {}};
 	}
 	if (action == "recovery-confirm-finish")
-		return {200, confirm(d, p), {}, {}};
+		return {200, confirm(d, p, ctx), {}, {}};
 	throw AppError(404, "Unknown recovery action");
 }
 } // namespace cr::app::recovery
