@@ -55,21 +55,27 @@ LAPILLI_TEST("WebAuthn consent, actual Ct peers, durable one-use operations and 
 	auto token = login();
 	owner.reject_duplicate();
 	const Json v = "cc.business.v2";
-	Json intent{{"requestId",app::random_uuid()}, {"scope","nexus:delegate"}, {"operation",103}, {"version",1},
-	            {"task","task"}, {"run","run"}, {"attempt",0}, {"resource","sample"}, {"limitMicros",30}};
-	Json binding{{"generation",0},{"connectionId",from.id()},{"senderId","sender"}};
+	Json intent{{"requestId","request-1"}, {"scope","nexus:delegate"}, {"operation",103}, {"version",1},
+	            {"task","task"}, {"run","run"}, {"attempt","attempt-1"}, {"resource","sample"}, {"limitMicros",30}};
+	Json binding{{"generation",1},{"senderId","sender-a"},{"connectionId",from.id()}};
 	auto request_grant = [&](const std::string& consent) {
 		return Json{{"v",v},{"operatorToken",token},{"consentId",consent},{"revision",7},{"binding",binding},{"intent",intent}};
 	};
 	auto verify = [&](const Json& grant) {
 		return Json{{"v",v},{"grantRef",grant.at("grantRef")},{"binding",binding},{"intent",intent}};
 	};
-	for (const auto* key : {"scope","operation","version","resource","limitMicros","requestId"}) {
+	for (const auto* key : {"scope","operation","version","resource","limitMicros"}) {
 		auto changed = request_grant(id);
 		changed["intent"][key] = key == std::string("limitMicros") ? Json(101) : Json("other");
 		LAPILLI_CHECK(owner.ask("grant", changed).is_null());
 	}
 	auto bad = request_grant(id);
+	bad["binding"]["generation"] = 0;
+	LAPILLI_CHECK(owner.ask("grant", bad).is_null());
+	bad = request_grant(id);
+	bad["binding"]["senderId"] = "other";
+	LAPILLI_CHECK(owner.ask("grant", bad).is_null());
+	bad = request_grant(id);
 	bad["binding"]["connectionId"] = to.id();
 	LAPILLI_CHECK(owner.ask("grant", bad).is_null());
 	bad = request_grant(id);
@@ -107,7 +113,8 @@ LAPILLI_TEST("WebAuthn consent, actual Ct peers, durable one-use operations and 
 	LAPILLI_CHECK(info.at("consent").at("route").at("model") == "model" && info.at("consent").at("tenantId") == tenant);
 	LAPILLI_CHECK(info.at("consent").at("tenantKind") == (personal ? "personal" : "organization"));
 	LAPILLI_CHECK(info.at("consent").at("membershipRole") == (personal ? Json(nullptr) : Json("owner")));
-	LAPILLI_CHECK(info.at("binding") == binding && info.at("intent").at("requestId") == intent.at("requestId"));
+	LAPILLI_CHECK(info.at("binding") == binding && info.at("intent") == intent);
+	LAPILLI_CHECK(info.at("consent").at("actor") == "actor" && info.at("consent").at("service") == "sender");
 	LAPILLI_CHECK(owner.ask("grant_verify",exchange).is_null());
 	LAPILLI_CHECK(owner.ask("grant",request_grant(id)) == grant);
 	LAPILLI_CHECK(w.db.query("SELECT 1 FROM cr_operation_proof WHERE consumed_at IS NOT NULL").size() == 1);
@@ -144,18 +151,18 @@ LAPILLI_TEST("WebAuthn consent, actual Ct peers, durable one-use operations and 
 	LAPILLI_CHECK(owner.ask("grant_verify",old).is_null());
 	LAPILLI_CHECK(status([&] { a.prepare_resume(fresh, id, superseded); }) == 401);
 	LAPILLI_CHECK(status([&] { a.prepare_resume(to, id, ticket); }) == 403);
-	binding["generation"] = 1;
+	binding["generation"] = 2;
 	binding["connectionId"] = fresh.id();
-	const Json rebind{{"v",v},{"operatorToken",token},{"consentId",id},{"revision",7},{"binding",binding},{"previousGeneration",0}};
+	const Json rebind{{"v",v},{"operatorToken",token},{"consentId",id},{"revision",7},{"binding",binding},{"previousGeneration",1}};
 	LAPILLI_CHECK(owner.ask("grant_rebind",rebind).is_null());
 	a.prepare_resume(fresh,id,ticket);
-	LAPILLI_CHECK(owner.ask("grant_rebind",rebind).at("generation") == 1);
+	LAPILLI_CHECK(owner.ask("grant_rebind",rebind).at("generation") == 2);
 	LAPILLI_CHECK(owner.ask("grant_rebind",rebind).is_null());
 	LAPILLI_CHECK(status([&] { a.prepare_resume(fresh,id,ticket); }) != 200);
 	LAPILLI_CHECK(a.ticket(fresh,id) != ticket && replacement.call(id));
 	LAPILLI_CHECK(owner.ask("grant_verify",old).is_null());
 	const auto resumed = browser.send("inspect", ref).at("payload");
-	LAPILLI_CHECK(resumed.at("exp") == terms.at("exp") && resumed.at("epoch") == 1);
+	LAPILLI_CHECK(resumed.at("exp") == terms.at("exp") && resumed.at("epoch") == 2);
 	intent["requestId"] = app::random_uuid();
 	auto outstanding = verify(owner.ask("grant",request_grant(id)));
 	auto hook = a.caller(fresh, id);
@@ -165,12 +172,16 @@ LAPILLI_TEST("WebAuthn consent, actual Ct peers, durable one-use operations and 
 	LAPILLI_CHECK(owner.ask("grant_verify",outstanding).is_null());
 	LAPILLI_CHECK(status([&] { a.ticket(fresh,id); }) == 401);
 
-	binding["generation"] = 0;
+	binding["generation"] = 1;
 	const auto read = browser.consent(fresh,"nexus:read");
 	intent["requestId"] = app::random_uuid();
 	LAPILLI_CHECK(owner.ask("grant",request_grant(read)).is_null());
 	intent["scope"] = "nexus:read";
 	intent["operation"] = 102;
+	LAPILLI_CHECK(owner.ask("grant",request_grant(read)).is_null());
+	intent["task"] = intent["run"] = intent["attempt"] = nullptr;
+	LAPILLI_CHECK(owner.ask("grant",request_grant(read)).is_null());
+	intent["limitMicros"] = 0;
 	LAPILLI_CHECK(owner.ask("grant_verify",verify(owner.ask("grant",request_grant(read)))).contains("proof"));
 	intent["requestId"] = app::random_uuid();
 	if (!personal) {

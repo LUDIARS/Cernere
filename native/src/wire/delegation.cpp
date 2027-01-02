@@ -81,7 +81,8 @@ Authority::Grant Authority::current(io::Database& tx, const std::string& id, boo
 	const auto expires = timestamp(consent, "exp");
 	const auto now = core::now_ms();
 	require(expires > now && timestamp(consent, "iat") <= now && expires <= timestamp(consent, "authUntil"), 401);
-	if (epoch == 0) {
+	require(epoch > 0, 401);
+	if (epoch == 1) {
 		require(consent.at("connectionId") == connection && !row.at(0, "binding"));
 	} else {
 		const auto binding = verified(*config_.paseto, row.at(0, "binding").value_or(""), consent_audience, "delegation_binding");

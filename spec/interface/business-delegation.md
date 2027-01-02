@@ -2,7 +2,7 @@
 
 Cr #232 の operator:identity は本人照会だけに使う。この文書は Cc の
 `cc.business.v2` 提案を Cr の隔離実装に対応付けたもの。Cc 側の対象は
-`55c27a367139f030585ac2f7f625f1d31e7a4bd6`。通知された契約 SHA-256 は
+`c77fdbe5ff776a7a44774d8c09395d79c7df10f7`。通知された契約 SHA-256 は
 `e6cf06d8a588f5d83f7364160c4021f92f988753518a7c6e1da1d93fc430215d`。
 原文とのバイト照合と、双方の実装を接続した相互運用試験は未了。
 
@@ -46,10 +46,12 @@ v は全て cc.business.v2。JSON の重複、型変換、未知フィールド�
 |grant_revoke|v,operatorToken,consentId,revision|revoked=true,revision|
 |grant_rebind|v,operatorToken,consentId,revision,binding,previousGeneration|generation|
 
-- binding は generation,connectionId,senderId。初回世代は0。送信者は Ct の登録済みサービス名。
+- binding は generation,connectionId,senderId。初回世代は1。senderId は検証済み Ct サービスと鍵に対応する保護設定上の送信者証明参照。
 - intent は requestId,scope,operation,version,task,run,attempt,resource,limitMicros。
-  requestId、connectionId、consentId、grantRef は小文字 UUID。task,run,resource は
-  1..128文字の英数字と - _ : . 。operation/version は信頼設定の整数。
+  connectionId、consentId、grantRef は小文字 UUID。requestId、resource と委託時の
+  task、run、attempt は1..256文字の英数字と - _ : . 。非委託では task、run、attempt が
+  すべて null で limitMicros は0。operation/version は信頼設定の正整数。
+  参照の照合では項目順を正規化し、署名時には検証者が渡した binding と intent の項目順を保つ。
   nexus:connect、nexus:read、nexus:delegate のうち同意した1つだけを許可する。
   サンプル操作番号101..103は試験専用で SFPC の割当てを変更しない。
 - grant は同一 requestId と同一内容なら同じ参照を期限内に返す。異なる要求は拒否。
@@ -64,9 +66,9 @@ v は全て cc.business.v2。JSON の重複、型変換、未知フィールド�
   consent は consentId,revision,issuer,userId,tenantKind,tenantId,membershipRole,
   projectKey,recipient,actor,service,peerKey,route,scopes,dataClass,currency,maxMicros,
   maxUses,expiresAt。route は site,runner,provider,profile,model,project,contract。
-  実結合前の仮割当ては aud=recipient=受領サービス名、actor=本人 UUID、
-  service=senderId=送信サービス名、peerKey=Ct が照合した送信者 SPKI SHA-256。
-  この対応、scope ごとの操作番号と版、初回世代、型と通貨は Cc と照合が必要。
+  実結合前の仮割当ては aud=recipient=受領サービス名、actor=許可された使用主体の登録 ID、
+  service=送信サービス名、peerKey=Ct が照合した送信者 SPKI SHA-256。
+  この対応、scope ごとの操作番号と版、送信者証明の参照、通貨は Cc と実結合で照合が必要。
 - grant_revoke は現在の本人確認を要求する。登録・同意は削除せず失効印を残す。
   エラーは既存の /ws/project の分類を使用する。400 不正、401 無効、403 範囲外、
   409 競合、410 期限、429 制限、503 正本不通。署名済み資格の期限切れは既存の401。

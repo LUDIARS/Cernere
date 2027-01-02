@@ -27,23 +27,30 @@ std::int64_t seconds(const Json& obj, const char* key) {
 
 void opaque(const Json& obj, const char* key) {
 	const auto s = field(obj, key);
-	require(!s.empty() && s.size() <= 128 &&
+	require(!s.empty() && s.size() <= 256 &&
 	        s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_:.") == std::string::npos, 400);
 }
 
 Json normalized_intent(const Json& raw) {
 	shape(raw, {"requestId","scope","operation","version","task","run","attempt","resource","limitMicros"});
-	require(uuid(field(raw, "requestId")), 400);
-	for (const auto* name : {"task", "run", "resource", "scope"}) opaque(raw, name);
+	for (const auto* name : {"requestId","resource","scope"}) opaque(raw, name);
+	for (const auto* name : {"operation","version"}) require(number(raw, name) > 0, 400);
+	const bool delegate = raw.at("scope") == "nexus:delegate";
+	const auto amount = number(raw, "limitMicros");
+	require(delegate || amount == 0, 400);
+	for (const auto* name : {"task","run","attempt"}) {
+		if (delegate) opaque(raw, name);
+		else require(raw.at(name).is_null(), 400);
+	}
 	Json intent;
-	for (const auto* name : {"requestId","scope","task","run","resource"}) intent[name] = raw.at(name);
-	for (const auto* name : {"operation","version","attempt","limitMicros"}) intent[name] = number(raw, name);
+	for (const auto* name : {"requestId","scope","operation","version","task","run","attempt","resource","limitMicros"})
+		intent[name] = raw.at(name);
 	return intent;
 }
 
 Json normalized_binding(const Json& raw) {
 	shape(raw, {"generation","connectionId","senderId"});
-	require(uuid(field(raw, "connectionId")), 400);
+	require(uuid(field(raw, "connectionId")) && number(raw,"generation") > 0, 400);
 	opaque(raw, "senderId");
 	return Json{{"generation", number(raw, "generation")}, {"connectionId", raw.at("connectionId")}, {"senderId", raw.at("senderId")}};
 }
@@ -61,7 +68,7 @@ Json Authority::terms(const Json& c) const {
 	return Json{{"consentId", c.at("grantId")}, {"revision", c.at("consentVersion")}, {"issuer", c.at("iss")},
 	            {"userId", c.at("sub")}, {"tenantKind", c.at("tenantKind")}, {"tenantId", c.at("tenantId")},
 	            {"membershipRole", c.at("membershipRole")}, {"projectKey", c.at("projectKey")},
-	            {"recipient", c.at("receiver")}, {"actor", c.at("sub")}, {"service", c.at("sender")},
+	            {"recipient", c.at("receiver")}, {"actor", c.at("actor")}, {"service", c.at("sender")},
 	            {"peerKey", c.at("keyHash")}, {"route", route}, {"scopes", Json::array({c.at("scope")})},
 	            {"dataClass", c.at("dataClass")}, {"currency", c.at("currency")}, {"maxMicros", c.at("budgetMicros")},
 	            {"maxUses", c.at("maxUses")}, {"expiresAt", seconds(c, "exp")}};
@@ -122,7 +129,7 @@ Json Authority::business(app::ProjectCommandContext& ctx, const std::string& act
 			tx.query("UPDATE cr_delegation SET operator_digest=$2 WHERE id=$1", {id, hash});
 		}
 		const auto grant = current(tx, id, rebind);
-		require(binding.at("senderId") == policy_.sender);
+		require(binding.at("senderId") == record.at("senderId"));
 		const auto until = std::min({grant.expires / 1000, number(op, "authExpiresAt"), number(op, "expiresAt"),
 		                             ctx.verified_project->exp, now + 30});
 		require(now < until, 410);
@@ -177,9 +184,10 @@ Json Authority::business(app::ProjectCommandContext& ctx, const std::string& act
 			require(!tx.query("UPDATE cr_operation_proof SET consumed_at=clock_timestamp() WHERE ref=$1 AND grant_id=$2 "
 			                  "AND request_id=$3 AND consumed_at IS NULL RETURNING ref", {ref,id,request_id}).empty(), 409);
 			const auto expiry = std::min(until, seconds(request,"exp"));
+			// Echo the checked verifier snapshot in its original member order. Cc uses ordered_json.
 			Json proof{{"typ",version}, {"iss",record.at("iss")}, {"sub",record.at("sub")}, {"aud",policy_.audience},
 			           {"jti",app::random_uuid()}, {"iat",core::to_iso8601(now*1000)}, {"exp",core::to_iso8601(expiry*1000)},
-			           {"consent",terms(record)}, {"binding",binding}, {"intent",intent}};
+			           {"consent",terms(record)}, {"binding",in.at("binding")}, {"intent",in.at("intent")}};
 			for (const auto* key : {"authEpoch","mfaRevision","credentialGeneration","revocationGeneration","authExpiresAt"})
 				proof[key] = op.at(key);
 			out = Json{{"proof",core::paseto::sign(*config_.paseto, proof)}};

@@ -23,7 +23,7 @@ inline const std::string project = app::connect::project_key(*app::connect::find
 
 inline Policy policy() {
 	return {"sender", stage().keys["sender"].fingerprint, "beta", stage().keys["beta"].fingerprint,
-	        "site", "runner", "provider", "model", 7, 100, 3, "profile", "project", "contract", "synthetic", "JPY", "sample",
+	        "site", "runner", "provider", "model", 7, 100, 3, "profile", "project", "contract", "synthetic", "JPY", "sample", "actor", "sender-a",
 	        {{"nexus:connect", {101,1}}, {"nexus:read", {102,1}}, {"nexus:delegate", {103,1}}}};
 }
 

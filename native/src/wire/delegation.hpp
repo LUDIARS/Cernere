@@ -23,6 +23,8 @@ struct Policy {
 	std::string site, runner, provider, model;
 	std::int64_t consent_version, budget_micros, max_uses;
 	std::string profile, project, contract, data_class, currency, resource;
+	// Trusted registration references for the configured Ct service and SPKI.
+	std::string actor, sender_id;
 	// Each approved scope maps to one trusted, non-privileged operation/version.
 	std::map<std::string, std::pair<int,int>> operations;
 };

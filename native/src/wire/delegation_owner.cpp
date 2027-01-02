@@ -37,7 +37,8 @@ Authority::Authority(io::Database& db, app::SessionStore& sessions, const app::C
 	        uuid(config_.connect_owner->user) && (uuid(config_.connect_owner->tenant) || config_.connect_owner->tenant == "personal") &&
 	        app::connect::is_connectable(config_, config_.connect_owner->host), 503);
 	for (const auto* name : {&policy_.sender, &policy_.audience, &policy_.site, &policy_.runner, &policy_.provider, &policy_.model,
-	                         &policy_.profile, &policy_.project, &policy_.contract, &policy_.resource, &policy_.data_class})
+	                         &policy_.profile, &policy_.project, &policy_.contract, &policy_.resource, &policy_.data_class,
+	                         &policy_.actor, &policy_.sender_id})
 		require(!name->empty() && name->size() <= 128 &&
 		        name->find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") == std::string::npos, 503);
 	require(!policy_.operations.empty() && (policy_.currency == "JPY" || policy_.currency == "USD" || policy_.currency == "EUR"), 503);
@@ -45,7 +46,7 @@ Authority::Authority(io::Database& db, app::SessionStore& sessions, const app::C
 		require(ordinary(scope) && code.first > 0 && code.first <= 65535 && code.second > 0 && code.second <= 65535, 503);
 	require(digest(policy_.sender_key) && digest(policy_.receiver_key) && policy_.sender != policy_.audience &&
 	        policy_.sender_key != policy_.receiver_key && policy_.consent_version > 0 && policy_.consent_version <= 2147483647 &&
-	        policy_.budget_micros > 0 && policy_.budget_micros <= 9007199254740991LL &&
+	        policy_.budget_micros >= 0 && policy_.budget_micros <= 9007199254740991LL &&
 	        policy_.max_uses > 0 && policy_.max_uses <= 1000000, 503);
 }
 
@@ -110,6 +111,7 @@ Json Authority::facts(io::Database& tx, const std::string& user) {
 	            {"projectKey", app::connect::project_key(*app::connect::find_kind("concordia"), pin.host)},
 	            {"profile", policy_.profile}, {"project", policy_.project}, {"contract", policy_.contract},
 	            {"currency", policy_.currency}, {"dataClass", policy_.data_class}, {"resource", policy_.resource},
+	            {"actor", policy_.actor}, {"senderId", policy_.sender_id},
 	            {"sender", policy_.sender}, {"keyHash", policy_.sender_key}, {"receiver", policy_.audience},
 	            {"receiverKeyHash", policy_.receiver_key}, {"site", policy_.site}, {"runner", policy_.runner},
 	            {"provider", policy_.provider}, {"model", policy_.model}, {"consentVersion", policy_.consent_version},
