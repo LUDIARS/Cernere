@@ -1,7 +1,7 @@
 # Cernere サーバーの起動設定
 
 秘密管理は [vault-secrets.md](vault-secrets.md)、署名鍵は [paseto-keys.md](paseto-keys.md) を参照。
-起動順は `server/src/bootstrap.ts` → `ensureEnv()` → `index.ts`。config や接続プールの初期化より前に Vault 注入値を検査します。
+`native/deploy/cernere-container.sh serve` が、migration を流してからサーバを起動します。サーバは接続の前に Vault 注入値を検査します。
 
 ## 必須値
 
@@ -12,9 +12,10 @@
 
 1. Excubitor Vault に値を保存し、`cernere` の紐付けに必要な名前を追加します。
 2. PostgreSQL / Redis の接続先と OAuth redirect URI を設定します。
-3. Excubitor から `cernere` と `cernere-frontend` を起動します。定義の正本は `excubitor.catalog.yaml` です。
+3. 使うコンテナを読み込み、その ID を `CERNERE_IMAGE` に入れます ([取り方](../../native/deploy/CUTOVER.md#2-切り替え))。
+4. Excubitor から `cernere` を起動します。画面も同じプロセスが配ります。定義の正本は `excubitor.catalog.yaml` です。
 
-`npm run dev` / `dev:server` / `dev:front` は注入済み環境向けです。`.env` 生成や dotenv 経由の読み込みは行いません。サービス操作は Excubitor 経由で行います。
+`.env` 生成や dotenv 経由の読み込みは行いません。サービス操作は Excubitor 経由で行います。
 `LISTEN_PORT` が待受ポート、`FRONTEND_URL` がブラウザの origin です。`LISTEN_ADDR` は config が読みません。
 
 ### 新しい環境の migration (利用先の migration を飛ばす)
@@ -31,7 +32,7 @@
 
 - 飛ばした migration は適用せず、`_migrations` にも記録しない。利用先を登録してから外せば、次の起動で適用される。
 - 知らない名前や存在しない version を書くと、起動時の migration が失敗する (綴りの誤りで黙って適用しないため)。
-- `npm --prefix server run migrate:dry-run` と C++ 版の `cernere-migrate` も同じ値に従う。
+- `cernere-container.sh check` と `cernere-migrate` も同じ値に従う。
 
 ### 改名した migration
 
@@ -44,27 +45,20 @@
 別拠点へは Excubitor の `action=bootstrap` で clone・セットアップします (契約の正本は Castra の `.agents/skills/service-bootstrap/SKILL.md`)。
 リポ直下の `excubitor.bootstrap.json` が入口です。
 
-- `scripts/site/setup.mjs` — 引数なし・非対話。実行中の Node と同じ場所の npm を PATH の先頭に置いて、次の 2 段を順に流します。migration は流しません (server 起動時に走る従来どおり)。
-  1. `scripts/bootstrap.mjs --server-only` (submodule 取得 → vestigium ビルド → server の install と build)
-  2. `scripts/site/build-frontend.mjs` (frontend の `npm ci --include=dev` → `npm run build` で `frontend/dist` を作る)
-- `scripts/site/export-data.mjs` / `scripts/site/import-data.mjs` — 停止中の Postgres の論理ダンプと、退避付きの復元。手順・形式・拠点ごとの設定は [site-data-transfer.md](site-data-transfer.md)。
+- `scripts/site/setup.mjs` — 引数なし・非対話。使うコンテナ (`CERNERE_IMAGE`) が読み込んであることだけを見ます。入れる依存もビルドもありません。
+- `scripts/site/export-data.mjs` / `scripts/site/import-data.mjs` — いまは理由を出して止まります。代わりの手順は [site-data-transfer.md](site-data-transfer.md)。
 
-### ポートと frontend の配信
+### ポート
 
-- backend (`cernere`) の catalog port は **8086** (正本拠点の AWS で 8080 を synergos-relay が使うため。2026-10-11)。
+- `cernere` の catalog port は **8086** (正本拠点の AWS で 8080 を synergos-relay が使うため。2026-10-11)。
   `LISTEN_PORT`・health・`provides` (`CERNERE_URL` 等) は catalog の port に追随します。
-  server の `LISTEN_PORT` 既定値 (8080) と docker compose は変えていません。catalog 経由の起動は env で 8086 が入ります。
-- frontend (`cernere-frontend`) は catalog の command を **`vite preview`** にしています。拠点ではメモリの小さい
-  Vite dev server を常駐させず、setup がビルドした `frontend/dist` を配ります。`/api`・`/auth`・`/ws/project`・
-  `/.well-known` は `vite.config.ts` の preview proxy で `VITE_BACKEND_URL` (8086) へ渡します。
-  ソースを変えたら setup (または `npm run build --prefix frontend`) で再ビルドしてから再起動します (hot reload しません)。
-- dev で使う場合は従来どおり `npm run dev --prefix frontend`、本社のテスト用は `cernere-frontend-test` (dev server) です。
+- 画面と、公開してよい API は `CERNERE_WEB_PORT` (5173) で配ります。`127.0.0.1` だけで待ちます ([画面の配信](../feature/screens.md))。
 
 起動前に、その拠点の Vault 紐付けで上の必須値を揃えます。`DATABASE_URL` / `REDIS_URL` は拠点内の Postgres / Redis を指します。
 
 ## 公開エンドポイント
 
-Cernere は**ほぼ `/auth` (認証) 系しか開かない**。データ参照・変更は認証済み WS セッション経由。`server/src/app.ts` で定義されているもの:
+Cernere は**ほぼ `/auth` (認証) 系しか開かない**。データ参照・変更は認証済み WS セッション経由。`native/src/app/http_routes.cpp` で定義されているもの:
 
 | 種別 | パス | 備考 |
 |---|---|---|
@@ -77,7 +71,7 @@ Cernere は**ほぼ `/auth` (認証) 系しか開かない**。データ参照�
 | WS | `/auth/composite-ws?ticket=<ticket>` | composite 本人確認 |
 | GET | `/.well-known/cernere-public-key` | PASETO 公開鍵 (認証不要・キャッシュ可) |
 | GET | `/health` | ヘルスチェック |
-| GET | `/api/health` | `{ok, service, version}`。LUDIARS 共通の形の死活応答 (C++ 版だけ。公開面の frontend は中継せず 404 を返す) |
+| GET | `/api/health` | `{ok, service, version}`。LUDIARS 共通の形の死活応答 (C++ 版だけ。`CERNERE_WEB_PORT` の口では 404) |
 
 workload 認証局の `POST /api/workload/*` は別ポートの HTTPS 待受だけで受け付け、上記の平文待受では 403 を返す ([workload-deploy.md](workload-deploy.md))。
 
@@ -91,5 +85,5 @@ workload 認証局の `POST /api/workload/*` は別ポートの HTTPS 待受だ�
 | `JWT_SECRET must be set` | Excubitor Vault から固定の署名鍵を注入する。 |
 | port を変えても反映されない | catalog と `LISTEN_PORT` を確認する。 |
 | `Workload TLS listener requires ...` | workload TLS の 3 設定を全て揃えるか全て外す ([workload-deploy.md](workload-deploy.md))。 |
-| 起動時に `[migrate] Failed to apply` | 直前 build に戻し、`npm --prefix server run migrate:dry-run` で再現する ([workload-deploy.md](workload-deploy.md))。 |
+| 起動時に `[migrate] Failed to apply` | 前の image に戻し、`cernere-container.sh check` で確かめる ([workload-deploy.md](workload-deploy.md))。 |
 | 新しい環境で `GLab consolidation rolled back (SQLSTATE P0001)` | 利用先 (GLab) の登録がない。`CERNERE_MIGRATIONS_SKIP=glab` で飛ばす (上の「新しい環境の migration」)。 |

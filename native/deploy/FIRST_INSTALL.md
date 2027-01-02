@@ -30,7 +30,7 @@ sh native/deploy/cernere-container.sh serve
 
 DB と鍵の暗号化バックアップを別々に保護し、一組として復元を試す。ファイルと DB は単一トランザクションでないため、初期化の異常終了で片方だけ残る場合もある。再生成や削除での復旧は禁止。元の組を復元し、check と認証継続を確認する。保存先の変更だけで既存 Vault 環境を移行する仕組みではない。
 
-CI の native コンテナ試験 (`check-first-install.sh`) は amd64 と arm64 で隔離初期化、同時実行、再起動、パスキーと token の継続、破損と欠損の拒否を確認し、続けて既存の切替稽古を行う。PR の ARM64 成果物は head SHA と MANIFEST を照合する検証用で、本番の配布承認を兼ねない。
+CI の native コンテナ試験 (`check-first-install.sh`) は amd64 と arm64 で隔離初期化、同時実行、再起動、パスキーと token の継続、破損と欠損の拒否を確認する。PR の ARM64 成果物は head SHA と MANIFEST を照合する検証用で、本番の配布承認を兼ねない。
 
 
 ## 最初の管理者を登録する（新設専用）

@@ -187,7 +187,7 @@ Bot 所有: Cr 専用 Bot (LUDIARS 管理、token は Vault)。Conexus は現状
 
 C++ 版の新設時は、[本人限定の初回設定](../../native/deploy/FIRST_INSTALL.md) で明示的に予約し、本人が管理 CLI からその端末の登録を承認した場合に限り、最初の直接パスキー登録者 1 名を admin / active とする。既存 DB と通常の初期化は対象外。利用者数だけで判定せず、全削除後も繰り返さない。
 
-従来の Node 版では `users` が 0 件でも自動で admin にしない。admin の付与は `npm run bootstrap-admin -- <userId>` (サーバー上で実行) のみ。既存の DB には影響しない。
+それ以外では、`users` が 0 件でも自動で admin にしない。admin の付与は `cernere-container.sh admin grant-admin <userId>` (サーバー上で実行) のみ。既存の DB には影響しない。
 
 ## 9. データ
 

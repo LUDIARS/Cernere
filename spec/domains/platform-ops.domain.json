@@ -18,15 +18,6 @@
     },
     {
       "pathPattern": "(^|/)scripts/site/public-hardening/"
-    },
-    {
-      "pathPattern": "(^|/)server/scripts/(?:bootstrap-admin|grant-project-data-sharing|project-credential-args|project-credential-cli|project-credential-command|register-oidc-client|register-project|rotate-project-secret)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/(?:bootstrap|index)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/auth/admin-bootstrap\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"platform-ops\" domain: 常駐サーバの起動と点検、運用者がサーバの上で使う 1 回限りの道具、入れ替えの稽古、外部のサービスへの HTTPS と裏の仕事の土台。設定と秘密は configuration-secrets、操作の記録は audit-logging、拠点の間のデータ移行は site-data-transfer が持つ。"

@@ -1,16 +1,14 @@
 # 外部公開する本番 Cernere の設定 (AWS 拠点)
 
 `cr.ai-run-do.com` は Cloudflare Tunnel 経由で誰でも到達できる。Cloudflare Access は前に置かない
-(利用者のログイン画面そのものなので)。ここでは、その前提で本番 (`cernere` / `cernere-frontend`) に
+(利用者のログイン画面そのものなので)。ここでは、その前提で本番 (`cernere`) に
 揃えておく設定を、リポで持つもの・拠点で行うもの・人間が行うものに分けて書く。
 経緯は 2026-10-29 の攻撃可能性調査 (neco 指示)。
 
 ## 経路
 
 ```
-利用者 → Cloudflare → cloudflared (AWS) → cernere-frontend 127.0.0.1:5173 (frontend/serve/index.mjs)
-                                              ├─ 静的ファイル (frontend/dist)
-                                              └─ /api /auth /ws/project /.well-known → cernere 127.0.0.1:8086
+利用者 → Cloudflare → cloudflared (AWS) → cernere 127.0.0.1:5173 (画面、公開してよい API、WebSocket)
 本社など他拠点のサービス → tailnet → cernere <拠点の tailnet IP>:8086
 cernere → cernere-postgres 127.0.0.1:5432 / cernere-redis 127.0.0.1:6379 (要パスワード)
 ```
@@ -19,10 +17,10 @@ cernere → cernere-postgres 127.0.0.1:5432 / cernere-redis 127.0.0.1:6379 (要�
 
 | 項目 | 値 | 理由 |
 |---|---|---|
-| `cernere` の command | `node --run start:server` (server/dist) | `tsx watch` は開発用。コードの反映は deploy (pull → setup のビルド → 再起動) |
-| `CERNERE_ENV` | `production` | 500 の内部メッセージ・詳細ログ・`CERNERE_IDENTITY_VERIFICATION_DISABLED` を本番で無効にする。`NODE_ENV` は setup の npm install から devDependencies を外すので使わない |
+| `cernere` の command | `sh native/deploy/cernere-container.sh serve` | CI が確かめたコンテナだけを動かす。反映は、新しい image を読み込んで `CERNERE_IMAGE` を替え、再起動する |
+| `CERNERE_ENV` | `production` | 500 の内部メッセージ・詳細ログ・`CERNERE_IDENTITY_VERIFICATION_DISABLED` を本番で無効にする |
 | `CERNERE_TRUSTED_PROXIES` | `127.0.0.1,::1` | ループバックから来た要求だけ `CF-Connecting-IP` を接続元とする。これが無いと IP 単位のレート制限が全利用者で 1 枠になる |
-| `cernere-frontend` の command | `node serve/index.mjs` | `vite preview` は本番用ではない。待受は `127.0.0.1` だけ |
+| `CERNERE_WEB_PORT` | `5173` | 画面と、公開してよい API だけを開く口。待受は `127.0.0.1` だけ |
 
 コード側の対策: 本文上限 (既定 256 KiB、`/auth` WS 1 MiB、未昇格ゲスト 16 KiB)、passkey ログイン開始の
 レート制限を「接続元」と「email × 接続元」で数える (email 単独で数えると他人を締め出せる)、
@@ -59,10 +57,7 @@ passkey の公開鍵一括取得・名簿・スキーマ取得・kiosk の authC
 
 ## 手順 (順番どおりに行う)
 
-1. **本社**: `cernere` の紐付けから `CERNERE_IDENTITY_VERIFICATION_DISABLED` を外す。
-   ```sh
-   node scripts/site/public-hardening/hq-vault-unbind.mjs
-   ```
+1. **本社**: Excubitor の Vault の画面で、`cernere` の紐付けから `CERNERE_IDENTITY_VERIFICATION_DISABLED` を外す。
 2. **AWS**: 拠点のシェル (Excubitor の terminal profile 経由でよい) で `scripts/site/public-hardening/aws-site.sh` を流す。
    何度流しても同じ結果になり、秘密の値は表示しない。行うことは次の 4 つ。
    - Redis パスワードを拠点で作る (`~/.config/cernere/datastores.env`、0600)
@@ -72,7 +67,7 @@ passkey の公開鍵一括取得・名簿・スキーマ取得・kiosk の authC
    - cloudflared の Tunnel トークンをプロセス引数から `--token-file` へ移す (接続を確認できなければ元に戻す)。
      Tunnel は AWS の全公開サービス (GLAB 等) が共有するので、切り替え直後に各ホスト名の到達を確認する
    Redis はパスワード必須になるので、**この直後に 3 まで進める** (間が空くと、動いている Cernere が NOAUTH で止まる)。
-3. **AWS**: Excubitor の peer operation で `cernere` → `cernere-frontend` の順に deploy (setup でビルドされる)。
+3. **AWS**: Excubitor の peer operation で `cernere` を deploy する。
    `http://127.0.0.1:8086/health` と `https://cr.ai-run-do.com/` を確認する。
 
 戻すときは、旧 compose (Redis はパスワード無し・全インターフェース待受) で `docker compose up -d postgres redis`、

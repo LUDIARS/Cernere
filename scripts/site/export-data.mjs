@@ -1,7 +1,4 @@
-// Excubitor の data-export 入口: --output <絶対パス>。
-// 停止中の Cernere の Postgres を pg_dump -Fc で論理ダンプし、 ヘッダ付きの 1 ファイル bundle にする。
-// 形式と設定は spec/setup/site-data-transfer.md。 Redis (セッション) は含めない。
-
-import { runServerScript } from "./lib/run-server-script.mjs";
-
-process.exitCode = await runServerScript("site-data-export", "export-cli.ts", process.argv.slice(2));
+// Excubitor の data-export の入口。Node 版と一緒に実体が無くなったので、理由を出して止まる。
+// cernere-admin export-data はあるが、pg_dump / pg_restore 17 を動かす場所が決まっていない (spec/setup/site-data-transfer.md)。
+console.error("[site-data-export] not available from Excubitor yet; see spec/setup/site-data-transfer.md");
+process.exit(1);

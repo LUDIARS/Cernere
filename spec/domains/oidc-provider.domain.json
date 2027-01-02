@@ -14,21 +14,6 @@
       "pathPattern": "(^|/)native/tests/(?:app_oidc_tests|live_oidc_tests|oidc_samples)\\.[^/]+$"
     },
     {
-      "pathPattern": "(^|/)server/src/auth/(?:oidc-key-repository|oidc-keys)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/http/oidc-handler\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/oidc/"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/auth/(?:oidc-key-persistence|oidc-keys|oidc-keys-rotation)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/oidc/"
-    },
-    {
       "pathPattern": "(^|/)migrations/039_oidc_signing_keys\\.sql$"
     }
   ],

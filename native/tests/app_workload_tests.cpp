@@ -1,5 +1,5 @@
 // Domain: workload-authority
-// workload の権限の、DB に触れない部分。正解は Node 版の値 (tests/workload_samples.mjs)。
+// workload の権限の、DB に触れない部分。正解は Node 版の値 (消す前に作ったもの)。
 
 #include "app/config.hpp"
 #include "app/user_session.hpp"

@@ -5,9 +5,6 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "(^|/)contracts/migration-dry-run\\.[^/]+$"
-    },
-    {
       "pathPattern": "(^|/)native/src/app/migrate_main\\.[^/]+$"
     },
     {
@@ -18,15 +15,6 @@
     },
     {
       "pathPattern": "(^|/)native/tests/(?:core_sql_split_tests|live_pg_tests)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/db/"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/db/"
-    },
-    {
-      "pathPattern": "/migrations/"
     }
   ],
   "cardTemplate": "Summarise the \"persistence-migration\" domain: Drizzle ORM schema, DB connection, and numbered idempotent SQL migrations with the no-DROP / logical-delete rules.",

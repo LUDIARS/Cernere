@@ -1,5 +1,5 @@
 // Domain: glab-membership
-// GLab の在籍と GitHub 連携の、DB に触れない部分。正解は Node 版の値 (tests/glab_samples.mjs)。
+// GLab の在籍と GitHub 連携の、DB に触れない部分。正解は Node 版の値 (消す前に作ったもの)。
 
 #include "app/glab.hpp"
 #include "core/rsa.hpp"

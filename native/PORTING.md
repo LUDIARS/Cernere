@@ -1,5 +1,8 @@
 # Cernere サーバの C++ 移植 — 調査・棚卸しと対応表
 
+> **Node 版は消した。** この文書は移植の記録として残す。`server/`、`frontend/`、`contracts/`、`native/tests/*.mjs` は、
+> 消す前のコミット (`git log -- server`) にある。テストの値 (`native/tests/*_samples.hpp`、`native/tests/data/`) は、消す前に Node 版で作ったもので、今はそのファイルが元。
+
 `server/` (TypeScript, 343 ファイル・約 33,400 行) を C++23 へ移す作業の正本。
 LUDIARS の C++ 移植 (job `cpp-node-20261030`: Ingenium / Odeum / Curare / Discutere / Manus / Tirocinium) と同じ
 方針・同じ依存で進める。移植の目的は **外から接続を受けるプロセスから npm の依存と Node 同梱部品を外すこと**
@@ -736,7 +739,7 @@ RFC 5903 §8.1 の公開の試験値を使う。
 2. リバースプロキシ (cloudflared → frontend 配信サーバ) で、移植済みの経路だけを C++ 版へ振る。
    残る違い (§4) のうち、使っている経路に当たるものを先に確かめる。
 3. 段階ごとに vitest の同等テストと ctest が両方通ることを確かめてから、振り分けを広げる。
-4. 全経路が移ったら Node 版を止め、`server/` を撤去する (別 PR、人間の判断)。
+4. 全経路が移ったので、Node 版を消した。
 
 ### 6.1 切り替える前に要ること
 

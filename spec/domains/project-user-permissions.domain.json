@@ -3,14 +3,7 @@
   "description": "Read-only effective user permission status scoped to the authenticated project, combining consent and current opt-out decisions.",
   "presetRules": [],
   "templateRules": [],
-  "membership": [
-    {
-      "pathPattern": "(^|/)server/src/project/user-permissions\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/project/user-permissions\\.[^/]+$"
-    }
-  ],
+  "membership": [],
   "specRefs": [
     "spec/feature/project-user-permissions.md"
   ]

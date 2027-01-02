@@ -1,5 +1,5 @@
 // Domain: oidc-provider
-// OIDC / MCP の、DB と Redis に触れない部分。正解は Node 版の値 (tests/oidc_samples.mjs)。
+// OIDC / MCP の、DB と Redis に触れない部分。正解は Node 版の値 (消す前に作ったもの)。
 
 #include <concepts>
 #include <memory>

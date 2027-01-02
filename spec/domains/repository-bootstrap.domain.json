@@ -5,22 +5,7 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "(^|/)scripts/bootstrap\\.[^/]+$"
-    },
-    {
       "pathPattern": "(^|/)scripts/site/(?:build-frontend|setup)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)scripts/site/lib/run-process\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/scripts/(?:verify-vite-lock|vite-lock)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/setup\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/vitest\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"repository-bootstrap\" domain: Developer setup of the repository itself: git submodule retrieval, lib/vestigium build ordering, npm dependency installation and frontend build for server / frontend / packages, lock-file checks, and test-runner setup. Runtime behaviour is out of scope.",

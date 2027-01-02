@@ -5,31 +5,7 @@
   "templateRules": [],
   "membership": [
     {
-      "pathPattern": "(^|/)contracts/(?:admin-owned-schema|service-scopes|service-token-issuer)\\.[^/]+$"
-    },
-    {
       "pathPattern": "(^|/)native/src/app/(?:commands_project|project_dispatch|project_registry|service_templates|ws_project_session)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)native/tests/service_templates\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/http/project-schema-handler\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/project/(?:admin-owned-fields|composite-origin-policy|credential-delivery|credentials|launch-credentials|project-credential-state|registrations|schema|service|service-scopes|service-token-issuer)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/src/ws/(?:project-dispatch|project-errors|project-handler|project-registry)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/http/project-schema-export\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/project/(?:composite-origin-policy|credentials|launch-credentials|project-credential-state|registrations|service-scopes|service-token-issuer|update-schema-partial-meta)\\.[^/]+$"
-    },
-    {
-      "pathPattern": "(^|/)server/tests/ws/(?:project-dispatch|project-dispatch-passkey|project-errors|project-registry|volputas-project-dispatch)\\.[^/]+$"
     }
   ],
   "cardTemplate": "Summarise the \"project-definition\" domain: Project definitions and per-organization enablement: dataSchema/commands/pluginRepository definitions, org_project enable/disable, project credentials, launch tokens and service scopes, and the /ws/project session that a project opens with them.",

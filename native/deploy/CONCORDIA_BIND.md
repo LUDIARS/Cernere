@@ -33,7 +33,7 @@ Cr ログインと以下の操作は承認済み C++ 環境で行う。Cc 親子
 5. 本人専用の信頼できる画面で固定対象を明示確認し、認可を表示・記録せず Ex のローカル管理
    入口へ渡せることが必要。Cr の側の画面は `/settings/concordia-approval` で、C++ 版は
    `CERNERE_WEB_PORT` と `CERNERE_OWNER_RECEIVER`（受け手の https の 127.0.0.1 のアドレス）を設定したときだけ使える。
-   受け手とのやり取りは [CONCORDIA_APPROVAL.md](../../frontend/CONCORDIA_APPROVAL.md) のとおり。
+   受け手とのやり取りは [CONCORDIA_APPROVAL.md](CONCORDIA_APPROVAL.md) のとおり。
    受け手が未整備ならそこで止める。CLI やチャットへの貼付け、AI や Cc への委任は禁止。
 
 ## 二度の本人操作

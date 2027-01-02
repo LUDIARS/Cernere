@@ -25,7 +25,7 @@ Excubitor の runtime config は `EXCUBITOR_SERVICE_CONFIG_JSON` という JSON 
 | 項目 | 本社のテスト用 | 本番 |
 |---|---|---|
 | Cernere | `cernere-test` (`127.0.0.1:8090`) | `cernere` (AWS、`:8086`) |
-| ログイン画面 | `cernere-frontend-test` (`127.0.0.1:5174`) | `cernere-frontend` |
+| ログイン画面 | 同じ `cernere-test` (`127.0.0.1:5174`) | 同じ `cernere` (`:5173`) |
 | GLAB | `glab-test` (GLAB カタログ、`:5188`) | `glab` (AWS) |
 | Cernere DB | 共有 Postgres の `cernere_test` (空から作る) | `cernere` |
 | GLAB DB | 共有 Postgres の `glab_test` | `glab` |
@@ -44,7 +44,7 @@ Excubitor の runtime config は `EXCUBITOR_SERVICE_CONFIG_JSON` という JSON 
      `JWT_SECRET` と `CERNERE_SECRET_KEY` (新しい乱数)、
      `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` / `GITHUB_REDIRECT_URI` /
      `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI`。OAuth の 6 個は
-     `server/src/lib/env-bootstrap.ts` が空を拒否するので必須。テストではパスワードでログインし OAuth を
+     起動時の検査が空を拒否するので必須。テストではパスワードでログインし OAuth を
      使わないため、本番の値は入れずダミー (例 `unused-hq-test`、REDIRECT は
      `http://127.0.0.1:8090/auth/<github|google>/callback`) にする (2026-10-12 本社で投入済み)
    - `cernere-test` の共有 binding に `REDIS_URL` を入れる (共有 Redis は認証が要り、パスワードは本番の
@@ -55,7 +55,7 @@ Excubitor の runtime config は `EXCUBITOR_SERVICE_CONFIG_JSON` という JSON 
 4. `cernere_test` の `managed_projects` で `key = 'excubitor'` の `client_id` と `client_secret_hash`
    (`crypt(secret, gen_salt('bf', 12))`) を、手順 2 の `EXCUBITOR_CERNERE_*` に合わせる。
    migration 028 はランダム値で作るため、そのままでは発行が 401 になる。
-5. `cernere-frontend-test` を起動し、テスト用の利用者を作る。最初の利用者が管理者になる。
+5. `http://127.0.0.1:5174` を開き、テスト用の利用者を作る。最初の利用者が管理者になる。
    起動用資格情報の発行は管理者を 1 人以上要求するので、これが済むまで `glab-test` は起動できない。
 6. `glab-test` を起動する。
 
