@@ -62,21 +62,28 @@ void act(Desk& desk, const std::string& operation) {
 }
 
 Html list(Desk& desk) {
-	Html rows;
+	const auto& me = desk.member();
+	Html rows, memberships;
 	for (const auto& organization : desk.ask("organization", "list")) {
 		const auto role = text(organization, "myRole");
 		const auto found = std::ranges::find(roles, role, &RoleView::value);
-		rows += html(R"(<a class="card row" href="/organizations?id={}"><div><strong>{}</strong><p class="note">{}</p></div><span class="badge blue">{}</span></a>)", text(organization, "id"),
-		             text(organization, "name"), text(organization, "slug"), found == roles.end() ? std::string_view(role) : found->label);
+		const auto label = found == roles.end() ? std::string_view(role) : found->label;
+		const auto id = text(organization, "id"), name = text(organization, "name");
+		rows += html(R"(<a class="card row" href="/organizations?id={}"><div><strong>{}</strong><p class="note">{}</p></div><span class="badge blue">{}</span></a>)",
+		             id, name, text(organization, "slug"), label);
+		memberships += html(R"(<p><strong>{}</strong>（{}）<br>組織UUID<br><code>{}</code></p>)", name, label, id);
 	}
 	if (rows.empty()) rows = html(R"(<p class="note">所属している組織はまだありません。</p>)");
 	Html create;
-	if (desk.member().admin) {
+	if (me.admin) {
 		create = html(R"(<section class="panel"><h2>組織を作る</h2><form data-form><label for="name">名前</label><input id="name" name="name" required value="{}">
 <label for="slug">短い名前 (英数字)</label><input id="slug" name="slug" required value="{}"><label for="description">説明</label><input id="description" name="description" value="{}">
 <button class="primary" name="do" value="create">作る</button></form></section>)", desk.field("name"), desk.field("slug"), desk.field("description"));
 	}
-	return html(R"(<section class="panel"><h2>所属している組織</h2>{}</section>{})", rows, create);
+	return html(R"(<details class="panel"><summary>本人UUIDと所属を確認</summary>
+<p>本人UUID<br><code>{}</code></p><p>Cernere での権限　{}</p>{}</details>
+<section class="panel"><h2>所属している組織</h2>{}</section>{})",
+	            me.id, me.admin ? "管理者" : "一般", memberships, rows, create);
 }
 
 Html candidates(Desk& desk, const std::set<std::string>& members, int rank) {

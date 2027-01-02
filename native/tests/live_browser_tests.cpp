@@ -124,6 +124,25 @@ LAPILLI_TEST("browser: the inside of a screen needs the person, their role, and 
 	LAPILLI_CHECK_EQ(part(site.port, "/profile", alice).result_int(), 200u);
 }
 
+LAPILLI_TEST("browser: only the signed-in person's UUID, effective role and memberships appear in the identity panel") {
+	const Site site;
+	auto& db = world().db;
+	const auto org = *db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES(gen_random_uuid(),'A & B','self-view',$1) RETURNING id", {bob}).at(0, "id");
+	db.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'leader')", {org, bob, alice});
+	LAPILLI_CHECK_EQ(part(site.port, "/organizations", "").result_int(), 401u);
+	const auto own = part(site.port, "/organizations?userId=" + bob, alice);
+	LAPILLI_CHECK(own.result_int() == 200 && own[http::field::cache_control] == "no-store");
+	LAPILLI_CHECK(own.body().contains("<code>" + alice + "</code>") && own.body().contains("Cernere での権限　一般"));
+	LAPILLI_CHECK(own.body().contains("<code>" + org + "</code>") && own.body().contains("A &amp; B</strong>（リーダー）"));
+	LAPILLI_CHECK(!own.body().contains(bob) && !own.body().contains("オーナー") && !own.body().contains("Bearer "));
+	const auto other = part(site.port, "/organizations", admin);
+	LAPILLI_CHECK(other.body().contains("<code>" + admin + "</code>") && other.body().contains("Cernere での権限　管理者"));
+	LAPILLI_CHECK(!other.body().contains(org) && !other.body().contains(alice) && !other.body().contains(bob));
+	db.query("DELETE FROM organization_members WHERE organization_id=$1 AND user_id=$2", {org, alice});
+	const auto after = part(site.port, "/organizations", alice);
+	LAPILLI_CHECK(after.result_int() == 200 && !after.body().contains(org) && after.body().contains("所属している組織はまだありません"));
+}
+
 LAPILLI_TEST("browser: people read their own sign-ins, page by page, also while they wait for approval") {
 	const Site site;
 	auto& w = world();
