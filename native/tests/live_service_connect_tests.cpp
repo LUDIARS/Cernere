@@ -1,6 +1,7 @@
 // Domain: native-live-verification
 // サービスの自動接続 (/connect と service-connect の口と operator.*) を、実際の DB と Redis で通す。
 #include <thread>
+#include <boost/beast/websocket.hpp>
 
 #include "app/browser.hpp"
 #include "app/service_connect.hpp"
@@ -11,7 +12,7 @@ namespace cr::test {
 static const RequireEnv needed{"CR_TEST_DATABASE_URL", "CR_TEST_REDIS_URL", "CR_MIGRATIONS_DIR"};
 
 World& world() {
-	static World made([](World& w) { w.config.connect_domain = "example.test"; });
+	static World made([](World& w) { w.config.connect_domain = "example.test"; w.config.oidc_issuer = frontend; });
 	return made;
 }
 
@@ -23,17 +24,67 @@ const std::string challenge = lapilli::crypto::base64url_encode(lapilli::crypto:
 const std::string key = app::connect::project_key(*app::connect::find_kind("concordia"), host);
 
 Json payload(const std::string& at = host, const std::string& client_id = {}) { return Json{{"service", "concordia"}, {"host", at}, {"codeChallenge", challenge}, {"clientId", client_id}}; }
-std::string code_for(const std::string& action, const Json& asked, const std::string& proof = {}) { return world().command(admin, "service_connect", action, asked, proof).at("code").get<std::string>(); }
+// 合成の本人確認記録を使う。WebAuthn の検証自体は live_http と core_webauthn で行う。
+std::string fixture_access(std::int64_t lifetime = 900) {
+	auto& w = world();
+	const auto now = core::now_ms() / 1000;
+	auto claims = app::verify_user_token(w.db, w.config, w.token_for(admin), now);
+	claims["authentication"] = Json{{"authTime", now - 10}, {"authTimeMs", (now - 10) * 1000},
+	                                {"revision", claims.at("mfaRevision")}, {"amr", Json::array({"pop", "mfa"})}};
+	return core::jwt::sign_hs256(claims, w.config.jwt_secret, now, lifetime);
+}
+
+std::string code_for(const std::string& action, const Json& asked, const std::string& proof = {}, std::int64_t lifetime = 900) {
+	auto& w = world();
+	const auto id = "session-" + admin;
+	w.sessions->put_session(id, admin, core::now_ms() + 600'000, fixture_access(lifetime));
+	app::UserFullState state;
+	state.user_id = admin;
+	state.session_id = id;
+	w.sessions->set_user_state(state);
+	const auto evidence = proof.empty() ? "" : app::issue_action_proof(w.redis, {admin, "ws:" + id, "service_connect." + action, proof}).at("proof").get<std::string>();
+	return w.dispatcher->dispatch(admin, id, "service_connect", action, asked, evidence).at("code").get<std::string>();
+}
 
 Reply redeem(const std::string& code, const std::string& with = verifier, const std::string& at = host) {
 	world().redis.command({"DEL", "ratelimit:service-connect:127.0.0.1"});
 	return request(http::verb::post, "/api/auth/service-connect/redeem", {{"Content-Type", "application/json"}}, Json{{"code", code}, {"codeVerifier", with}, {"host", at}}.dump());
 }
-int sign_in(const Json& credentials) {
+Reply project_login(const Json& credentials) {
 	world().redis.command({"DEL", "ratelimit:login:127.0.0.1"});
 	return request(http::verb::post, "/api/auth/login", {{"Content-Type", "application/json"}},
-	               Json{{"grant_type", "project_credentials"}, {"client_id", credentials.at("clientId")}, {"client_secret", credentials.at("clientSecret")}}.dump()).status;
+	               Json{{"grant_type", "project_credentials"}, {"client_id", credentials.at("clientId")}, {"client_secret", credentials.at("clientSecret")}}.dump());
 }
+int sign_in(const Json& credentials) { return project_login(credentials).status; }
+
+class OperatorSocket {
+	asio::io_context io;
+	beast::websocket::stream<tcp::socket> socket{io};
+
+public:
+	explicit OperatorSocket(const Json& service) {
+		const auto login = project_login(service);
+		LAPILLI_CHECK_EQ(login.status, 200);
+		socket.next_layer().connect({asio::ip::make_address("127.0.0.1"), world().port});
+		socket.set_option(beast::websocket::stream_base::decorator([&](beast::websocket::request_type& req) {
+			req.set(http::field::sec_websocket_protocol, "bearer, " + login.body.at("accessToken").get<std::string>());
+		}));
+		socket.handshake("127.0.0.1", "/ws/project");
+	}
+	Json ask(const std::string& action, const Json& body) {
+		socket.write(asio::buffer(Json{{"type", "module_request"}, {"module", "operator"}, {"action", action}, {"payload", body}, {"request_id", 1}}.dump()));
+		while (true) {
+			beast::flat_buffer buffer;
+			socket.read(buffer);
+			const auto msg = lapilli::json::parse(beast::buffers_to_string(buffer.data()));
+			if (!msg.contains("request_id")) continue;
+			if (msg.at("type") == "module_response") return msg.at("payload");
+			LAPILLI_CHECK(msg.at("type") == "error" && msg.at("error").at("retryable") == false);
+			return nullptr;
+		}
+	}
+};
+
 /** つながったサービスからの要求。 */
 Json as_service(const std::string& action, const Json& asked, const std::string& project = key) {
 	auto& w = world();
@@ -203,7 +254,7 @@ LAPILLI_TEST("service connect screen: who sees it, what it shows, and where it s
 		socket.connect({asio::ip::make_address("127.0.0.1"), port});
 		http::request<http::string_body> sent{verb, target, 11};
 		sent.set(http::field::host, "id.example.test");
-		if (!person.empty()) sent.set(http::field::authorization, "Bearer " + w.token_for(person));
+		if (!person.empty()) sent.set(http::field::authorization, "Bearer " + (person == admin ? fixture_access() : w.token_for(person)));
 		sent.set(http::field::content_type, "application/x-www-form-urlencoded");
 		sent.body() = form;
 		if (verb == http::verb::post) sent.prepare_payload();
@@ -231,6 +282,16 @@ LAPILLI_TEST("service connect screen: who sees it, what it shows, and where it s
 	LAPILLI_CHECK(sent.starts_with("https://" + host + "/auth/cernere/callback?first=1&code=scc_") && sent.ends_with("&state=" + state));
 	const auto given = redeem(sent.substr(sent.find("scc_"), 47));
 	LAPILLI_CHECK_EQ(given.status, 200);
+	OperatorSocket service(given.body);
+	const auto login = service.ask("login", Json{{"code", given.body.at("loginCode")}, {"codeVerifier", verifier}});
+	const Json check{{"operatorToken", login.at("operatorToken")}};
+	const auto identity = service.ask("verify", check);
+	LAPILLI_CHECK(identity == login.at("session") && identity.at("issuer") == frontend && identity.at("userId") == admin);
+	LAPILLI_CHECK(identity.at("tenantKind") == "personal" && identity.at("tenantId") == admin && identity.at("membershipRole").is_null());
+	LAPILLI_CHECK(identity.at("scope") == "operator:identity" && identity.at("authExpiresAt") == identity.at("expiresAt"));
+	LAPILLI_CHECK(identity.at("authExpiresAt").get<long long>() - identity.at("authTime").get<long long>() == 910);
+	LAPILLI_CHECK(!identity.contains("source") && !identity.contains("deviceId") && !identity.contains("sessionId"));
+	LAPILLI_CHECK(service.ask("logout", check).at("revoked") == true && service.ask("verify", check).is_null());
 	// つながったあとは、押さずに戻る。
 	const auto known = at(host, "&client_id=" + given.body.at("clientId").get<std::string>());
 	const auto passing = ask(http::verb::post, "/screen/connect" + known, admin);
@@ -245,6 +306,102 @@ LAPILLI_TEST("service connect screen: who sees it, what it shows, and where it s
 	const auto begun = request(http::verb::post, "/api/auth/action/begin", {{"Content-Type", "application/json"}, {"Authorization", "Bearer " + w.token_for(admin)}}, proof.body());
 	LAPILLI_CHECK_EQ(begun.status, 200);
 	server.stop();
+}
+
+LAPILLI_TEST("operator identity: explicit tenant, current membership and role, no self-asserted scope") {
+	auto& w = world();
+	const auto service = connected();
+	const auto client = service.at("clientId").get<std::string>();
+	OperatorSocket socket(service);
+	const std::string org1 = app::random_uuid(), org2 = app::random_uuid();
+	for (const auto& org : {org1, org2})
+		w.db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,$2,$2,$3)", {org, org, alice});
+	const auto pin = [&](const std::string& org) {
+		w.command(admin, "managed_project", "update_schema", Json{{"key", key}, {"operator_tenant", org}}, key);
+	};
+	const auto join = [&](const std::string& org, const std::string& role) {
+		w.db.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,$3)", {org, admin, role});
+	};
+	const auto issue = [&] { return code_for("login", payload(host, client)); };
+	const auto exchange = [&](const std::string& code) {
+		return socket.ask("login", Json{{"code", code}, {"codeVerifier", verifier}, {"tenantId", org2}, {"userId", alice},
+		                                {"issuer", "https://other.example.test"}, {"scope", "admin"}});
+	};
+	const auto revoked = [&](const Json& login) { return socket.ask("verify", Json{{"operatorToken", login.at("operatorToken")}}).is_null(); };
+	pin(org1);
+	LAPILLI_CHECK(refusal(issue).starts_with("401")); // 無所属で組織の資格は出ない
+	join(org1, "owner");
+	join(org2, "member");
+	app::ProjectCommandContext ctx{key, w.db, w.config, w.projects, w.redis, nullptr};
+	w.project_dispatcher.dispatch(ctx, "managed_project", "update_schema", Json{{"operator_tenant", org2}});
+	const auto first = exchange(issue());
+	const auto facts = first.at("session");
+	LAPILLI_CHECK(facts.at("tenantKind") == "organization" && facts.at("tenantId") == org1 && facts.at("membershipRole") == "owner");
+	LAPILLI_CHECK(facts.at("issuer") == frontend && facts.at("userId") == admin && facts.at("scope") == "operator:identity");
+	const auto pending = issue();
+	pin(org2);
+	LAPILLI_CHECK(revoked(first) && exchange(pending).is_null());
+	const auto second = exchange(issue());
+	const auto other = second.at("session");
+	LAPILLI_CHECK(other.at("tenantId") == org2 && other.at("membershipRole") == "member" && other.at("userId") == admin);
+	LAPILLI_CHECK(other.at("revocationGeneration") != facts.at("revocationGeneration"));
+	for (const auto& role : {"admin", "member"}) {
+		w.db.query("UPDATE organization_members SET role=$1 WHERE organization_id=$2 AND user_id=$3", {role, org2, admin});
+		LAPILLI_CHECK(revoked(second));
+	}
+	const auto third = exchange(issue());
+	w.db.query("DELETE FROM organization_members WHERE organization_id=$1 AND user_id=$2", {org2, admin});
+	LAPILLI_CHECK(revoked(third) && refusal(issue).starts_with("401"));
+	join(org2, "member");
+	LAPILLI_CHECK(revoked(third));
+	pin(org1);
+	LAPILLI_CHECK(revoked(first));
+}
+
+LAPILLI_TEST("operator identity: registration rotation revokes outstanding codes and sessions, old facts stay closed") {
+	auto& w = world();
+	const auto before = connected();
+	const auto client = before.at("clientId").get<std::string>();
+	const auto prior = as_service("login", Json{{"code", before.at("loginCode")}, {"codeVerifier", verifier}});
+	const auto old = code_for("login", payload(host, client));
+	const auto stale = code_for("relink", payload(), host);
+	const auto after = redeem(code_for("relink", payload(), host));
+	LAPILLI_CHECK_EQ(after.status, 200);
+	LAPILLI_CHECK_EQ(redeem(stale).status, 401);
+	OperatorSocket socket(after.body);
+	const auto login = [&](const Json& code) { return socket.ask("login", Json{{"code", code}, {"codeVerifier", verifier}}); };
+	const auto check = [&](const Json& entry) { return socket.ask("verify", Json{{"operatorToken", entry.at("operatorToken")}}); };
+	LAPILLI_CHECK(login(old).is_null() && check(prior).is_null());
+	const auto current = login(after.body.at("loginCode"));
+	LAPILLI_CHECK(check(current).at("credentialGeneration") == 1);
+	w.db.query("UPDATE users SET mfa_revision=mfa_revision+1 WHERE id=$1", {admin});
+	LAPILLI_CHECK(check(current).is_null());
+	const auto entry = login(code_for("login", payload(host, client)));
+	const auto stored = "operator-session:" + lapilli::crypto::sha256_hex(entry.at("operatorToken").get<std::string>());
+	auto incomplete = Json::parse(*w.redis.get(stored));
+	incomplete.at("binding").erase("issuer");
+	w.redis.set_ex(stored, incomplete.dump(), 60);
+	LAPILLI_CHECK(check(entry).is_null());
+	w.db.query("UPDATE managed_projects SET schema_definition=schema_definition-'operator_tenant' WHERE key=$1", {key});
+	LAPILLI_CHECK(refusal([&] { code_for("login", payload(host, client)); }).starts_with("401"));
+}
+
+LAPILLI_TEST("operator identity: authentication evidence, trusted issuer and original expiry are mandatory") {
+	auto& w = world();
+	const auto service = connected();
+	const auto asked = payload(host, service.at("clientId").get<std::string>());
+	LAPILLI_CHECK(refusal([&] { w.command(admin, "service_connect", "login", asked); }).starts_with("401"));
+	w.config.oidc_issuer.clear();
+	LAPILLI_CHECK(refusal([&] { code_for("login", asked); }).starts_with("401"));
+	w.config.oidc_issuer = frontend;
+	OperatorSocket socket(service);
+	const auto login = [&](const std::string& code) { return socket.ask("login", Json{{"code", code}, {"codeVerifier", verifier}}); };
+	const auto entry = login(code_for("login", asked, {}, 3));
+	const Json check{{"operatorToken", entry.at("operatorToken")}};
+	const auto pending = code_for("login", asked, {}, 3);
+	LAPILLI_CHECK(!socket.ask("verify", check).is_null());
+	std::this_thread::sleep_for(std::chrono::seconds(4));
+	LAPILLI_CHECK(socket.ask("verify", check).is_null() && login(pending).is_null());
 }
 
 LAPILLI_TEST("service connect: without a domain it is off") {

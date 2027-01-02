@@ -166,6 +166,7 @@ Json Dispatcher::call(const HttpCall& call, const std::string& proof) {
 	authorize(call, proof);
 	try {
 		CommandContext ctx = context(call.user_id, call.binding);
+		ctx.verified_claims = call.verified_claims;
 		Json result = execute(ctx, call.module, call.action, call.payload);
 		record(call, std::nullopt);
 		return result;

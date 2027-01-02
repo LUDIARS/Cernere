@@ -10,6 +10,7 @@
 #include "app/project_schema.hpp"
 #include "core/integer.hpp"
 #include "core/time.hpp"
+#include "core/jwt.hpp"
 #include "lapilli/crypto.hpp"
 #include "lapilli/url.hpp"
 
@@ -29,7 +30,13 @@ std::string text(const Json& object, const char* key) {
 	return value != nullptr && value->is_string() ? value->get<std::string>() : std::string();
 }
 
-std::int64_t integer(const Json& value) { return static_cast<std::int64_t>(lapilli::json::js_number_value(value)); }
+Revoked changed() { return Revoked("Operator authorization changed"); }
+
+std::int64_t timestamp(const Json& object, const char* key) {
+	const auto* field = cmd::field(object, key);
+	if (!field || !field->is_number_integer() || *field <= 0 || *field > 9007199254740991LL) throw changed();
+	return field->get<std::int64_t>();
+}
 
 std::string new_secret(std::string_view prefix) {
 	return std::string(prefix) + lapilli::crypto::base64url_encode(lapilli::crypto::random_bytes(secret_bytes));
@@ -48,33 +55,107 @@ std::optional<std::string> store_key(std::string_view place, std::string_view pr
 Json person_facts(io::Database& db, const std::string& user_id) {
 	const auto state = current_user_state(db, user_id);
 	if (state.role != "admin" || state.effective_access_status != "active") throw AppError(403, "System admin required");
-	return Json{{"userId", user_id}, {"authEpoch", state.auth_epoch}, {"mfaRevision", state.mfa_revision}};
-}
-
-/** 発行したときから、管理者のまま、認証の世代も変わっていないこと。 */
-void require_unchanged(io::Database& db, const Json& record) {
-	const Json now = person_facts(db, text(record, "userId"));
-	if (now.at("authEpoch") != record.at("authEpoch") || now.at("mfaRevision") != record.at("mfaRevision")) throw AppError(401, "Operator authorization changed");
+	const auto row = db.query("SELECT access_revision FROM users WHERE id=$1", {user_id});
+	if (row.empty()) throw changed();
+	return Json{{"userId", state.sub}, {"authEpoch", state.auth_epoch}, {"mfaRevision", state.mfa_revision},
+	            {"accessRevision", *row.rows[0][0]}, {"account", state.federation_subject.value_or("")}};
 }
 
 // ── 登録 ──
 
 struct Registration {
-	std::string key, client_id, connected_host;
+	std::string key, client_id, connected_host, tenant, revision;
 	bool active = false;
 	std::int64_t generation = 0;
 };
 
 std::optional<Registration> find_registration(io::Database& db, const std::string& key) {
-	const auto rows = db.query("SELECT client_id, coalesce(schema_definition->>'connected_host',''), is_active, credential_generation FROM managed_projects WHERE key = $1", {key});
+	const auto rows = db.query("SELECT client_id, coalesce(schema_definition->>'connected_host',''), is_active, credential_generation, "
+	                           "coalesce(schema_definition->>'operator_tenant',''), xmin::text FROM managed_projects WHERE key = $1", {key});
 	if (rows.empty()) return std::nullopt;
 	const auto& row = rows.rows[0];
-	return Registration{key, *row[0], *row[1], row[2] == "t", core::require_integer<std::int64_t>(*row[3])};
+	return Registration{key, *row[0], *row[1], *row[4], *row[5], row[2] == "t", core::require_integer<std::int64_t>(*row[3])};
 }
 
 /** 生きている登録が、別の使い方で先に取られた鍵ではないこと。 */
 void require_same_host(const Registration& found, const std::string& host) {
 	if (found.active && found.connected_host != host) throw AppError(409, "The project key for this service is used by another registration", "service_connect_taken");
+}
+
+// HTTP と WS の検証済みの値だけを持ち越す。本人 token や要求本文は保存しない。
+void bind_source(CommandContext& ctx, Json& record) {
+	std::optional<RedisSession> ws;
+	if (!ctx.verified_claims) {
+		ws = ctx.sessions.get_session(ctx.session_id);
+		if (!ws || ws->user_id != ctx.user_id) throw changed();
+	}
+	const auto& claims = ws ? ws->authorization : *ctx.verified_claims;
+	Json source = Json::object();
+	for (const auto* field : {"sub", "role", "tokenType", "iat", "exp", "authEpoch", "mfaRevision", "authentication", "deviceId"})
+		if (claims.contains(field)) source[field] = claims.at(field);
+	auto until = timestamp(source, "exp");
+	if (ws) until = std::min(until, core::parse_iso8601(ws->expires_at).value_or(0) / 1000);
+	record["source"] = std::move(source);
+	record["authExpiresAt"] = until;
+	record["expiresAt"] = std::min(until, core::now_ms() / 1000 + session_ttl_seconds);
+}
+
+void check_source(io::Database& db, const Config& config, const Json& record) {
+	const auto* source = cmd::field(record, "source");
+	const auto user = text(record, "userId");
+	if (!is_uuid(user) || !source || !source->is_object() || text(*source, "sub") != user) throw changed();
+	try {
+		core::jwt::check_user_access_claims(*source);
+	} catch (const core::jwt::JwtError&) {
+		throw changed();
+	}
+	const auto facts = person_facts(db, user);
+	for (const auto& [name, value] : facts.items())
+		if (!record.contains(name) || record.at(name) != value) throw changed();
+	for (const auto* field : {"authEpoch", "mfaRevision"})
+		if (!source->contains(field) || source->at(field) != facts.at(field)) throw changed();
+	const auto* auth = cmd::field(*source, "authentication");
+	const auto now = core::now_ms() / 1000;
+	const auto until = timestamp(record, "authExpiresAt");
+	if (!auth || !auth->is_object() || timestamp(*auth, "authTimeMs") / 1000 != timestamp(*auth, "authTime") ||
+	    timestamp(*auth, "authTime") > timestamp(*source, "iat") || timestamp(*source, "iat") > now ||
+	    timestamp(*source, "exp") < until || timestamp(record, "expiresAt") > until || timestamp(record, "expiresAt") <= now)
+		throw changed();
+	assert_user_session_current(db, config, *source);
+}
+
+// 発行、引換え、照会で同じ台帳を引く。初回の個人登録だけを明示的に作る。
+// xmin は短命な照合用。役割をいったん変えて戻した場合や再加入も別の世代になる。
+Json binding(io::Database& db, const Config& config, const Json& record, const std::optional<Registration>& found) {
+	check_source(db, config, record);
+	const auto issuer = lapilli::url::parse(config.oidc_issuer);
+	const auto host = text(record, "host");
+	const auto* kind = find_kind(text(record, "service"));
+	if (!issuer || issuer->protocol != "https:" || issuer->origin() != config.oidc_issuer || !kind ||
+	    !is_connectable(config, host) || project_key(*kind, host) != text(record, "projectKey")) throw changed();
+	const auto user = text(record, "userId");
+	const std::string tenant = found ? found->tenant : "personal";
+	Json out{{"issuer", config.oidc_issuer}, {"scope", "operator:identity"}, {"tenantKind", "personal"},
+	         {"tenantId", user}, {"membershipRole", nullptr}, {"credentialGeneration", found ? found->generation : -1},
+	         {"registration", found ? lapilli::crypto::sha256_hex(found->client_id + "/" + found->revision) : ""}};
+	if (tenant != "personal") {
+		if (!is_uuid(tenant)) throw changed();
+		const auto rows = db.query("SELECT m.organization_id, m.role, m.xmin::text, extract(epoch FROM m.joined_at)::text "
+		                           "FROM organization_members m JOIN organizations o ON o.id=m.organization_id "
+		                           "WHERE m.user_id=$1 AND m.organization_id=$2", {user, tenant});
+		if (rows.empty()) throw changed();
+		const auto& member = rows.rows[0];
+		if (member[1] != "owner" && member[1] != "admin" && member[1] != "maintainer" && member[1] != "leader" && member[1] != "member") throw changed();
+		out["tenantKind"] = "organization";
+		out["tenantId"] = *member[0];
+		out["membershipRole"] = *member[1];
+		out["membership"] = *member[2] + "/" + *member[3];
+	}
+	return out;
+}
+
+void require_binding(const Json& record, const Json& current) {
+	if (!record.contains("binding") || record.at("binding") != current) throw changed();
 }
 
 // ── 画面からの操作 ──
@@ -118,6 +199,8 @@ Json issue_code(CommandContext& ctx, const Json& p, const std::string& purpose) 
 	record["host"] = asked.host;
 	record["projectKey"] = key;
 	record["challenge"] = asked.challenge;
+	bind_source(ctx, record);
+	record["binding"] = binding(ctx.db, ctx.config, record, found);
 	const auto code = new_secret(code_prefix);
 	ctx.sessions.redis().set_ex(*store_key("service-connect:", code_prefix, code), lapilli::json::stringify(record), code_ttl_seconds);
 	return Json{{"code", code}};
@@ -144,11 +227,13 @@ Json give_credentials(AuthDeps& deps, const Json& record) {
 	if (kind == nullptr) throw AppError(400, "Unknown service");
 	const auto found = find_registration(deps.db, key);
 	if (found) require_same_host(*found, host);
+	if ((found && found->active) != (text(record, "purpose") == "relink")) throw AppError(409, "Registration changed");
+	require_binding(record, binding(deps.db, deps.config, record, found));
 	Json issued;
 	if (!found || !found->active) {
 		const Json definition{{"project", {{"key", key}, {"name", std::string(kind->title) + " (" + host + ")"}, {"description", "ログインのときに自動でつないだサービス"}}},
 		                      {"endpoint", {{"url", "https://" + host}}},
-		                      {"connected_host", host}};
+		                      {"connected_host", host}, {"operator_tenant", found ? found->tenant : "personal"}};
 		// 同じときに別の要求が先に登録していれば、ここで 409 になる。
 		issued = update_schema(deps.db, deps.sessions.redis(), deps.config, key, definition, {.admin = user, .create = true});
 	} else if (text(record, "purpose") != "relink") {
@@ -166,28 +251,36 @@ Json give_credentials(AuthDeps& deps, const Json& record) {
 // ── 管理者のセッション (/ws/project の operator.*) ──
 
 /** 自動接続で登録した、その名前のサービスだけが使える。 */
-void require_connected(ProjectCommandContext& ctx, const std::string& host = {}) {
+void require_connected(ProjectCommandContext& ctx, const Json& record) {
 	const auto found = find_registration(ctx.db, ctx.project_key);
-	if (!found || !found->active || found->connected_host.empty() || (!host.empty() && found->connected_host != host)) {
+	if (!found || !found->active || found->connected_host.empty() || found->connected_host != text(record, "host"))
 		throw AppError(403, "Operator login is only available to a connected service");
-	}
+	require_binding(record, binding(ctx.db, ctx.config, record, found));
 }
 
 Json view(const Json& record) {
-	return Json{{"userId", record.at("userId")}, {"projectKey", record.at("projectKey")}, {"role", "admin"}, {"authTime", record.at("authTime")}, {"expiresAt", record.at("expiresAt")}};
+	const auto& bound = record.at("binding");
+	Json result{{"role", "admin"}, {"authTime", record.at("source").at("authentication").at("authTime")}};
+	for (const auto* field : {"userId", "projectKey", "authExpiresAt", "expiresAt", "authEpoch", "mfaRevision"})
+		result[field] = record.at(field);
+	for (const auto* field : {"issuer", "tenantKind", "tenantId", "membershipRole", "scope", "credentialGeneration"})
+		result[field] = bound.at(field);
+	result["revocationGeneration"] = lapilli::crypto::sha256_hex(record.dump());
+	return result;
 }
 
 Json operator_login(ProjectCommandContext& ctx, const Json& p) {
 	SessionStore(ctx.redis, ctx.db, ctx.config).check_rate_limit("operator-login:" + ctx.project_key, 60, 60);
 	const Json record = take_code(ctx.redis, text(p, "code"), text(p, "codeVerifier"));
 	if (text(record, "purpose") != "login" || text(record, "projectKey") != ctx.project_key) throw AppError(401, "The connection code is for another use", "service_connect_code");
-	require_connected(ctx, text(record, "host"));
-	require_unchanged(ctx.db, record);
-	const auto now = core::now_ms() / 1000;
-	const Json session{{"userId", record.at("userId")}, {"projectKey", ctx.project_key}, {"authEpoch", record.at("authEpoch")}, {"mfaRevision", record.at("mfaRevision")},
-	                   {"authTime", now}, {"expiresAt", now + session_ttl_seconds}};
+	require_connected(ctx, record);
+	Json session = record;
+	session.erase("challenge");
+	session["sessionId"] = random_uuid();
+	const auto ttl = timestamp(record, "expiresAt") - core::now_ms() / 1000;
+	if (ttl <= 0) throw changed();
 	const auto token = new_secret(session_prefix);
-	ctx.redis.set_ex(*store_key("operator-session:", session_prefix, token), lapilli::json::stringify(session), session_ttl_seconds);
+	ctx.redis.set_ex(*store_key("operator-session:", session_prefix, token), lapilli::json::stringify(session), ttl);
 	return Json{{"operatorToken", token}, {"session", view(session)}};
 }
 
@@ -203,9 +296,8 @@ Session operator_session(ProjectCommandContext& ctx, const Json& p) {
 	const auto raw = ctx.redis.get(*key);
 	if (!raw) throw refuse();
 	auto record = lapilli::json::try_parse(*raw);
-	if (!record || !record->is_object() || text(*record, "projectKey") != ctx.project_key || integer(record->at("expiresAt")) * 1000 <= core::now_ms()) throw refuse();
-	require_connected(ctx);
-	require_unchanged(ctx.db, *record);
+	if (!record || !record->is_object() || text(*record, "projectKey") != ctx.project_key || !is_uuid(text(*record, "sessionId")) || text(*record, "purpose") != "login") throw refuse();
+	require_connected(ctx, *record);
 	return {*key, std::move(*record)};
 }
 
@@ -300,11 +392,17 @@ HttpReply redeem(AuthDeps& deps, const Json& body, const AuthRequestCtx& ctx) {
 	if ((purpose != "link" && purpose != "relink") || text(record, "host") != text(body, "host")) {
 		throw AppError(401, "The connection code is for another use", "service_connect_code");
 	}
-	require_unchanged(deps.db, record);
 	Json given = give_credentials(deps, record);
 	// 続けてログインも済ませる。同じ人、同じ PKCE の番号を、その登録のためだけに出す。
 	Json next = record;
 	next["purpose"] = "login";
+	const auto found = find_registration(deps.db, text(record, "projectKey"));
+	if (!found || !found->active || found->client_id != text(given, "clientId") || found->connected_host != text(record, "host")) throw changed();
+	next["binding"] = binding(deps.db, deps.config, next, found);
+	Json expected = record.at("binding");
+	expected["credentialGeneration"] = expected.at("credentialGeneration").get<std::int64_t>() + 1;
+	expected["registration"] = next.at("binding").at("registration");
+	if (expected != next.at("binding")) throw changed();
 	const auto code = new_secret(code_prefix);
 	deps.sessions.redis().set_ex(*store_key("service-connect:", code_prefix, code), lapilli::json::stringify(next), code_ttl_seconds);
 	given["loginCode"] = code;

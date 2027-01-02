@@ -100,8 +100,24 @@ status: implemented
 
 ### operator-session.login
 
-要求は `code` と `codeVerifier`。応答は `operatorToken` (`cop_` と 43 字) と `session` (`userId`、`projectKey`、`role` は `admin`、`authTime`、`expiresAt`)。
-長さは 12 時間で、延びない。project ごとに 60 秒に 60 回まで。
+要求は `code` と `codeVerifier`。応答は `operatorToken` (`cop_` と 43 字) と `session`。project ごとに 60 秒に 60 回まで。
+
+#### 本人照会の追加契約（隔離候補）
+
+| session の項目 | 確認する内容 |
+|---|---|
+| `issuer`, `userId` | Cr の設定済み HTTPS issuer と本人 UUID。受信側は事前に信頼した発行元に完全一致することを確かめる |
+| `projectKey`, `role`, `scope` | 認証済みの宛先、Cr の有効な `admin`、固定の `operator:identity`（本人照会だけ） |
+| `tenantKind`, `tenantId`, `membershipRole` | `personal` は本人 UUID と null。`organization` は組織 UUID と現在の所属役割。両者を区別し、組織名や先頭の所属を使わない |
+| `authTime`, `authExpiresAt`, `expiresAt` | Unix 秒。元の本人確認時刻、元の access token と該当する WS 期限の早い方、さらに番号発行から最長 12 時間に制限した期限。引換えや照会で延長しない |
+| `authEpoch`, `mfaRevision`, `credentialGeneration`, `revocationGeneration` | 本人、追加認証、サービス鍵の世代と、セッションごとの不透明な比較値。最後の値は完全一致で比べる。単独での認証には使えない |
+
+新規の自動登録は `operator_tenant=personal` を明記する。組織として利用するには Cr 管理者が既存の操作証明付き `managed_project.update_schema` で `operator_tenant` に組織 UUID を指定する。
+既存の登録でこの指定が欠ける場合も、管理者が明示するまで発行を拒否する。サービス自身の申告で変更できない。再リンクで個人用に戻さない。
+元の認証記録、発行元、所属、世代を確認できないときは再認証が必要。古い番号と旧形式のセッションも拒否する。登録と所属の行版を照合するため、同じ値への更新でも再認証が必要になる場合がある。
+
+受信側は認証した Cr へ `operator.verify` を送り、上記の全項目を照合する。応答の欠落、期限切れ、不一致、失効、Cr 不通時は停止する。
+この情報だけで所有者権限や書込みを付与しない。Celeritas 側の接続・相手鍵・操作・契約版との照合、書込み直前の再確認、新しい接続での再発行は別途結合試験が必要。
 
 ### operator-session.verify
 
@@ -110,7 +126,7 @@ status: implemented
 | `message` | 条件 |
 |---|---|
 | `Operator session expired or revoked` | 期限切れ、取り消し済み、形が違う、別の project |
-| `Operator authorization changed` | 認証の世代か、追加の認証の設定が変わった |
+| `Operator authorization changed` | 元の認証、発行元、登録、所属、役割、世代の不足または変更 |
 | `System admin required` | 管理者でなくなったか、利用を止められた |
 | `Operator login is only available to a connected service` | 自動接続で登録したサービスではない |
 

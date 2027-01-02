@@ -84,7 +84,7 @@ const char *const admin_fields[] = {"data_sharing",      "identity_claims", "ser
                                     "profile_access",    "onsite_mfa",      "consent_mode",
                                     "composite_origins", "hub_url",         "service_operations",
                                     "session_operations",
-                                    "connected_host"};
+                                    "connected_host",    "operator_tenant"};
 const Json &get(const Json &j, std::string_view key) {
 	static const Json nil = nullptr;
 	auto it = j.find(std::string(key));
@@ -225,6 +225,10 @@ void check_admin(Json &d, const Json &columns) {
 	if (d.contains("consent_mode")) {
 		auto mode = str(d, "consent_mode");
 		valid(mode == "off" || mode == "warn" || mode == "enforce", "consent_mode");
+	}
+	if (d.contains("operator_tenant")) {
+		const auto tenant = str(d, "operator_tenant");
+		valid(tenant == "personal" || is_uuid(tenant), "operator_tenant");
 	}
 	if (d.contains("connected_host"))
 		valid(connect::is_domain(str(d, "connected_host")), "connected_host");

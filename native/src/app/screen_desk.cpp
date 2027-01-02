@@ -34,6 +34,7 @@ Desk::Desk(Services used, const front::Request& request, AuthRequestCtx context)
 	found.approved = state.effective_access_status == "active";
 	const auto rows = services.auth.db.query("SELECT display_name FROM users WHERE id = $1", {found.id});
 	if (!rows.empty()) found.name = rows.rows[0][0].value_or("");
+	found.verified_claims = std::move(claims);
 	visitor_ = std::move(found);
 }
 
@@ -45,7 +46,7 @@ const Visitor& Desk::member() const {
 Json Desk::ask(const std::string& module, const std::string& action, const Json& payload) {
 	const Visitor& person = member();
 	if (const auto target = ws_proof_target(person.id, module, action, payload)) prove(target->action, target->resource);
-	return services.dispatcher.call({person.id, person.binding, module, action, payload}, context_.action_proof);
+	return services.dispatcher.call({person.id, person.binding, module, action, payload, &person.verified_claims}, context_.action_proof);
 }
 
 void Desk::prove(const std::string& action, const std::string& resource) const {

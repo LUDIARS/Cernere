@@ -39,6 +39,7 @@ struct Visitor {
 	std::optional<std::string> device_id;
 	bool admin = false;
 	bool approved = false;
+	Json verified_claims = nullptr;
 };
 
 class Desk {
