@@ -204,7 +204,7 @@ void WsSession::handle_guest_auth(const core::ws::ClientMessage& msg) {
 void WsSession::handle_module_request(const core::ws::ClientMessage& msg) {
 	const auto t0 = core::now_ms();
 	Json ids = Json::object();
-	if (msg.payload.is_object()) {
+	if (msg.module != "delegation" && msg.payload.is_object()) {
 		for (const char* k : {"projectKey", "key", "moduleKey", "id", "groupId"}) {
 			if (const auto it = msg.payload.find(k); it != msg.payload.end() && it->is_string()) ids[k] = *it;
 		}

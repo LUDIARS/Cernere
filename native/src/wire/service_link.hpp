@@ -18,6 +18,7 @@
 #include "app/project_dispatch.hpp"
 
 namespace cr::wire {
+namespace delegation { class Authority; }
 
 struct LinkLimits {
 	std::chrono::milliseconds look{1000};     // DB を見る間隔
@@ -31,7 +32,8 @@ struct LinkLimits {
 class ServiceLink {
 public:
 	/** config の service_link と paseto、deps の projects と external が要る。待ち受けられなければ std::runtime_error。 */
-	ServiceLink(const app::AuthDeps& deps, const app::ProjectDispatcher& dispatcher, LinkLimits limits = {}, std::string local_name = {});
+	ServiceLink(const app::AuthDeps& deps, const app::ProjectDispatcher& dispatcher, LinkLimits limits = {}, std::string local_name = {},
+	            delegation::Authority* authority = nullptr);
 	~ServiceLink();
 	ServiceLink(const ServiceLink&) = delete;
 	ServiceLink& operator=(const ServiceLink&) = delete;

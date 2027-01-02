@@ -66,6 +66,11 @@ void ProjectWsSession::handle_text(const std::string& text) {
 	Json msg;
 	try {
 		msg = lapilli::json::parse(text);
+		if (msg.is_object() && msg.contains("module") && msg.at("module") == "operator" &&
+		    msg.contains("action") && msg.at("action").is_string() &&
+		    msg.at("action").get_ref<const std::string&>().starts_with("grant")) {
+			msg = lapilli::json::parse_strict(text, {{16384, 128, 8}});
+		}
 	} catch (const std::exception&) {
 		send(Json{{"type", "error"}, {"code", "invalid_message"}, {"message", "Failed to parse message"}});
 		return;

@@ -389,6 +389,21 @@ Json operator_session(ProjectCommandContext& ctx, const Json& p, bool logout = f
 
 } // namespace
 
+// Internal only. The grant ledger retains a digest, never the operator token.
+// The same #232 checks hold their locks until the caller's transaction ends.
+Json checked_business_operator(io::Database& tx, ProjectCommandContext& ctx, const std::string& digest) {
+	const auto key = "operator-session:" + digest;
+	const auto raw = ctx.redis.get(key);
+	if (!raw) throw changed();
+	const auto record = lapilli::json::parse_strict(*raw);
+	if (text(record, "projectKey") != ctx.project_key || !is_uuid(text(record, "sessionId")) ||
+	    text(record, "purpose") != "login") throw changed();
+	require_connected(tx, ctx, record);
+	check_time(record, false);
+	if (ctx.redis.get(key) != raw) throw changed();
+	return view(record);
+}
+
 const Kind* find_kind(std::string_view name) {
 	const auto found = std::ranges::find(kinds, name, &Kind::name);
 	return found == kinds.end() ? nullptr : &*found;

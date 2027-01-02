@@ -41,6 +41,7 @@
 #include "io/pg.hpp"
 #include "io/redis.hpp"
 #include "wire/service_link.hpp"
+#include "wire/delegation.hpp"
 
 namespace {
 
@@ -58,6 +59,10 @@ int check() {
 		io::PgPool db(config.database_url, options);
 		if (app::key_mode(env) != app::KeyMode::legacy) app::check_key_references(config, db);
 		io::Redis redis(io::parse_redis_url(config.redis_url, config.redis_db));
+		if (env("CERNERE_DELEGATION_POLICY")) {
+			app::SessionStore sessions(redis, db, config);
+			(void)wire::delegation::configured(env, db, sessions, config);
+		}
 		if (config.workload_tls) {
 			app::SessionStore sessions(redis, db, config);
 			const app::workload::WorkloadListener certificate(db, sessions, config); // 証明書と鍵を読むだけ
@@ -107,9 +112,10 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 		core::log::info("[redis] Connected");
+		app::SessionStore sessions(redis, db, config);
+		auto delegation = wire::delegation::configured(env, db, sessions, config);
 		const app::OidcKeys oidc_keys = app::OidcKeys::load(db, config, app::key_mode(env) != app::KeyMode::legacy);
 		app::identity::purge(db);
-		app::SessionStore sessions(redis, db, config);
 		app::SessionRegistry registry;
 		app::Dispatcher dispatcher(db, sessions, config);
 		app::ProjectRegistry projects;
@@ -127,6 +133,10 @@ int main(int argc, char** argv) {
 		app::service_keys::register_commands(dispatcher);
 		app::ProjectDispatcher project_dispatcher;
 		app::register_project_ws_commands(project_dispatcher);
+		if (delegation) {
+			delegation->register_owner_commands(dispatcher);
+			delegation->register_project_commands(project_dispatcher);
+		}
 
 		app::chain::Service chains(db, config, dispatcher);
 		registry.on_user_closed([&chains](const std::string& user_id) { chains.desk().revoke(user_id); });
@@ -177,7 +187,7 @@ int main(int argc, char** argv) {
 		// サービス間の接続。登録した鍵を示したサービスだけがつながる。
 		std::optional<wire::ServiceLink> link;
 		if (config.service_link) {
-			link.emplace(app::AuthDeps{db, sessions, config, &projects, &registry, &external}, project_dispatcher);
+			link.emplace(app::AuthDeps{db, sessions, config, &projects, &registry, &external}, project_dispatcher, wire::LinkLimits{}, std::string{}, delegation.get());
 			core::log::info("[cernere] service link open (key " + link->key_sha256() +
 			                (config.service_link->port ? ", port " + std::to_string(link->remote_port()) : ", this machine only") + ")");
 		}

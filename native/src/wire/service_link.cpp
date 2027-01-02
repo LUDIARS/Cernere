@@ -28,6 +28,7 @@
 #include "portus/service_trust.hpp"
 #include "portus/tls_mutual.hpp"
 #include "wire/service_book.hpp"
+#include "wire/delegation.hpp"
 #include "wire/service_commands.hpp"
 #include "wire/subject_ledger.hpp"
 
@@ -232,7 +233,15 @@ struct Session {
 
 } // namespace
 
+// Ct carries this per-request proof between verify and handle. Only a service
+// command (no subject) can use it. It never grants a user authorization.
+struct ServiceChannel {
+	delegation::Authority::Peer peer;
+	bool operator()(celeritas::SubjectUse) const noexcept { return false; }
+};
+
 struct ServiceLink::Impl {
+	delegation::Authority* authority;
 	io::Database& db;
 	app::SessionStore& store;
 	const app::Config& config;
@@ -255,8 +264,8 @@ struct ServiceLink::Impl {
 	app::WorkPool pool{command_threads}; // 接続を受ける糸と分け、長い操作が、ほかのサービスのセッションを待たせないようにする
 	std::jthread ticker{}, watcher{}; // 最後に作り、最初に止める
 
-	Impl(const app::AuthDeps& deps, const app::ProjectDispatcher& dispatcher, LinkLimits link_limits, std::string local_name)
-	    : db(deps.db), store(deps.sessions), config(deps.config), commands(deps, dispatcher), limits(link_limits), subjects(link_limits.watches) {
+	Impl(const app::AuthDeps& deps, const app::ProjectDispatcher& dispatcher, LinkLimits link_limits, std::string local_name, delegation::Authority* grants)
+	    : authority(grants), db(deps.db), store(deps.sessions), config(deps.config), commands(deps, dispatcher), limits(link_limits), subjects(link_limits.watches) {
 		if (deps.projects == nullptr || deps.external == nullptr) throw std::logic_error("service link: projects and external are required");
 		if (!config.service_link || !config.paseto) throw std::runtime_error("service link: the key and the PASETO keys are required");
 		auto options = endpoint(config, static_cast<std::uint16_t>(config.service_link->port.value_or(0)));
@@ -330,7 +339,16 @@ struct ServiceLink::Impl {
 		                    ? knows_secret(c.connected_service, c.service_auth)
 		                    : trust.accepts({c.service_auth, c.connected_service, c.connected_key});
 		if (!ok) return std::nullopt;
-		return celeritas::Caller{.service = c.connected_service};
+		celeritas::Caller caller{.service = c.connected_service};
+		if (authority && c.route == celeritas::Route::Remote && authority->sender(c.connected_service) &&
+		    c.operation == static_cast<std::uint16_t>(command_operation)) {
+			try {
+				caller.authorize = ServiceChannel{authority->authenticate(c)};
+			} catch (const std::exception&) {
+				// Leave the business channel unavailable. Ordinary commands keep their own checks.
+			}
+		}
+		return caller;
 	}
 	/** "client id:client secret" が、接続の相手のサービスのものか。接続の鍵と両方が揃ったときだけ通る。 */
 	bool knows_secret(const std::string& service, const std::string& credential) {
@@ -429,7 +447,24 @@ struct ServiceLink::Impl {
 			if (since == registered_since.end() || request.received_at <= since->second) throw closed;
 			caller = {found.project_key, found.client_id, found.generation};
 		}
-		pool.post([this, reply, caller = std::move(caller), asked = command_request(request.params)] {
+		auto asked = command_request(request.params);
+		if (authority && asked.module == "delegation") {
+			const auto* channel = request.caller.authorize.target<ServiceChannel>();
+			if (!channel) throw Refused{Code::forbidden, "No authenticated delegation channel"};
+			pool.post([this, reply, peer = channel->peer, asked = std::move(asked), caller = std::move(caller)] {
+				try {
+					if (!app::is_current_project_credential(db, caller.client_id, caller.project_key, caller.generation))
+						throw app::AppError(401, "Expired project");
+					auto result = authority->transport(peer, asked.action, asked.payload);
+					if (!peer.live()) throw app::AppError(401, "Closed channel");
+					reply.finish(encoded(Json::object({{"result", result.dump()}})));
+				} catch (const std::exception&) {
+					refuse(reply, {Code::forbidden, "Delegation refused"});
+				}
+			});
+			return;
+		}
+		pool.post([this, reply, caller = std::move(caller), asked = std::move(asked)] {
 			const auto outcome = commands.run(caller, asked);
 			if (outcome.ok()) {
 				reply.finish(encoded(Json::object({{"result", outcome.result}})));
@@ -806,8 +841,8 @@ struct ServiceLink::Impl {
 	}
 };
 
-ServiceLink::ServiceLink(const app::AuthDeps& deps, const app::ProjectDispatcher& dispatcher, LinkLimits limits, std::string local_name)
-    : impl_(std::make_unique<Impl>(deps, dispatcher, limits, std::move(local_name))) {}
+ServiceLink::ServiceLink(const app::AuthDeps& deps, const app::ProjectDispatcher& dispatcher, LinkLimits limits, std::string local_name, delegation::Authority* authority)
+    : impl_(std::make_unique<Impl>(deps, dispatcher, limits, std::move(local_name), authority)) {}
 ServiceLink::~ServiceLink() = default;
 std::uint16_t ServiceLink::remote_port() const { return impl_->node->remote_port(); }
 const std::string& ServiceLink::key_sha256() const { return impl_->key_sha256; }

@@ -99,6 +99,7 @@ const std::set<std::string> actions{
     "managed_project.update_schema",
     "managed_project.rotate_secret",
     "service_connect.relink",
+    "delegation.approve",
     "oidc_client.rotate_secret",
     "oidc_client.update_redirect_uris",
     "oidc_client.disable",
@@ -642,6 +643,16 @@ Json begin_action(AuthDeps &d, const Json &p, const std::string &header) {
 	    p.size() != (ws ? 3u : 2u) || (ws && !is_input_uuid(str(p, "sessionId"))))
 		throw AppError(400, "A supported action and resource are required");
 	auto a = actor(d, header, true);
+	if (action == "delegation.approve") {
+		if (!ws || !d.config.connect_owner || d.config.connect_owner->user != a.id || resource.size() != 64 ||
+		    resource.find_first_not_of("0123456789abcdef") != std::string::npos)
+			throw AppError(403, "Delegation refused");
+		const auto session = d.sessions.get_session(str(p, "sessionId"));
+		const auto preview = d.sessions.redis().get("delegation:pending:" + resource);
+		if (!session || session->user_id != a.id || !preview || sha256_hex(*preview) != resource ||
+		    str(lapilli::json::parse_strict(*preview), "sessionDigest") != sha256_hex(session->id + "/" + session->access_token))
+			throw AppError(403, "Delegation refused");
+	}
 	d.sessions.check_rate_limit("action-auth:" + a.id, 30, ttl);
 	auto allow = descriptors(d, a.id);
 	if (allow.empty())

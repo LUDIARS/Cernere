@@ -46,6 +46,13 @@ std::optional<ClientMessage> parse_client_message(std::string_view text, std::si
 		const auto action = doc->find("action");
 		if (module == doc->end() || action == doc->end() || !module->is_string() || !action->is_string()) return std::nullopt;
 		msg.module = module->get<std::string>();
+		if (msg.module == "delegation") {
+			try {
+				(void)lapilli::json::parse_strict(text, {{16384, 128, 8}});
+			} catch (const std::exception&) {
+				return std::nullopt;
+			}
+		}
 		msg.action = action->get<std::string>();
 		if (const auto payload = doc->find("payload"); payload != doc->end()) msg.payload = *payload;
 		if (const auto proof = doc->find("action_proof"); proof != doc->end() && proof->is_string()) {
