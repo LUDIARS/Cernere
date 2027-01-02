@@ -99,6 +99,9 @@ const std::set<std::string> actions{
     "managed_project.update_schema",
     "managed_project.rotate_secret",
     "service_connect.relink",
+#ifdef CR_DELEGATION_LAB
+    "delegation.approve",
+#endif
     "oidc_client.rotate_secret",
     "oidc_client.update_redirect_uris",
     "oidc_client.disable",

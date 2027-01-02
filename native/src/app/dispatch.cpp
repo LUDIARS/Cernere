@@ -36,7 +36,7 @@ std::string capitalize(const std::string& s) {
 
 /** 監査に残す項目。本人の申告や確認番号は、名前に機密の語が無くても伏せる。 */
 Json audited_params(const std::string& module, const Json& payload) {
-	if (module == "workload_authority" || module == "mcp_device") return Json{{"redacted", true}};
+	if (module == "delegation" || module == "workload_authority" || module == "mcp_device") return Json{{"redacted", true}};
 	Json params = payload.is_null() ? Json::object() : payload;
 	if (module == "login_alert" && params.contains("code")) params["code"] = "[REDACTED]";
 	if ((module == "consent" || module == "signup_fields") && params.contains("fields")) params["fields"] = "[REDACTED]";
