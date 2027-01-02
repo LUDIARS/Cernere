@@ -1,0 +1,80 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "federation-add",
+ "title": "連携に端末を迎える",
+ "about": "同じアカウントにパスキーを足すだけなら、「別の端末を追加する」を使います。",
+ "address": "#federation-add",
+ "menu": false,
+ "own": true,
+ "state": {"id":""},
+ "needs": [{"part":"federation-invite","why":"新しい端末で読む QR を出します。"},{"part":"federation-approve","why":"加わるのが自分の端末かを、番号で確かめます。"}],
+ "parts": ["federation-approve","federation-invite"],
+ "reads": [
+  {
+   "op": "federation.request",
+   "level": "read",
+   "about": "自分が迎えている端末の様子",
+   "route": "POST /api/federation/request-describe",
+   "input": {"requestId":{"type":"string","required":true,"from":["{$props.id}"]}},
+   "output": {
+    "device": {"type":["string","null"],"text":"文字 (空あり)","required":true},
+    "joinerServices": {"type":"array","text":"並び","required":true},
+    "joinerServices[].key": {"type":"string","text":"文字","required":true},
+    "joinerServices[].name": {"type":"string","text":"文字","required":true},
+    "kind": {"type":["string","null"],"enum":["new_device","existing_account",null],"text":"`new_device` `existing_account` (空あり)","required":true},
+    "state": {"type":"string","enum":["open","claimed","approved","completed","locked"],"text":"`open` `claimed` `approved` `completed` `locked`","required":true}
+   },
+   "empty": [],
+   "errors": {
+    "Unauthorized: missing bearer token": "ログインが要ります。",
+    "Internal server error": "Cernere の中で失敗しました。少し待ってから、もう一度試してください。",
+    "requestId is required": "QR を出し直してください。",
+    "Sign-in transfer not found": "この QR は見つかりません。出し直してください。",
+    "This sign-in transfer has expired. Start again.": "QR の期限が切れました。初めからやり直してください。"
+   },
+   "parts": ["federation-approve"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "federation.invite",
+   "level": "human",
+   "about": "新しい端末で読む QR の中身を出す。10 分で使えなくなる",
+   "route": "POST /api/federation/invite-create",
+   "input": {},
+   "confirm": true,
+   "output": {"joinUrl":{"type":"string","text":"文字","required":true},"requestId":{"type":"string","text":"文字","required":true}},
+   "errors": {"Unauthorized: missing bearer token":"ログインが要ります。","Internal server error":"Cernere の中で失敗しました。少し待ってから、もう一度試してください。","Rate limit exceeded. Please try again later.":"短い間に続けて行ったので、止めています。少し待ってください。"},
+   "note": "`joinUrl` には 1 回だけの印が入っている。この答えでしか見られない。",
+   "parts": ["federation-invite"]
+  },
+  {
+   "op": "federation.approve",
+   "level": "human",
+   "about": "加わる端末に出た 4 桁の番号を照らして、連携に迎える",
+   "route": "POST /api/federation/request-approve",
+   "input": {"code":{"type":"string","maxLength":4,"required":true,"from":["入力欄「新しい端末に出ている 4 桁の番号」"]},"requestId":{"type":"string","required":true,"from":["{$props.id}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "Unauthorized: missing bearer token": "ログインが要ります。",
+    "Internal server error": "Cernere の中で失敗しました。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "requestId and the 4-digit number shown on the other device are required": "追加する端末に出ている 4 桁の番号を入れてください。",
+    "Sign-in transfer not found": "この QR は見つかりません。出し直してください。",
+    "This sign-in transfer has expired. Start again.": "QR の期限が切れました。初めからやり直してください。",
+    "This sign-in transfer cannot be approved now": "この端末の追加は、いまは承認できません。",
+    "The number did not match too many times; start again": "番号が続けて違ったので、止めました。QR を出し直してください。",
+    "The number does not match the one on the other device": "番号が違います。追加する端末に出ている 4 桁を確かめてください。",
+    "This account is locked.": "このアカウントは止められています。運用している人に連絡してください。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`federation.approve` の証明)。",
+   "parts": ["federation-approve"]
+  }
+ ],
+ "links": ["#device-add","#federation","/settings/federation"]
+}

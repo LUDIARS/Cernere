@@ -1,0 +1,143 @@
+{
+  "me.get": {
+    "level": "read",
+    "about": "ログインしている人の名前、役割、外のアカウントとの連携",
+    "output": {
+      "id": "text",
+      "name": "text",
+      "email": "text?",
+      "role": "text",
+      "hasGoogleAuth": "flag",
+      "hasGitHubAuth": "flag",
+      "hasDiscordAuth": "flag",
+      "discordUsername": "text?",
+      "hasPassword": "flag",
+      "hasPasskey": "flag",
+      "googleScopes": ["text"]
+    },
+    "errors": ["Unauthorized: No token provided", "Internal server error", "Invalid or expired token", "Unauthorized: User not found"],
+    "route": "GET /api/auth/me",
+    "at": "native/src/app/http_routes.cpp",
+    "find": "/api/auth/me",
+    "note": "`email` は欄だけが残り、C++ 版ではいつも空。"
+  },
+  "me.link": {
+    "level": "human",
+    "about": "GitHub、Google、Discord との連携を始める。移る先の道を返す",
+    "input": {"provider": "=github|google|discord"},
+    "output": {"authorizationUrl": "text"},
+    "errors": [
+      "Unauthorized: No token provided",
+      "Internal server error",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "Unsupported OAuth provider",
+      "Rate limit exceeded. Please try again later."
+    ],
+    "route": "POST /api/auth/link",
+    "at": "native/src/app/auth_http.cpp",
+    "find": "action == \"link\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`oauth.link` の証明)。 パスキーを持たない人には、証明を求めない。答えと一緒に付く cookie が、戻って来た時に要る。画面の口は、この cookie をそのまま渡す。"
+  },
+  "me.unlink": {
+    "level": "human",
+    "about": "外のアカウントとの連携を外す。Discord なら、ログイン通知の宛先も外す",
+    "input": {"provider": "=github|google|discord"},
+    "output": {"ok": "flag"},
+    "errors": [
+      "Unauthorized: No token provided",
+      "Internal server error",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "Unsupported OAuth provider"
+    ],
+    "route": "POST /api/auth/unlink",
+    "at": "native/src/app/auth_http.cpp",
+    "find": "action == \"unlink\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`oauth.unlink` の証明)。"
+  },
+  "profile.get": {
+    "level": "read",
+    "about": "自分のプロフィール",
+    "output": {
+      "userId": "text",
+      "roleTitle": "text",
+      "bio": "text",
+      "expertise": ["text"],
+      "hobbies": ["text"],
+      "privacy": {"bio?": "flag", "roleTitle?": "flag", "expertise?": "flag", "hobbies?": "flag"},
+      "createdAt?": "iso",
+      "updatedAt?": "iso"
+    },
+    "errors": ["Rate limit exceeded. Please try again later.", "Command failed"],
+    "route": "WS /auth profile.get",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"profile\", \"get\""
+  },
+  "profile.set-name": {
+    "level": "write",
+    "about": "表示名を変える",
+    "input": {"displayName": "text:80"},
+    "output": {"displayName": "text"},
+    "errors": ["Rate limit exceeded. Please try again later.", "Command failed", "displayName must be 1-80 characters"],
+    "route": "WS /auth profile.set_display_name",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"profile\", \"set_display_name\""
+  },
+  "profile.update": {
+    "level": "write",
+    "about": "役割、自己紹介、得意分野、趣味を直す。渡した項目だけが変わる",
+    "input": {"roleTitle?": "text", "bio?": "text", "expertise?": ["text"], "hobbies?": ["text"]},
+    "output": {"userId": "text", "roleTitle": "text", "bio": "text", "expertise": ["text"], "hobbies": ["text"]},
+    "errors": ["Rate limit exceeded. Please try again later.", "Command failed", "roleTitle and bio must be strings", "expertise and hobbies must be arrays of strings"],
+    "route": "WS /auth profile.update",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"profile\", \"update\""
+  },
+  "profile.set-public": {
+    "level": "write",
+    "about": "プロフィールの項目ごとに、ほかの人に見せるかを決める。4 つ全部を渡す",
+    "input": {"privacy": {"bio": "flag", "roleTitle": "flag", "expertise": "flag", "hobbies": "flag"}},
+    "output": {"ok": "flag"},
+    "errors": ["Rate limit exceeded. Please try again later.", "Command failed", "privacy object is required"],
+    "route": "WS /auth profile.update_privacy",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"profile\", \"update_privacy\"",
+    "note": "渡した組で丸ごと置き換わる。"
+  },
+  "account.test-deletion": {
+    "level": "read",
+    "about": "テスト用のアカウントを自分で消せる環境か",
+    "output": {"enabled": "flag"},
+    "errors": ["Rate limit exceeded. Please try again later.", "Command failed"],
+    "route": "WS /auth user.test_account_deletion",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"user\", \"test_account_deletion\""
+  },
+  "account.delete-test": {
+    "level": "human",
+    "about": "テスト環境の、自分のアカウントを消す。元に戻せない",
+    "input": {"hqTest": "flag", "confirmation": "text:10"},
+    "output": {"ok": "flag", "userId": "text"},
+    "errors": [
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "Test account deletion is unavailable",
+      "Confirm deletion of your own test account with DELETE",
+      "User not found",
+      "User owns organizations and cannot be deleted"
+    ],
+    "route": "WS /auth user.delete_account",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"user\", \"delete_account\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`user.delete_account` の証明)。"
+  }
+}

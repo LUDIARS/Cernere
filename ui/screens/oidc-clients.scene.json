@@ -1,0 +1,13 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "oidc-clients",
+  "title": "OIDC クライアント",
+  "about": "Cernere のログインを使う、外のサービスです。",
+  "needs": [{"part": "oidc-client-list", "why": "どのサービスが Cernere でログインしているかを見ます。"}, {"part": "oidc-key-state", "why": "署名の鍵が足りているかを確かめます。"}],
+  "body": [
+    {"type": "row", "body": [{"type": "link", "label": "管理", "go": "hub-admin"}, {"type": "link", "label": "登録する", "go": "oidc-client-new"}]},
+    {"type": "part", "part": "oidc-client-list", "on": {"open": {"go": "oidc-client", "with": {"id": "{$event.id}"}}}},
+    {"type": "section", "title": "署名の鍵", "body": [{"type": "part", "part": "oidc-key-state"}]}
+  ]
+}

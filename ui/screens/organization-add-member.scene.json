@@ -1,0 +1,20 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "organization-add-member",
+  "title": "組織に人を入れる",
+  "about": "リーダー以上の人が使えます。自分より上の役割は付けられません。",
+  "own": true,
+  "needs": [{"part": "member-search", "why": "入れたい人を、名前かログイン ID で探します。"}, {"part": "member-candidates", "why": "見つかった人を、役割を決めて入れます。"}],
+  "state": {"id": "", "query": ""},
+  "body": [
+    {"type": "link", "label": "組織へ戻る", "go": "organization", "with": {"id": "{$state.id}"}},
+    {"type": "part", "part": "member-search", "on": {"find": {"set": {"query": "{$event.query}"}}}},
+    {
+      "type": "part",
+      "when": [{"path": "$state.id", "empty": false}, {"path": "$state.query", "empty": false}],
+      "part": "member-candidates",
+      "with": {"id": "{$state.id}", "query": "{$state.query}"}
+    }
+  ]
+}

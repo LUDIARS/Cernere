@@ -1,0 +1,15 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "device-add",
+  "title": "別の端末を追加する",
+  "about": "同じアカウントに、別の端末のパスキーを足します。",
+  "own": true,
+  "needs": [{"part": "pairing-start", "why": "追加する端末で読む QR を出します。"}, {"part": "pairing-approve", "why": "読んだのが自分の端末かを、番号で確かめます。"}],
+  "state": {"id": ""},
+  "body": [
+    {"type": "link", "label": "端末とログイン", "go": "hub-login"},
+    {"type": "part", "part": "pairing-start", "on": {"made": {"set": {"id": "{$event.id}"}}}},
+    {"type": "part", "when": {"path": "$state.id", "empty": false}, "part": "pairing-approve", "with": {"id": "{$state.id}"}}
+  ]
+}

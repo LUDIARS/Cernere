@@ -1,0 +1,23 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "recovery-code-issue",
+  "title": "リカバリー QR を作る所",
+  "own": true,
+  "reads": {"code": {"op": "recovery-code.status"}},
+  "body": [
+    {"type": "text", "value": "すべての端末をなくした時に、この QR でアカウントを取り戻せます。取り戻すには 24 時間かかり、その間は今の端末から取り消せます。", "tone": "soft"},
+    {"type": "text", "value": "この画像を持つ人は、だれでも取り戻す手続きを始められます。印刷するか、端末とは別の所に置いてください。", "tone": "warn"},
+    {"type": "text", "value": "もう作ってあります。作り直すと、前の QR は使えなくなります。", "when": {"path": "$reads.code.hasActiveCode", "is": true}},
+    {"type": "text", "value": "まだ作っていません。", "tone": "warn", "when": {"path": "$reads.code.hasActiveCode", "is": false}},
+    {
+      "type": "action",
+      "label": "リカバリー QR を作る",
+      "op": "recovery-code.issue",
+      "look": "main",
+      "confirm": [{"when": {"path": "$reads.code.hasActiveCode", "is": true}, "value": "リカバリー QR を作り直します。前の QR は使えなくなります。"}, "リカバリー QR を作ります。作った画像は、この 1 回しか出せません。"],
+      "done": "作りました。画面を離れる前に、画像を保存してください。同じ QR は、もう出せません。",
+      "show": [{"type": "custom", "draw": "recovery-qr", "with": {"code": "{$result.code}", "issued": "{$result.issuedAt}"}}]
+    }
+  ]
+}

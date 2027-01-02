@@ -1,0 +1,121 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "service-sharing",
+ "title": "データの共有",
+ "about": "このサービスに登録したデータを、ほかのサービスに読ませます。",
+ "address": "#service-sharing",
+ "menu": false,
+ "own": true,
+ "state": {"key":""},
+ "needs": [{"part":"service-share-list","why":"だれに、何を読ませているかを確かめて、やめます。"},{"part":"service-share-form","why":"要る項目だけを、相手を決めて読ませます。"}],
+ "parts": ["service-share-form","service-share-list"],
+ "reads": [
+  {
+   "op": "services.get",
+   "level": "read",
+   "about": "1 つのサービスの登録と定義",
+   "route": "WS /auth managed_project.get",
+   "input": {"key":{"type":"string","required":true,"from":["{$props.key}"]}},
+   "output": {
+    "name": {"type":"string","text":"文字","required":true},
+    "schemaDefinition.data_sharing[].access": {"type":"string","enum":["read","readwrite"],"text":"`read` `readwrite`","required":false},
+    "schemaDefinition.data_sharing[].columns": {"type":"array","text":"文字の並び","required":false},
+    "schemaDefinition.data_sharing[].description": {"type":"string","text":"文字","required":false},
+    "schemaDefinition.data_sharing[].modules": {"type":"array","text":"文字の並び","required":false},
+    "schemaDefinition.data_sharing[].project_key": {"type":"string","text":"文字","required":false}
+   },
+   "empty": ["ほかのサービスには読ませていません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "key is required": "サービスが選ばれていません。",
+    "Project not found": "このサービスは見つかりません。"
+   },
+   "note": "`schemaDefinition` には、ここに書いていない項目 (権限の宣言など) も入る。",
+   "parts": ["service-share-list"]
+  },
+  {
+   "op": "services.list",
+   "level": "read",
+   "about": "登録したサービスの全部。止めた物も出る",
+   "route": "WS /auth managed_project.list",
+   "input": {},
+   "output": {"[].key":{"type":"string","text":"文字","required":true},"[].name":{"type":"string","text":"文字","required":true}},
+   "empty": [],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。"
+   },
+   "parts": ["service-share-form"]
+  },
+  {
+   "op": "services.columns",
+   "level": "read",
+   "about": "サービスが持つ、利用者のデータの項目",
+   "route": "WS /auth managed_project.columns",
+   "planned": {"route":"WS /auth managed_project.columns","why":"今の口は、項目を名前の組で返す。宣言の一覧が回せるのは並びだけなので、並びで返す口が要る。今は画面の側で並べ直している (`managed_project.get` の `schemaDefinition.user_data.columns`)。"},
+   "input": {"key":{"type":"string","required":true,"from":["{$props.key}"]}},
+   "output": {
+    "columns": {"type":"array","text":"並び","required":true},
+    "columns[].description": {"type":["string","null"],"text":"文字 (空あり)","required":true},
+    "columns[].module": {"type":"string","text":"文字","required":true},
+    "columns[].name": {"type":"string","text":"文字","required":true}
+   },
+   "empty": [],
+   "errors": {"This account is waiting for approval. Request access from Cernere.":"管理者の許可を待っています。「利用の許可」で申請してください。","Project not found":"このサービスは見つかりません。"},
+   "parts": ["service-share-form"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "services.remove-share",
+   "level": "human",
+   "about": "ほかのサービスに読ませるのをやめる",
+   "route": "WS /auth managed_project.remove_share",
+   "planned": {"route":"WS /auth managed_project.remove_share","why":"`services.set-share` と同じ。1 件を抜いた定義を、React の画面が作っている。"},
+   "input": {"key":{"type":"string","required":true,"from":["{$props.key}"]},"target":{"type":"string","required":true,"from":["{project_key}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "System admin required": "管理者だけが使えます。",
+    "Project not found": "このサービスは見つかりません。",
+    "share_target_not_found": "相手のサービスが見つかりません。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。"
+   },
+   "parts": ["service-share-list"]
+  },
+  {
+   "op": "services.set-share",
+   "level": "human",
+   "about": "ほかのサービスに読ませる項目を決める。同じ相手なら置き換える",
+   "route": "WS /auth managed_project.set_share",
+   "planned": {"route":"WS /auth managed_project.set_share","why":"今の口は定義の全部を渡す `managed_project.update_schema` だけで、選んだ 1 件を差し込んだ定義を、React の画面 (`ManagedSchemaSharingEditor.tsx`) が作っている。C++ の画面には、この欄が無い。"},
+   "input": {
+    "target": {"type":"string","required":true,"from":["入力欄「相手のサービス」"]},
+    "access": {"type":"string","enum":["read","readwrite"],"required":true,"from":["入力欄「できる事」"]},
+    "columns": {"type":"array","items":{"type":"string"},"required":true,"from":["入力欄「読ませる項目」"]},
+    "description": {"type":["string","null"],"maxLength":300,"required":true,"from":["入力欄「目的」"]},
+    "key": {"type":"string","required":true,"from":["{$props.key}"]}
+   },
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "System admin required": "管理者だけが使えます。",
+    "Project not found": "このサービスは見つかりません。",
+    "share_target_not_found": "相手のサービスが見つかりません。",
+    "share_columns_required": "読ませる項目を 1 つ以上選んでください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。"
+   },
+   "parts": ["service-share-form"]
+  }
+ ],
+ "links": ["#service","#service-definition","#service-login","#service-sharing","#services"]
+}

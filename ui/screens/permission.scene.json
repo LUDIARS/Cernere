@@ -1,0 +1,35 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "permission",
+  "title": "サービス 1 つの権限",
+  "own": true,
+  "needs": [
+    {"part": "permission-view", "why": "何を、何のために渡していて、だれが読めるかを確かめます。"},
+    {"part": "permission-choice", "why": "渡す物を減らすか、利用を止めます。"},
+    {"part": "permission-fields", "why": "サービスで使う情報を直します。"}
+  ],
+  "state": {"kind": "", "key": ""},
+  "body": [
+    {"type": "row", "body": [{"type": "link", "label": "サービスの権限", "go": "permissions"}, {"type": "link", "label": "データの停止", "go": "data-stop"}]},
+    {"type": "text", "value": "一覧から選んでください。", "tone": "soft", "when": {"path": "$state.key", "empty": true}},
+    {
+      "type": "part",
+      "when": [{"path": "$state.kind", "empty": false}, {"path": "$state.key", "empty": false}],
+      "part": "permission-view",
+      "with": {"kind": "{$state.kind}", "key": "{$state.key}"}
+    },
+    {
+      "type": "part",
+      "when": [{"path": "$state.kind", "empty": false}, {"path": "$state.key", "empty": false}],
+      "part": "permission-choice",
+      "with": {"kind": "{$state.kind}", "key": "{$state.key}"}
+    },
+    {
+      "type": "part",
+      "when": [{"path": "$state.kind", "empty": false}, {"path": "$state.key", "empty": false}],
+      "part": "permission-fields",
+      "with": {"kind": "{$state.kind}", "key": "{$state.key}"}
+    }
+  ]
+}

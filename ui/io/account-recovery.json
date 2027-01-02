@@ -1,0 +1,61 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "account-recovery",
+ "title": "アカウントの回復",
+ "about": "端末もリカバリー QR も無くした人に、管理者が渡すリンクです。",
+ "address": "#account-recovery",
+ "menu": false,
+ "own": true,
+ "state": {"id":""},
+ "needs": [{"part":"recovery-link","why":"本人だと確かめた人が、また入れるようにします。"}],
+ "parts": ["recovery-link"],
+ "reads": [],
+ "acts": [
+  {
+   "op": "recovery-links.issue",
+   "level": "human",
+   "about": "アカウントの回復リンクの元になる印を出す。15 分間、1 回だけ使える",
+   "route": "WS /auth account_recovery.issue",
+   "input": {"userId":{"type":"string","required":true,"from":["入力欄「利用者の番号」"]},"revokeAllExistingPasskeys":{"type":"boolean","required":true,"from":["true"]}},
+   "confirm": true,
+   "output": {"expiresAt":{"type":"string","text":"ISO 8601 の時刻","required":true},"grantId":{"type":"string","text":"文字","required":true},"token":{"type":"string","text":"文字","required":true}},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "Invalid recovery selection": "利用者の番号の形が違います。",
+    "Select either all passkeys or specific passkeys": "失効させるパスキーの選び方が違います。",
+    "An active administrator and existing target user are required": "利用者が見つからないか、管理者の許可がありません。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`account_recovery.issue` の証明)。 `token` は、この答えでしか見られない。回復リンクは「Cernere のアドレス + `/recover#token=` + `token`」で、今は画面の側で組み立てている。",
+   "parts": ["recovery-link"]
+  },
+  {
+   "op": "recovery-links.revoke",
+   "level": "human",
+   "about": "出した回復リンクを取り消す",
+   "route": "WS /auth account_recovery.revoke",
+   "input": {"grantId":{"type":"string","required":true,"from":["{$result.grantId}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "Invalid recovery selection": "利用者の番号の形が違います。",
+    "Administrator required": "管理者だけが使えます。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`account_recovery.revoke` の証明)。",
+   "parts": ["recovery-link"]
+  }
+ ],
+ "links": ["#hub-admin","#reviews"]
+}

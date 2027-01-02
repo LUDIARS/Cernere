@@ -1,0 +1,13 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "organizations",
+  "title": "組織",
+  "own": true,
+  "needs": [{"part": "organization-list", "why": "自分が入っている組織と、自分の役割を見ます。"}, {"part": "organization-create", "why": "足りない組織を作ります。"}],
+  "body": [
+    {"type": "part", "part": "organization-list", "on": {"open": {"go": "organization", "with": {"id": "{$event.id}"}}}},
+    {"type": "part", "part": "organization-create", "on": {"made": {"go": "organization", "with": {"id": "{$event.id}"}}}},
+    {"type": "link", "label": "GLab の在籍と GitHub", "go": "glab"}
+  ]
+}

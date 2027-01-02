@@ -1,0 +1,55 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "service-definition",
+ "title": "サービスの定義",
+ "address": "#service-definition",
+ "menu": false,
+ "own": true,
+ "state": {"key":""},
+ "needs": [{"part":"service-definition-form","why":"画面に欄の無い物も含めて、定義の全部を直します。"}],
+ "parts": ["service-definition-form"],
+ "reads": [
+  {
+   "op": "services.get",
+   "level": "read",
+   "about": "1 つのサービスの登録と定義",
+   "route": "WS /auth managed_project.get",
+   "input": {"key":{"type":"string","required":true,"from":["{$props.key}"]}},
+   "output": {"name":{"type":"string","text":"文字","required":true},"schemaDefinition":{"type":"object","text":"組","required":true}},
+   "empty": [],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "key is required": "サービスが選ばれていません。",
+    "Project not found": "このサービスは見つかりません。"
+   },
+   "note": "`schemaDefinition` には、ここに書いていない項目 (権限の宣言など) も入る。",
+   "parts": ["service-definition-form"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "services.set-definition",
+   "level": "human",
+   "about": "サービスの定義を、JSON の文で置き換える",
+   "route": "WS /auth managed_project.update_schema_text",
+   "planned": {"route":"WS /auth managed_project.update_schema_text","why":"宣言の入力欄が送れるのは文字だけである。今の口は組か並びで受け、画面の側で作り直している (`managed_project.update_schema` と、`screen_admin.cpp` の `definition_from`)。"},
+   "input": {"definition":{"type":"string","maxLength":200000,"required":true,"from":["入力欄「サービスの定義 (JSON)」"]},"key":{"type":"string","required":true,"from":["{$props.key}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "System admin required": "管理者だけが使えます。",
+    "Project not found": "このサービスは見つかりません。",
+    "definition_not_json": "サービスの定義が、JSON として読めません。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。"
+   },
+   "note": "`key` と `project.key` は、渡した `key` にそろえる。定義の直す所は、今の口と同じ `Invalid definition: <場所>` で返す。",
+   "parts": ["service-definition-form"]
+  }
+ ],
+ "links": ["#service","#service-definition","#service-login","#service-sharing","#services"]
+}

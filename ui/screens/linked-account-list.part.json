@@ -1,0 +1,95 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "linked-account-list",
+  "title": "GitHub、Google、Discord との連携",
+  "own": true,
+  "reads": {"me": {"op": "me.get"}},
+  "body": [
+    {"type": "text", "value": "本人かを確かめるためと、つながるサービスからの知らせに使います。Cernere へのログインには使いません。", "tone": "soft"},
+    {
+      "type": "section",
+      "title": "GitHub",
+      "body": [
+        {"type": "text", "value": "つないでいます。", "tone": "good", "when": {"path": "$reads.me.hasGitHubAuth", "is": true}},
+        {"type": "text", "value": "つないでいません。", "tone": "soft", "when": {"path": "$reads.me.hasGitHubAuth", "is": false}},
+        {
+          "type": "action",
+          "when": {"path": "$reads.me.hasGitHubAuth", "is": false},
+          "label": "GitHub とつなぐ",
+          "op": "me.link",
+          "input": {"provider": "github"},
+          "confirm": "GitHub の画面で、自分のアカウントだと確かめます。",
+          "done": "用意できました。下のリンクから移ってください。",
+          "show": [{"type": "link", "label": "GitHub の画面へ移る", "to": "{$result.authorizationUrl}"}]
+        },
+        {
+          "type": "action",
+          "when": {"path": "$reads.me.hasGitHubAuth", "is": true},
+          "label": "GitHub との連携を外す",
+          "op": "me.unlink",
+          "input": {"provider": "github"},
+          "look": "danger",
+          "confirm": "GitHub との連携を外します。またつなぐ時は、もう一度確かめます。",
+          "done": "外しました。"
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "title": "Google",
+      "body": [
+        {"type": "text", "value": "つないでいます。", "tone": "good", "when": {"path": "$reads.me.hasGoogleAuth", "is": true}},
+        {"type": "text", "value": "つないでいません。", "tone": "soft", "when": {"path": "$reads.me.hasGoogleAuth", "is": false}},
+        {
+          "type": "action",
+          "when": {"path": "$reads.me.hasGoogleAuth", "is": false},
+          "label": "Google とつなぐ",
+          "op": "me.link",
+          "input": {"provider": "google"},
+          "confirm": "Google の画面で、自分のアカウントだと確かめます。",
+          "done": "用意できました。下のリンクから移ってください。",
+          "show": [{"type": "link", "label": "Google の画面へ移る", "to": "{$result.authorizationUrl}"}]
+        },
+        {
+          "type": "action",
+          "when": {"path": "$reads.me.hasGoogleAuth", "is": true},
+          "label": "Google との連携を外す",
+          "op": "me.unlink",
+          "input": {"provider": "google"},
+          "look": "danger",
+          "confirm": "Google との連携を外します。またつなぐ時は、もう一度確かめます。",
+          "done": "外しました。"
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "title": "Discord",
+      "body": [
+        {"type": "text", "value": "つないでいます。 {$reads.me.discordUsername}", "tone": "good", "when": {"path": "$reads.me.hasDiscordAuth", "is": true}},
+        {"type": "text", "value": "つないでいません。", "tone": "soft", "when": {"path": "$reads.me.hasDiscordAuth", "is": false}},
+        {
+          "type": "action",
+          "when": {"path": "$reads.me.hasDiscordAuth", "is": false},
+          "label": "Discord とつなぐ",
+          "op": "me.link",
+          "input": {"provider": "discord"},
+          "confirm": "Discord の画面で、自分のアカウントだと確かめます。",
+          "done": "用意できました。下のリンクから移ってください。",
+          "show": [{"type": "link", "label": "Discord の画面へ移る", "to": "{$result.authorizationUrl}"}]
+        },
+        {
+          "type": "action",
+          "when": {"path": "$reads.me.hasDiscordAuth", "is": true},
+          "label": "Discord との連携を外す",
+          "op": "me.unlink",
+          "input": {"provider": "discord"},
+          "look": "danger",
+          "confirm": "Discord との連携を外します。ログイン通知の宛先も外れます。",
+          "done": "外しました。"
+        }
+      ]
+    }
+  ]
+}

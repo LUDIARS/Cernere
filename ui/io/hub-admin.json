@@ -1,0 +1,15 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "hub-admin",
+ "title": "管理",
+ "about": "管理者だけが使う画面です。ほかの人が開くと、中身は読めません。",
+ "address": "#hub-admin",
+ "menu": true,
+ "own": false,
+ "state": {},
+ "needs": [],
+ "parts": [],
+ "reads": [],
+ "acts": [],
+ "links": ["#account-recovery","#discord-bot","#enterprise","#glab","#kiosks","#oidc-clients","#reviews","#services","#workloads"]
+}

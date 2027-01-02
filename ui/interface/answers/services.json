@@ -1,0 +1,181 @@
+{
+  "services.list": {
+    "level": "read",
+    "about": "登録したサービスの全部。止めた物も出る",
+    "output": [
+      {
+        "key": "text",
+        "name": "text",
+        "description": "text",
+        "isActive": "flag",
+        "createdAt": "iso",
+        "frontendUrl": "text?",
+        "connectionCount": "integer",
+        "lastConnectedAt": "iso?",
+        "lastDisconnectedAt": "iso?"
+      }
+    ],
+    "errors": ["This account is waiting for approval. Request access from Cernere.", "Rate limit exceeded. Please try again later.", "Command failed"],
+    "route": "WS /auth managed_project.list",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"managed_project\", \"list\""
+  },
+  "services.get": {
+    "level": "read",
+    "about": "1 つのサービスの登録と定義",
+    "input": {"key": "text"},
+    "output": {
+      "key": "text",
+      "name": "text",
+      "description": "text",
+      "clientId": "text",
+      "schemaDefinition": {
+        "project": {"key": "text", "name": "text", "description?": "text"},
+        "endpoint?": {"url": "text", "frontend_url?": "text", "same_server?": "flag", "bridge_path?": "text"},
+        "user_data?": {"columns": {"*": {"type": "text", "module?": "text", "nullable?": "flag", "description?": "text", "_deleted?": "flag"}}},
+        "data_sharing?": [{"project_key": "text", "access?": "=read|readwrite", "modules?": ["text"], "columns?": ["text"], "description?": "text"}],
+        "composite_origins?": ["text"],
+        "hub_url?": "text"
+      },
+      "columnsByModule": {"*": [{"name": "text", "type?": "text", "description?": "text"}]},
+      "isActive": "flag",
+      "createdAt": "iso",
+      "updatedAt": "iso"
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "key is required",
+      "Project not found"
+    ],
+    "route": "WS /auth managed_project.get",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"managed_project\", \"get\"",
+    "note": "`schemaDefinition` には、ここに書いていない項目 (権限の宣言など) も入る。"
+  },
+  "services.connections": {
+    "level": "read",
+    "about": "サービスのつながり具合",
+    "input": {"projectKey": "text"},
+    "output": {
+      "connectionCount": "integer",
+      "lastConnectedAt": "iso?",
+      "lastDisconnectedAt": "iso?",
+      "connections": [{"connectionId": "text", "clientId": "text", "connectedAt": "iso"}]
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "projectKey is required",
+      "Project not found"
+    ],
+    "route": "WS /auth managed_project.connections",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"managed_project\", \"connections\""
+  },
+  "services.open-url": {
+    "level": "read",
+    "about": "サービスを開く道。登録した戻り先に合うかも確かめる",
+    "input": {"projectKey": "text"},
+    "output": {"url": "text"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "projectKey is required",
+      "Project not found",
+      "Project is inactive",
+      "Project has no frontend_url configured",
+      "Invalid Composite destination"
+    ],
+    "route": "WS /auth managed_project.open_url",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"managed_project\", \"open_url\""
+  },
+  "services.templates": {
+    "level": "read",
+    "about": "サービスの定義のひな形の一覧",
+    "output": [{"key": "text", "name": "text", "description?": "text"}],
+    "errors": ["This account is waiting for approval. Request access from Cernere.", "Rate limit exceeded. Please try again later.", "Command failed"],
+    "route": "WS /auth managed_project.templates",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"managed_project\", \"templates\""
+  },
+  "services.template": {
+    "level": "read",
+    "about": "ひな形 1 つの定義",
+    "input": {"key": "text"},
+    "output": "any",
+    "errors": ["This account is waiting for approval. Request access from Cernere.", "Rate limit exceeded. Please try again later.", "Command failed", "key is required"],
+    "route": "WS /auth managed_project.get_template",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"managed_project\", \"get_template\"",
+    "note": "無い名前を渡すと、空のひな形を返す。形はサービスの定義で、物ごとに違う。"
+  },
+  "services.register": {
+    "level": "human",
+    "about": "サービスを登録して、鍵を出す。止めた物と同じキーなら、定義を置き換えて、また動かす",
+    "input": {"project": {"key": "text:63", "name": "text", "description?": "text"}},
+    "output": {"message": "text", "key": "text", "name?": "text", "clientId?": "text", "clientSecret?": "text", "tableCreated?": "flag", "columnsAdded": "any"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "System admin required",
+      "Invalid project definition: project",
+      "key is required",
+      "Invalid definition: project.key",
+      "Invalid definition: project.name: name is required"
+    ],
+    "route": "WS /auth managed_project.register",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"managed_project\", \"register\"",
+    "note": "`clientSecret` は、この答えでしか見られない。本物の口は、定義の残りの項目も受ける。もう動いている物と同じキーなら `Project '<キー>' already exists` と断る。"
+  },
+  "services.rotate-key": {
+    "level": "human",
+    "about": "サービスの鍵を作り直す。前の鍵はすぐ使えなくなる",
+    "input": {"key": "text"},
+    "output": {"message": "text", "key": "text", "clientId": "text", "clientSecret": "text"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "System admin required",
+      "key is required",
+      "Project not found"
+    ],
+    "route": "WS /auth managed_project.rotate_secret",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"managed_project\", \"rotate_secret\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`managed_project.rotate_secret` の証明)。 `clientSecret` は、この答えでしか見られない。"
+  },
+  "services.stop": {
+    "level": "human",
+    "about": "サービスを止める。表とデータは残る",
+    "input": {"key": "text"},
+    "output": {"message": "text", "key": "text"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "System admin required",
+      "key is required",
+      "Project not found"
+    ],
+    "route": "WS /auth managed_project.delete",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"managed_project\", \"delete\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`managed_project.delete` の証明)。"
+  }
+}

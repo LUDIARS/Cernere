@@ -1,0 +1,14 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "account-recovery",
+  "title": "アカウントの回復",
+  "about": "端末もリカバリー QR も無くした人に、管理者が渡すリンクです。",
+  "own": true,
+  "needs": [{"part": "recovery-link", "why": "本人だと確かめた人が、また入れるようにします。"}],
+  "state": {"id": ""},
+  "body": [
+    {"type": "row", "body": [{"type": "link", "label": "管理", "go": "hub-admin"}, {"type": "link", "label": "利用者の審査", "go": "reviews"}]},
+    {"type": "part", "part": "recovery-link", "with": {"id": "{$state.id}"}}
+  ]
+}

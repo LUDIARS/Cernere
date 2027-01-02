@@ -1,0 +1,15 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "federation-add",
+  "title": "連携に端末を迎える",
+  "about": "同じアカウントにパスキーを足すだけなら、「別の端末を追加する」を使います。",
+  "own": true,
+  "needs": [{"part": "federation-invite", "why": "新しい端末で読む QR を出します。"}, {"part": "federation-approve", "why": "加わるのが自分の端末かを、番号で確かめます。"}],
+  "state": {"id": ""},
+  "body": [
+    {"type": "row", "body": [{"type": "link", "label": "アカウントの連携", "go": "federation"}, {"type": "link", "label": "別の端末を追加する", "go": "device-add"}]},
+    {"type": "part", "part": "federation-invite", "on": {"made": {"set": {"id": "{$event.id}"}}}},
+    {"type": "part", "when": {"path": "$state.id", "empty": false}, "part": "federation-approve", "with": {"id": "{$state.id}"}}
+  ]
+}

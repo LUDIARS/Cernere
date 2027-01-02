@@ -1,0 +1,361 @@
+{
+  "permissions.list": {
+    "level": "read",
+    "about": "権限を確かめたサービスの一覧",
+    "output": [
+      {
+        "serviceName": "text",
+        "subjectKind": "=project|oidc_client",
+        "subjectKey": "text",
+        "mode": "=off|warn|enforce",
+        "decidedAt": "iso?",
+        "revokedAt": "iso?",
+        "satisfied": "flag",
+        "view": {
+          "version": "integer",
+          "declared": "flag",
+          "reconsent": "flag",
+          "required": [
+            {
+              "key": "text",
+              "kind": "text",
+              "level": "=required|recommended",
+              "purpose": "text",
+              "visibleTo": [{"audience": "text", "source": "=service|cernere", "services?": ["text"]}],
+              "sharedBeyondSelf": "flag",
+              "privacyDependent": "flag",
+              "isNew": "flag",
+              "decision": "=granted|denied?"
+            }
+          ],
+          "recommended": [
+            {
+              "key": "text",
+              "kind": "text",
+              "level": "=required|recommended",
+              "purpose": "text",
+              "visibleTo": [{"audience": "text", "source": "=service|cernere", "services?": ["text"]}],
+              "sharedBeyondSelf": "flag",
+              "privacyDependent": "flag",
+              "isNew": "flag",
+              "decision": "=granted|denied?"
+            }
+          ]
+        },
+        "signupFields": {
+          "?": true,
+          "version": "integer",
+          "fields": [
+            {
+              "column": "text",
+              "project": "text?",
+              "label": "text",
+              "required": "flag",
+              "input": "=text|textarea|select|tabs|boolean|number",
+              "columnType": "text",
+              "help": "text?",
+              "placeholder": "text?",
+              "maxLength": "integer?",
+              "minimum?": "integer",
+              "options": [{"value": "text", "label": "text"}, "?"],
+              "visibleWhen?": {"column": "text", "value": "text"},
+              "visibleTo": ["text", "?"],
+              "sharedWith": ["text", "?"],
+              "value": "any",
+              "filled": "flag"
+            }
+          ]
+        }
+      }
+    ],
+    "errors": ["This account is waiting for approval. Request access from Cernere.", "Rate limit exceeded. Please try again later.", "Command failed"],
+    "route": "WS /auth consent.list",
+    "at": "native/src/app/consent_flow.cpp",
+    "find": "d.declare_module(\"consent\""
+  },
+  "permissions.get": {
+    "level": "read",
+    "about": "1 つのサービスに渡している権限と、そのサービスで使う情報",
+    "input": {"subjectKind": "=project|oidc_client", "subjectKey": "text:128"},
+    "output": {
+      "serviceName": "text",
+      "subjectKind": "=project|oidc_client",
+      "subjectKey": "text",
+      "mode": "=off|warn|enforce",
+      "decidedAt": "iso?",
+      "revokedAt": "iso?",
+      "satisfied": "flag",
+      "view": {
+        "version": "integer",
+        "declared": "flag",
+        "reconsent": "flag",
+        "required": [
+          {
+            "key": "text",
+            "kind": "text",
+            "level": "=required|recommended",
+            "purpose": "text",
+            "visibleTo": [{"audience": "text", "source": "=service|cernere", "services?": ["text"]}],
+            "sharedBeyondSelf": "flag",
+            "privacyDependent": "flag",
+            "isNew": "flag",
+            "decision": "=granted|denied?"
+          }
+        ],
+        "recommended": [
+          {
+            "key": "text",
+            "kind": "text",
+            "level": "=required|recommended",
+            "purpose": "text",
+            "visibleTo": [{"audience": "text", "source": "=service|cernere", "services?": ["text"]}],
+            "sharedBeyondSelf": "flag",
+            "privacyDependent": "flag",
+            "isNew": "flag",
+            "decision": "=granted|denied?"
+          }
+        ]
+      },
+      "signupFields": {
+        "?": true,
+        "version": "integer",
+        "fields": [
+          {
+            "column": "text",
+            "project": "text?",
+            "label": "text",
+            "required": "flag",
+            "input": "=text|textarea|select|tabs|boolean|number",
+            "columnType": "text",
+            "help": "text?",
+            "placeholder": "text?",
+            "maxLength": "integer?",
+            "minimum?": "integer",
+            "options": [{"value": "text", "label": "text"}, "?"],
+            "visibleWhen?": {"column": "text", "value": "text"},
+            "visibleTo": ["text", "?"],
+            "sharedWith": ["text", "?"],
+            "value": "any",
+            "filled": "flag"
+          }
+        ]
+      }
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "subjectKind, subjectKey (and recommended) are required",
+      "Service not found or inactive"
+    ],
+    "route": "WS /auth consent.get",
+    "at": "native/src/app/consent_flow.cpp",
+    "find": "d.declare_module(\"consent\""
+  },
+  "permissions.decide": {
+    "level": "human",
+    "about": "推奨の権限のうち、許す物を決める。渡さなかった推奨は断った事になる。止めていたサービスは、また使えるようになる",
+    "input": {"subjectKind": "=project|oidc_client", "subjectKey": "text:128", "recommended": ["text:160"]},
+    "output": {
+      "serviceName": "text",
+      "subjectKind": "=project|oidc_client",
+      "subjectKey": "text",
+      "mode": "=off|warn|enforce",
+      "decidedAt": "iso?",
+      "revokedAt": "iso?",
+      "satisfied": "flag",
+      "view": {
+        "version": "integer",
+        "declared": "flag",
+        "reconsent": "flag",
+        "required": [
+          {
+            "key": "text",
+            "kind": "text",
+            "level": "=required|recommended",
+            "purpose": "text",
+            "visibleTo": [{"audience": "text", "source": "=service|cernere", "services?": ["text"]}],
+            "sharedBeyondSelf": "flag",
+            "privacyDependent": "flag",
+            "isNew": "flag",
+            "decision": "=granted|denied?"
+          }
+        ],
+        "recommended": [
+          {
+            "key": "text",
+            "kind": "text",
+            "level": "=required|recommended",
+            "purpose": "text",
+            "visibleTo": [{"audience": "text", "source": "=service|cernere", "services?": ["text"]}],
+            "sharedBeyondSelf": "flag",
+            "privacyDependent": "flag",
+            "isNew": "flag",
+            "decision": "=granted|denied?"
+          }
+        ]
+      },
+      "signupFields": {
+        "?": true,
+        "version": "integer",
+        "fields": [
+          {
+            "column": "text",
+            "project": "text?",
+            "label": "text",
+            "required": "flag",
+            "input": "=text|textarea|select|tabs|boolean|number",
+            "columnType": "text",
+            "help": "text?",
+            "placeholder": "text?",
+            "maxLength": "integer?",
+            "minimum?": "integer",
+            "options": [{"value": "text", "label": "text"}, "?"],
+            "visibleWhen?": {"column": "text", "value": "text"},
+            "visibleTo": ["text", "?"],
+            "sharedWith": ["text", "?"],
+            "value": "any",
+            "filled": "flag"
+          }
+        ]
+      }
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "subjectKind, subjectKey (and recommended) are required",
+      "Service not found or inactive"
+    ],
+    "route": "WS /auth consent.decide",
+    "at": "native/src/app/consent_flow.cpp",
+    "find": "d.declare_module(\"consent\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`consent.decide` の証明)。 本物の口は `fields` (サービスで使う情報) も受ける。項目の名前がサービスごとに違い、宣言の form では作れないので、ここでは渡さない。断った権限が預けたデータのまとまりなら、そのデータも消える。"
+  },
+  "permissions.revoke": {
+    "level": "human",
+    "about": "サービスの利用を止める。渡す情報を全部止める",
+    "input": {"subjectKind": "=project|oidc_client", "subjectKey": "text:128"},
+    "output": {
+      "serviceName": "text",
+      "subjectKind": "=project|oidc_client",
+      "subjectKey": "text",
+      "mode": "=off|warn|enforce",
+      "decidedAt": "iso?",
+      "revokedAt": "iso?",
+      "satisfied": "flag",
+      "view": {
+        "version": "integer",
+        "declared": "flag",
+        "reconsent": "flag",
+        "required": [
+          {
+            "key": "text",
+            "kind": "text",
+            "level": "=required|recommended",
+            "purpose": "text",
+            "visibleTo": [{"audience": "text", "source": "=service|cernere", "services?": ["text"]}],
+            "sharedBeyondSelf": "flag",
+            "privacyDependent": "flag",
+            "isNew": "flag",
+            "decision": "=granted|denied?"
+          }
+        ],
+        "recommended": [
+          {
+            "key": "text",
+            "kind": "text",
+            "level": "=required|recommended",
+            "purpose": "text",
+            "visibleTo": [{"audience": "text", "source": "=service|cernere", "services?": ["text"]}],
+            "sharedBeyondSelf": "flag",
+            "privacyDependent": "flag",
+            "isNew": "flag",
+            "decision": "=granted|denied?"
+          }
+        ]
+      },
+      "signupFields": {
+        "?": true,
+        "version": "integer",
+        "fields": [
+          {
+            "column": "text",
+            "project": "text?",
+            "label": "text",
+            "required": "flag",
+            "input": "=text|textarea|select|tabs|boolean|number",
+            "columnType": "text",
+            "help": "text?",
+            "placeholder": "text?",
+            "maxLength": "integer?",
+            "minimum?": "integer",
+            "options": [{"value": "text", "label": "text"}, "?"],
+            "visibleWhen?": {"column": "text", "value": "text"},
+            "visibleTo": ["text", "?"],
+            "sharedWith": ["text", "?"],
+            "value": "any",
+            "filled": "flag"
+          }
+        ]
+      }
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "subjectKind, subjectKey (and recommended) are required",
+      "Service not found or inactive",
+      "No consent to revoke for this service"
+    ],
+    "route": "WS /auth consent.revoke",
+    "at": "native/src/app/consent_flow.cpp",
+    "find": "d.declare_module(\"consent\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`consent.revoke` の証明)。"
+  },
+  "signup.for-return": {
+    "level": "read",
+    "about": "戻り先のサービスが、初めに聞く項目",
+    "input": {"returnTo": "text:4096"},
+    "output": {
+      "?": true,
+      "version": "integer",
+      "fields": [
+        {
+          "column": "text",
+          "project": "text?",
+          "label": "text",
+          "required": "flag",
+          "input": "=text|textarea|select|tabs|boolean|number",
+          "columnType": "text",
+          "help": "text?",
+          "placeholder": "text?",
+          "maxLength": "integer?",
+          "minimum?": "integer",
+          "options": [{"value": "text", "label": "text"}, "?"],
+          "visibleWhen?": {"column": "text", "value": "text"},
+          "visibleTo": ["text", "?"],
+          "sharedWith": ["text", "?"],
+          "value": "any",
+          "filled": "flag"
+        }
+      ],
+      "projectKey": "text",
+      "serviceName": "text",
+      "missingRequired": ["text"]
+    },
+    "errors": ["Rate limit exceeded. Please try again later.", "Command failed", "returnTo is required"],
+    "route": "WS /auth signup_fields.for_return",
+    "at": "native/src/app/signup_fields.cpp",
+    "find": "\"signup_fields\", \"for_return\"",
+    "note": "戻り先のサービスが分からない時は `null` を返す。"
+  }
+}

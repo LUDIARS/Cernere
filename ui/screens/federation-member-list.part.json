@@ -1,0 +1,52 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "federation-member-list",
+  "title": "連携しているアカウントの一覧",
+  "own": true,
+  "reads": {"fed": {"op": "federation.get"}},
+  "words": {"via": {"founder": "最初のアカウント", "qr_new_device": "端末の追加", "qr_existing_account": "前からあるアカウント"}},
+  "body": [
+    {"type": "text", "value": "まだ、ほかのアカウントと連携していません。", "tone": "soft", "when": {"path": "$reads.fed.federationId", "empty": true}},
+    {
+      "type": "list",
+      "when": {"path": "$reads.fed.federationId", "empty": false},
+      "from": "$reads.fed.members",
+      "key": "userId",
+      "title": "{displayName|or:名前の無いアカウント}",
+      "badges": [{"value": "主", "tone": "accent", "when": {"path": "isPrimary", "is": true}}, {"value": "いまのアカウント", "when": {"path": "isSelf", "is": true}}],
+      "lines": ["{joinedVia|words:via}、{joinedAt|date} から", "パスキー {passkeyCount} 個"],
+      "body": [
+        {
+          "type": "action",
+          "when": {"path": "isPrimary", "is": false},
+          "label": "主にする",
+          "op": "federation.set-primary",
+          "input": {"userId": "{userId}", "expectedRevision": "{$reads.fed.revision}"},
+          "confirm": "「{displayName|or:名前の無いアカウント}」を主にします。サービスに出る名前と役割が、このアカウントの物に変わります。",
+          "done": "主にしました。"
+        },
+        {
+          "type": "action",
+          "when": {"path": "isSelf", "is": false},
+          "label": "連携から外す",
+          "op": "federation.remove",
+          "input": {"userId": "{userId}", "expectedRevision": "{$reads.fed.revision}"},
+          "look": "danger",
+          "confirm": "「{displayName|or:名前の無いアカウント}」を連携から外します。サービスでは、別の利用者に戻ります。連携で使っていたデータは、連携に残ります。",
+          "done": "外しました。"
+        },
+        {
+          "type": "action",
+          "when": {"path": "isSelf", "is": true},
+          "label": "この連携から抜ける",
+          "op": "federation.remove",
+          "input": {"userId": "{userId}", "expectedRevision": "{$reads.fed.revision}"},
+          "look": "danger",
+          "confirm": "いまのアカウントが、連携から抜けます。サービスでは、別の利用者に戻ります。連携で使っていたデータは、連携に残ります。",
+          "done": "抜けました。"
+        }
+      ]
+    }
+  ]
+}

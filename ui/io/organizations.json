@@ -1,0 +1,56 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "organizations",
+ "title": "組織",
+ "address": "#organizations",
+ "menu": true,
+ "own": true,
+ "state": {},
+ "needs": [{"part":"organization-list","why":"自分が入っている組織と、自分の役割を見ます。"},{"part":"organization-create","why":"足りない組織を作ります。"}],
+ "parts": ["organization-create","organization-list"],
+ "reads": [
+  {
+   "op": "organizations.list",
+   "level": "read",
+   "about": "自分が入っている組織と、自分の役割",
+   "route": "WS /auth organization.list",
+   "input": {},
+   "output": {
+    "[].description": {"type":"string","text":"文字","required":true},
+    "[].id": {"type":"string","text":"文字","required":true},
+    "[].myRole": {"type":"string","enum":["owner","admin","maintainer","leader","member"],"text":"`owner` `admin` `maintainer` `leader` `member`","required":true},
+    "[].name": {"type":"string","text":"文字","required":true},
+    "[].slug": {"type":"string","text":"文字","required":true}
+   },
+   "empty": ["入っている組織はまだありません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。"
+   },
+   "parts": ["organization-list"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "organizations.create",
+   "level": "human",
+   "about": "組織を作る。作った人がオーナーになる",
+   "route": "WS /auth organization.create",
+   "input": {"name":{"type":"string","required":true,"from":["入力欄「名前」"]},"slug":{"type":"string","required":true,"from":["入力欄「短い名前」"]},"description":{"type":"string","required":false,"from":["入力欄「説明」"]}},
+   "confirm": true,
+   "output": {"id":{"type":"string","text":"文字","required":true}},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "System admin required": "管理者だけが使えます。",
+    "name is required": "名前を入れてください。",
+    "slug is required": "短い名前を入れてください。",
+    "Organization slug already exists": "同じ短い名前の組織が、もうあります。"
+   },
+   "parts": ["organization-create"]
+  }
+ ],
+ "links": ["#glab","#organization"]
+}

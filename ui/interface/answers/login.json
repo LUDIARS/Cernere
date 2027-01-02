@@ -1,0 +1,315 @@
+{
+  "passkeys.list": {
+    "level": "read",
+    "about": "自分のパスキー。新しい順",
+    "output": {
+      "items": [
+        {
+          "id": "text",
+          "credentialId": "text",
+          "nickname": "text?",
+          "deviceType": "=singleDevice|multiDevice",
+          "backedUp": "flag",
+          "aaguid": "text?",
+          "createdAt": "iso?",
+          "lastUsedAt": "iso?"
+        }
+      ]
+    },
+    "errors": ["Unauthorized: missing bearer token", "Internal server error"],
+    "route": "POST /api/auth/passkey/list",
+    "at": "native/src/app/passkey.cpp",
+    "find": "passkey/list"
+  },
+  "passkeys.delete": {
+    "level": "human",
+    "about": "パスキーを消す。そのパスキーで入った端末のログインも切れる",
+    "input": {"id": "text"},
+    "output": {"ok": "flag", "removed": "integer"},
+    "errors": [
+      "Unauthorized: missing bearer token",
+      "Internal server error",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "id is required",
+      "Passkey not found",
+      "The final passkey cannot be deleted"
+    ],
+    "route": "POST /api/auth/passkey/delete",
+    "at": "native/src/app/passkey.cpp",
+    "find": "passkey/delete",
+    "note": "行う前に、この端末のパスキーで確かめる (`passkey.delete` の証明)。"
+  },
+  "devices.list": {
+    "level": "read",
+    "about": "ログインを保っている端末",
+    "output": {"enabled": "flag", "currentDeviceId?": "text", "devices": [{"deviceId": "text", "clientKind": "text", "createdAt": "iso", "lastUsedAt": "iso", "expiresAt": "iso"}]},
+    "errors": ["Rate limit exceeded. Please try again later.", "Command failed"],
+    "route": "WS /auth device_session.list",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"device_session\", \"list\"",
+    "note": "`currentDeviceId` は、開いている WebSocket から調べる。画面の口から呼ぶ時は、今の C++ の画面と同じに、ログインの印 (`deviceId`) から入れる。"
+  },
+  "devices.revoke": {
+    "level": "human",
+    "about": "端末のログインを切る。パスキーは消えない",
+    "input": {"deviceId": "text"},
+    "output": {"revoked": "flag"},
+    "errors": [
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "deviceId is required",
+      "Invalid device selection"
+    ],
+    "route": "WS /auth device_session.revoke",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"device_session\", \"revoke\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`device_session.revoke` の証明)。"
+  },
+  "devices.revoke-all": {
+    "level": "human",
+    "about": "この端末を含む全部の端末のログインを切る",
+    "output": {"revoked": "integer"},
+    "errors": [
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation"
+    ],
+    "route": "WS /auth device_session.revoke_all",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"device_session\", \"revoke_all\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`device_session.revoke_all` の証明)。"
+  },
+  "mfa.status": {
+    "level": "read",
+    "about": "追加の認証を登録しているか",
+    "output": {
+      "mfaEnabled": "flag",
+      "methods": ["text"],
+      "totpEnabled": "flag",
+      "hasPassword": "flag",
+      "hasPasskey": "flag",
+      "totpAvailable": "flag",
+      "hasPhone": "flag",
+      "phoneVerified": "flag",
+      "smsAvailable": "flag"
+    },
+    "errors": ["User authentication required", "User no longer exists", "Internal server error"],
+    "route": "GET /api/auth/mfa/status",
+    "at": "native/src/app/mfa.cpp",
+    "find": "action == \"status\"",
+    "note": "登録は秘密の鍵と QR を見せるので、宣言に入れない。"
+  },
+  "pairing.create": {
+    "level": "human",
+    "about": "別の端末にパスキーを作るための QR の中身を出す。180 秒で使えなくなる",
+    "output": {"pairingId": "text", "url": "text", "expiresIn": "integer"},
+    "errors": ["Unauthorized: missing bearer token", "Internal server error", "Rate limit exceeded. Please try again later.", "User not found"],
+    "route": "POST /api/auth/passkey/device-link",
+    "at": "native/src/app/passkey.cpp",
+    "find": "passkey/device-link",
+    "note": "`url` には 1 回だけの印が入っている。この答えでしか見られない。"
+  },
+  "pairing.status": {
+    "level": "read",
+    "about": "追加する端末が、どこまで進んだか",
+    "input": {"pairingId": "text"},
+    "output": {"pairingId": "text", "state": "=waiting|candidate|approved|rejected|expired", "candidateLabel?": "text", "approvalResource?": "text"},
+    "errors": ["Unauthorized: missing bearer token", "Internal server error", "pairingId is required", "Pairing not found"],
+    "route": "POST /api/auth/passkey/device-pairing-status",
+    "at": "native/src/app/passkey.cpp",
+    "find": "passkey/device-pairing-"
+  },
+  "pairing.approve": {
+    "level": "human",
+    "about": "追加する端末に出た 4 桁の番号を照らして、その端末のパスキーを使えるようにする",
+    "input": {"pairingId": "text", "matchCode": "text:4"},
+    "output": {"approved": "flag"},
+    "errors": [
+      "Unauthorized: missing bearer token",
+      "Internal server error",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "pairingId and the 4-digit number shown on the other device are required",
+      "No device is waiting for approval",
+      "The number did not match too many times; start again",
+      "The number does not match the one on the other device"
+    ],
+    "route": "POST /api/auth/passkey/device-pairing-approve",
+    "at": "native/src/app/passkey.cpp",
+    "find": "passkey/device-pairing-",
+    "note": "行う前に、この端末のパスキーで確かめる (`passkey.pairing_approve` の証明)。 証明の相手は `approvalResource` の値。"
+  },
+  "pairing.reject": {
+    "level": "write",
+    "about": "端末の追加をやめる。やり直せる",
+    "input": {"pairingId": "text"},
+    "output": {"rejected": "flag"},
+    "errors": ["Unauthorized: missing bearer token", "Internal server error", "pairingId is required"],
+    "route": "POST /api/auth/passkey/device-pairing-reject",
+    "at": "native/src/app/passkey.cpp",
+    "find": "passkey/device-pairing-"
+  },
+  "recovery-code.status": {
+    "level": "read",
+    "about": "リカバリー QR があるか、始まっている回復があるか",
+    "output": {
+      "hasActiveCode": "flag",
+      "canIssueWithoutProof": "flag",
+      "pendingRecovery": {"?": true, "requestId": "text", "createdAt": "iso", "eligibleAt": "iso", "device": "text?"}
+    },
+    "errors": ["Unauthorized: missing bearer token", "Internal server error", "Invalid user access token"],
+    "route": "POST /api/auth/passkey/recovery-code-status",
+    "at": "native/src/app/passkey.cpp",
+    "find": "passkey/recovery-code-status"
+  },
+  "recovery-code.issue": {
+    "level": "human",
+    "about": "リカバリー QR を作る。前の QR と、始まっている回復は使えなくなる",
+    "output": {"code": "text", "issuedAt": "iso"},
+    "errors": [
+      "Unauthorized: missing bearer token",
+      "Internal server error",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "Rate limit exceeded. Please try again later.",
+      "A recovery code already exists; reissue it from your profile",
+      "Recovery code is invalid or can no longer be used"
+    ],
+    "route": "POST /api/auth/passkey/recovery-code-issue",
+    "at": "native/src/app/self_recovery.cpp",
+    "find": "recovery-code-issue",
+    "note": "行う前に、この端末のパスキーで確かめる (`recovery_code.issue` の証明)。 作ってすぐの人 (`canIssueWithoutProof`) には証明を求めない。`code` は、この答えでしか見られない。管理者のアカウントは作れない。"
+  },
+  "recovery-code.cancel": {
+    "level": "human",
+    "about": "始まっている回復を取り消す。使われた QR も使えなくなる",
+    "input": {"requestId": "text"},
+    "output": {"cancelled": "flag"},
+    "errors": [
+      "Unauthorized: missing bearer token",
+      "Internal server error",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "requestId is required",
+      "No recovery is pending"
+    ],
+    "route": "POST /api/auth/passkey/recovery-request-cancel",
+    "at": "native/src/app/passkey.cpp",
+    "find": "passkey/recovery-request-cancel",
+    "note": "行う前に、この端末のパスキーで確かめる (`recovery_request.cancel` の証明)。"
+  },
+  "events.list": {
+    "level": "read",
+    "about": "アカウントに起きた事。新しい順に 50 件ずつ",
+    "input": {"only?": "=login", "before?": "text"},
+    "output": {
+      "events": [
+        {
+          "id": "text",
+          "kind": "text",
+          "severity": "=normal|high|critical",
+          "detail": {"device?": "text", "channel?": "text", "eligibleAt?": "text"},
+          "ip": "text?",
+          "createdAt": "iso"
+        }
+      ],
+      "more": "flag"
+    },
+    "errors": ["Rate limit exceeded. Please try again later.", "Command failed", "only must be login", "before must be an event id"],
+    "route": "WS /auth security_event.list",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"security_event\", \"list\""
+  },
+  "alerts.list": {
+    "level": "read",
+    "about": "ログイン通知の宛先",
+    "output": {"targets": [{"channel": "=discord", "verified": "flag", "degraded": "flag"}], "linked": {"discord": "flag"}},
+    "errors": ["Rate limit exceeded. Please try again later.", "Command failed", "User not found"],
+    "route": "WS /auth login_alert.list",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"login_alert\", \"list\"",
+    "note": "Google (メール) の宛先は、C++ 版では持たない。"
+  },
+  "alerts.start": {
+    "level": "human",
+    "about": "宛先を足し、確かめの番号を Discord の DM で送る",
+    "input": {"channel": "=discord"},
+    "output": {"sent": "flag"},
+    "errors": [
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "channel must be discord",
+      "User not found",
+      "Link your Discord account first",
+      "This notification target is already active",
+      "Notification target changed; start again",
+      "The confirmation message could not be delivered",
+      "Discord notifications are not configured",
+      "Discord rate limited",
+      "Discord cannot deliver a DM to this user",
+      "Discord did not open a DM channel"
+    ],
+    "route": "WS /auth login_alert.start",
+    "at": "native/src/app/alert_start.cpp",
+    "find": "\"login_alert\", \"start\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`login_alert.manage` の証明)。"
+  },
+  "alerts.verify": {
+    "level": "human",
+    "about": "届いた番号を照らして、通知を始める",
+    "input": {"channel": "=discord", "code": "text:6"},
+    "output": {"verified": "flag"},
+    "errors": [
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "channel and code are required",
+      "Enter the 6-digit code",
+      "The code has expired; send a new one",
+      "The code does not match",
+      "User not found"
+    ],
+    "route": "WS /auth login_alert.verify",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"login_alert\", \"verify\""
+  },
+  "alerts.remove": {
+    "level": "human",
+    "about": "この宛先への通知をやめる",
+    "input": {"channel": "=discord"},
+    "output": {"removed": "flag"},
+    "errors": [
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "channel must be discord",
+      "User not found"
+    ],
+    "route": "WS /auth login_alert.remove",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"login_alert\", \"remove\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`login_alert.manage` の証明)。"
+  }
+}

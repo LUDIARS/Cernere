@@ -1,0 +1,41 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "service-list",
+  "title": "登録したサービスの一覧",
+  "emits": {"open": ["key"]},
+  "reads": {"services": {"op": "services.list"}},
+  "state": {"find": "", "active": ""},
+  "body": [
+    {
+      "type": "row",
+      "body": [
+        {"type": "filter", "state": "find", "label": "名前かキーで探す", "as": "text"},
+        {
+          "type": "filter",
+          "state": "active",
+          "label": "様子",
+          "as": "buttons",
+          "all": "すべて",
+          "options": [{"value": "true", "label": "動いている物"}, {"value": "false", "label": "止めた物"}]
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "from": "$reads.services",
+      "key": "key",
+      "where": [{"any": [{"path": "name", "has": "{$state.find}"}, {"path": "key", "has": "{$state.find}"}]}, {"path": "isActive", "is": "{$state.active}"}],
+      "sort": [{"by": "isActive", "down": true}, {"by": "name"}],
+      "empty": "当たるサービスはありません。",
+      "title": "{name}",
+      "badges": [
+        {"value": "止めています", "tone": "soft", "when": {"path": "isActive", "is": false}},
+        {"value": "つながっています {connectionCount}", "tone": "good", "when": [{"path": "isActive", "is": true}, {"path": "connectionCount", "not": "0"}]},
+        {"value": "つながっていません", "tone": "warn", "when": [{"path": "isActive", "is": true}, {"path": "connectionCount", "is": "0"}]}
+      ],
+      "lines": ["{key}", {"value": "{description}", "when": {"path": "description", "empty": false}}, "最後につながった日 {lastConnectedAt|datetime|or:なし}"],
+      "body": [{"type": "link", "label": "登録の中身を見る", "emit": {"event": "open", "with": {"key": "{key}"}}}]
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "services",
+ "title": "サービスの登録",
+ "about": "Cernere につながるサービスです。管理者だけが使えます。",
+ "address": "#services",
+ "menu": false,
+ "own": false,
+ "state": {},
+ "needs": [{"part":"service-list","why":"どのサービスがつながっているかを見て、直すサービスを選びます。"}],
+ "parts": ["service-list"],
+ "reads": [
+  {
+   "op": "services.list",
+   "level": "read",
+   "about": "登録したサービスの全部。止めた物も出る",
+   "route": "WS /auth managed_project.list",
+   "input": {},
+   "output": {
+    "[].connectionCount": {"type":"integer","text":"整数","required":true},
+    "[].description": {"type":"string","text":"文字","required":true},
+    "[].isActive": {"type":"boolean","text":"真偽","required":true},
+    "[].key": {"type":"string","text":"文字","required":true},
+    "[].lastConnectedAt": {"type":["string","null"],"text":"ISO 8601 の時刻 (空あり)","required":true},
+    "[].name": {"type":"string","text":"文字","required":true}
+   },
+   "empty": ["当たるサービスはありません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。"
+   },
+   "parts": ["service-list"]
+  }
+ ],
+ "acts": [],
+ "links": ["#hub-admin","#service","#service-new"]
+}

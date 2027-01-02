@@ -1,0 +1,27 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "workloads",
+  "title": "拠点の認証",
+  "about": "拠点どうしの通信を、Cernere が確かめます。登録と許しの一覧を読む口は無いので、番号は控えてください。",
+  "own": true,
+  "needs": [{"part": "workload-grant-form", "why": "拠点に、要る事だけを許します。"}, {"part": "workload-revoke-form", "why": "要らなくなった拠点と許しを止めます。"}],
+  "body": [
+    {"type": "link", "label": "管理", "go": "hub-admin"},
+    {
+      "type": "section",
+      "title": "1. 拠点を登録する",
+      "body": [
+        {
+          "type": "row",
+          "body": [
+            {"type": "text", "value": "公開の鍵の文を貼り、1 回だけ出る秘密の値を受け取ります。秘密の鍵を貼り間違えた時に送る前に止めるため、今の画面で行います。", "tone": "soft"},
+            {"type": "link", "label": "今の画面を開く", "screen": "/admin/workloads"}
+          ]
+        }
+      ]
+    },
+    {"type": "section", "title": "2. してよい事を許す", "body": [{"type": "part", "part": "workload-grant-form"}]},
+    {"type": "section", "title": "登録と許しを失効させる", "body": [{"type": "part", "part": "workload-revoke-form"}]}
+  ]
+}

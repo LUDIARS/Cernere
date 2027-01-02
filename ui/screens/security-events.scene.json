@@ -1,0 +1,13 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "security-events",
+  "title": "最近の出来事",
+  "about": "覚えの無い事があれば、端末をログアウトさせ、覚えの無いパスキーを消してください。",
+  "needs": [{"part": "event-list", "why": "アカウントに起きた事を、時刻の順に確かめます。"}],
+  "state": {"before": ""},
+  "body": [
+    {"type": "row", "body": [{"type": "link", "label": "端末とログイン", "go": "hub-login"}, {"type": "link", "label": "パスキーと端末", "go": "devices"}]},
+    {"type": "part", "part": "event-list", "with": {"before": "{$state.before}"}, "on": {"older": {"go": "security-events", "with": {"before": "{$event.before}"}}}}
+  ]
+}

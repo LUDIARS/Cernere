@@ -1,0 +1,80 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "enterprise-new",
+ "title": "企業のつなぎ方を足す",
+ "address": "#enterprise-new",
+ "menu": false,
+ "own": true,
+ "state": {},
+ "needs": [{"part":"enterprise-connection-new","why":"サービスの入口を Cloudflare Access で守り始めます。"}],
+ "parts": ["enterprise-connection-new"],
+ "reads": [
+  {
+   "op": "enterprise.list",
+   "level": "read",
+   "about": "Cloudflare とつなぐ設定の全部と、選べる物",
+   "route": "WS /auth enterprise.list",
+   "input": {},
+   "output": {
+    "clients": {"type":"array","text":"並び","required":true},
+    "clients[].clientId": {"type":"string","text":"文字","required":true},
+    "clients[].name": {"type":"string","text":"文字","required":true},
+    "organizations": {"type":"array","text":"並び","required":true},
+    "organizations[].id": {"type":"string","text":"文字","required":true},
+    "organizations[].name": {"type":"string","text":"文字","required":true},
+    "projects": {"type":"array","text":"並び","required":true},
+    "projects[].key": {"type":"string","text":"文字","required":true},
+    "projects[].name": {"type":"string","text":"文字","required":true}
+   },
+   "empty": [],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "System admin required": "管理者だけが使えます。",
+    "Enterprise configuration could not be saved or loaded. Reload and check the selected registrations.": "企業のつなぎ方を読み書きできませんでした。読み直して、選んだ物を確かめてください。"
+   },
+   "parts": ["enterprise-connection-new"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "enterprise.save-connection",
+   "level": "human",
+   "about": "企業のつなぎ方を保存する。前の企業のログインは全部切れる",
+   "route": "WS /auth enterprise.save_connection",
+   "input": {
+    "projectKey": {"type":"string","maxLength":128,"required":true,"from":["入力欄「サービス」"]},
+    "organizationId": {"type":"string","required":true,"from":["入力欄「組織」"]},
+    "teamDomain": {"type":"string","maxLength":253,"required":true,"from":["入力欄「Cloudflare の Team domain」"]},
+    "audience": {"type":"string","maxLength":64,"required":true,"from":["入力欄「Application の AUD」"]},
+    "oidcClientId": {"type":"string","maxLength":128,"required":true,"from":["入力欄「専用の OIDC クライアント」"]},
+    "requireMfa": {"type":"boolean","required":true,"from":["入力欄「追加の認証を必ず求める」"]},
+    "maxAuthenticationAge": {"type":"integer","required":true,"from":["入力欄「もう一度確かめるまでの長さ (秒、60 から 86400)」"]},
+    "maxSessionSeconds": {"type":"integer","required":true,"from":["入力欄「企業のログインが続く長さ (秒、60 から 86400)」"]},
+    "isActive": {"type":"boolean","required":true,"from":["入力欄「つなぎを使えるようにする」"]},
+    "expectedRevision": {"type":["string","null"],"required":true,"from":["null"]}
+   },
+   "confirm": true,
+   "output": {"projectKey":{"type":"string","text":"文字","required":true}},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "System admin required": "管理者だけが使えます。",
+    "Enterprise configuration could not be saved or loaded. Reload and check the selected registrations.": "企業のつなぎ方を読み書きできませんでした。読み直して、選んだ物を確かめてください。",
+    "Invalid enterprise connection settings": "入れた値の形が違います。Team domain、AUD、秒数を確かめてください。",
+    "Connection changed. Reload before saving.": "開いた後に、別の所で直されています。読み直してから、もう一度直してください。",
+    "Select a registered organization, project, and OIDC client with the exact Cloudflare callback": "組織、サービス、OIDC クライアントのどれかが合いません。OIDC クライアントの戻り先は、Cloudflare の 1 つだけにしてください。",
+    "Activate the project and OIDC client first": "先に、サービスと OIDC クライアントを使えるようにしてください。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`enterprise.save_connection` の証明)。 新しく作る時は `expectedRevision` に `null` を渡す。組織か Team domain を変えると、人の対応付けも消える。",
+   "parts": ["enterprise-connection-new"]
+  }
+ ],
+ "links": ["#enterprise","#enterprise-connection","#oidc-client-new"]
+}

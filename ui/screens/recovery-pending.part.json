@@ -1,0 +1,32 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "recovery-pending",
+  "title": "始まっている回復を取り消す所",
+  "own": true,
+  "reads": {"code": {"op": "recovery-code.status"}},
+  "body": [
+    {
+      "type": "section",
+      "title": "リカバリー QR による回復が始まっています",
+      "body": [
+        {
+          "type": "text",
+          "value": "{$reads.code.pendingRecovery.createdAt|datetime} に始まりました。{$reads.code.pendingRecovery.eligibleAt|datetime} を過ぎると、今までのパスキーが全部使えなくなります。覚えが無ければ、すぐに取り消してください。",
+          "tone": "bad"
+        },
+        {"type": "text", "value": "始めた端末: {$reads.code.pendingRecovery.device|or:分かりません}"},
+        {
+          "type": "action",
+          "label": "回復を取り消す",
+          "op": "recovery-code.cancel",
+          "input": {"requestId": "{$reads.code.pendingRecovery.requestId}"},
+          "look": "danger",
+          "confirm": "始まっている回復を取り消します。使われたリカバリー QR も使えなくなります。",
+          "done": "取り消しました。新しいリカバリー QR を作ってください。"
+        }
+      ],
+      "when": {"path": "$reads.code.pendingRecovery", "empty": false}
+    }
+  ]
+}

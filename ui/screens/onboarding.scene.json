@@ -1,0 +1,31 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "onboarding",
+  "title": "はじめの設定",
+  "about": "新しく始めた人が、初めに決める物です。上から順に済ませます。",
+  "own": true,
+  "needs": [
+    {"part": "profile-name", "why": "つながるサービスに出る名前を決めます。"},
+    {"part": "recovery-code-issue", "why": "端末をなくしても、アカウントを取り戻せるようにします。"},
+    {"part": "pairing-start", "why": "ほかの端末からも入れるようにします。"},
+    {"part": "alert-target", "why": "覚えの無いログインに気付けるようにします。"}
+  ],
+  "state": {"from": "", "pairing": ""},
+  "body": [
+    {"type": "section", "title": "1. 名前", "body": [{"type": "part", "part": "profile-name"}]},
+    {"type": "part", "when": {"path": "$state.from", "empty": false}, "part": "signup-form", "with": {"from": "{$state.from}"}},
+    {"type": "section", "title": "2. リカバリー QR", "body": [{"type": "part", "part": "recovery-code-issue"}]},
+    {
+      "type": "section",
+      "title": "3. 別の端末",
+      "body": [
+        {"type": "text", "value": "後からでもできます。", "tone": "soft"},
+        {"type": "part", "part": "pairing-start", "on": {"made": {"set": {"pairing": "{$event.id}"}}}},
+        {"type": "part", "when": {"path": "$state.pairing", "empty": false}, "part": "pairing-approve", "with": {"id": "{$state.pairing}"}}
+      ]
+    },
+    {"type": "section", "title": "4. ログイン通知", "body": [{"type": "text", "value": "後からでもできます。", "tone": "soft"}, {"type": "part", "part": "alert-target"}]},
+    {"type": "row", "body": [{"type": "link", "label": "利用の許可を確かめる", "go": "access"}, {"type": "link", "label": "自分のデータへ進む", "go": "my-data"}]}
+  ]
+}

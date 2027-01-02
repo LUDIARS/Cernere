@@ -1,0 +1,22 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "oidc-key-state",
+  "title": "署名の鍵の様子",
+  "reads": {"keys": {"op": "oidc-keys.status"}},
+  "body": [
+    {"type": "text", "value": "ログインの証明に署名する鍵が無いので、OIDC は使えません。", "tone": "warn", "when": {"path": "$reads.keys.enabled", "is": false}},
+    {
+      "type": "list",
+      "from": "$reads.keys.keys",
+      "key": "kid",
+      "empty": "鍵はありません。",
+      "title": "{kid}",
+      "badges": [
+        {"value": "いま署名に使う", "tone": "good", "when": {"path": "current", "is": true}},
+        {"value": "前の鍵 (確かめにだけ使う)", "tone": "soft", "when": {"path": "current", "is": false}}
+      ]
+    },
+    {"type": "text", "value": "鍵の取り替えは、サーバの設定で行います。鍵そのものは、ここには出しません。", "tone": "soft"}
+  ]
+}

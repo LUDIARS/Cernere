@@ -1,0 +1,15 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "hub-login",
+ "title": "端末とログイン",
+ "about": "ログインに使う物と、アカウントを守る設定です。",
+ "address": "#hub-login",
+ "menu": true,
+ "own": false,
+ "state": {},
+ "needs": [],
+ "parts": [],
+ "reads": [],
+ "acts": [],
+ "links": ["#device-add","#devices","#federation","#linked-accounts","#login-alerts","#onboarding","#recovery-qr","#security-events"]
+}

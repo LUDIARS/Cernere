@@ -1,0 +1,160 @@
+{
+  "enterprise.list": {
+    "level": "read",
+    "about": "Cloudflare とつなぐ設定の全部と、選べる物",
+    "output": {
+      "connections": [
+        {
+          "projectKey": "text",
+          "organizationId": "text",
+          "oidcClientId": "text",
+          "teamDomain": "text",
+          "audience": "text",
+          "requireMfa": "flag",
+          "maxAuthenticationAge": "integer",
+          "maxSessionSeconds": "integer",
+          "isActive": "flag",
+          "revision": "text",
+          "updatedAt": "iso"
+        }
+      ],
+      "identities": [{"projectKey": "text", "userId": "text", "isActive": "flag"}],
+      "organizations": [{"id": "text", "name": "text"}],
+      "projects": [{"key": "text", "name": "text", "isActive": "flag"}],
+      "clients": [{"clientId": "text", "name": "text", "redirectUris": ["text"], "isActive": "flag"}],
+      "members": [{"organizationId": "text", "userId": "text", "name": "text", "role": "text"}],
+      "suggestions": [{"projectKey": "text", "subjectHash": "text", "userId": "text", "name": "text", "firstSeenAt": "iso", "lastSeenAt": "iso"}]
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "System admin required",
+      "Enterprise configuration could not be saved or loaded. Reload and check the selected registrations."
+    ],
+    "route": "WS /auth enterprise.list",
+    "at": "native/src/app/enterprise_admin.cpp",
+    "find": "admin(\"list\""
+  },
+  "enterprise.save-connection": {
+    "level": "human",
+    "about": "企業のつなぎ方を保存する。前の企業のログインは全部切れる",
+    "input": {
+      "projectKey": "text:128",
+      "organizationId": "text",
+      "oidcClientId": "text:128",
+      "teamDomain": "text:253",
+      "audience": "text:64",
+      "requireMfa": "flag",
+      "maxAuthenticationAge": "integer",
+      "maxSessionSeconds": "integer",
+      "isActive": "flag",
+      "expectedRevision": "text?"
+    },
+    "output": {
+      "projectKey": "text",
+      "organizationId": "text",
+      "oidcClientId": "text",
+      "teamDomain": "text",
+      "audience": "text",
+      "requireMfa": "flag",
+      "maxAuthenticationAge": "integer",
+      "maxSessionSeconds": "integer",
+      "isActive": "flag",
+      "revision": "text",
+      "updatedAt": "iso"
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "System admin required",
+      "Enterprise configuration could not be saved or loaded. Reload and check the selected registrations.",
+      "Invalid enterprise connection settings",
+      "Connection changed. Reload before saving.",
+      "Select a registered organization, project, and OIDC client with the exact Cloudflare callback",
+      "Activate the project and OIDC client first"
+    ],
+    "route": "WS /auth enterprise.save_connection",
+    "at": "native/src/app/enterprise_admin.cpp",
+    "find": "\"save_connection\", save_connection",
+    "note": "行う前に、この端末のパスキーで確かめる (`enterprise.save_connection` の証明)。 新しく作る時は `expectedRevision` に `null` を渡す。組織か Team domain を変えると、人の対応付けも消える。"
+  },
+  "enterprise.save-identity": {
+    "level": "human",
+    "about": "組織の人に、Cloudflare の利用者の番号を対応付ける",
+    "input": {"projectKey": "text:128", "userId": "text", "cloudflareSubject": "text:128", "isActive": "flag"},
+    "output": {"saved": "flag"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "System admin required",
+      "Enterprise configuration could not be saved or loaded. Reload and check the selected registrations.",
+      "Select a user and the Cloudflare subject UUID",
+      "Enterprise connection not found",
+      "Add this user to the organization first",
+      "Cloudflare subject is already assigned"
+    ],
+    "route": "WS /auth enterprise.save_identity",
+    "at": "native/src/app/enterprise_admin.cpp",
+    "find": "\"save_identity\", save_identity",
+    "note": "行う前に、この端末のパスキーで確かめる (`enterprise.save_identity` の証明)。"
+  },
+  "enterprise.accept": {
+    "level": "human",
+    "about": "ログインの時に残った、対応付けの提案を決める",
+    "input": {"projectKey": "text:128", "userId": "text", "subjectHash": "text:64"},
+    "output": {"saved": "flag"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "System admin required",
+      "Enterprise configuration could not be saved or loaded. Reload and check the selected registrations.",
+      "Select the suggestion to accept",
+      "This suggestion no longer exists; reload",
+      "Enterprise connection not found",
+      "Add this user to the organization first",
+      "Cloudflare subject is already assigned"
+    ],
+    "route": "WS /auth enterprise.accept_suggestion",
+    "at": "native/src/app/enterprise_admin.cpp",
+    "find": "\"accept_suggestion\", accept_suggestion",
+    "note": "行う前に、この端末のパスキーで確かめる (`enterprise.save_identity` の証明)。"
+  },
+  "enterprise.revoke": {
+    "level": "human",
+    "about": "企業の入口から、1 人を入れなくする",
+    "input": {"projectKey": "text:128", "userId": "text"},
+    "output": {"revoked": "any"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "System admin required",
+      "Enterprise configuration could not be saved or loaded. Reload and check the selected registrations.",
+      "Select the project and user to revoke"
+    ],
+    "route": "WS /auth enterprise.revoke_user",
+    "at": "native/src/app/enterprise_admin.cpp",
+    "find": "\"revoke_user\", revoke",
+    "note": "行う前に、この端末のパスキーで確かめる (`enterprise.revoke_user` の証明)。"
+  }
+}

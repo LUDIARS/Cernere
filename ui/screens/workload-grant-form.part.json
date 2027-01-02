@@ -1,0 +1,128 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "workload-grant-form",
+  "title": "拠点に、別の拠点でしてよい事を許す所",
+  "own": true,
+  "state": {"kind": "monitor"},
+  "body": [
+    {
+      "type": "filter",
+      "state": "kind",
+      "label": "許す事",
+      "as": "select",
+      "options": [
+        {"value": "monitor", "label": "様子を見る"},
+        {"value": "operation", "label": "サービスを動かす"},
+        {"value": "config", "label": "本社の設定を読む"},
+        {"value": "bundle", "label": "リポを取る"},
+        {"value": "keys", "label": "秘密情報を読む"}
+      ]
+    },
+    {
+      "type": "form",
+      "when": {"path": "$state.kind", "is": "monitor"},
+      "fields": [
+        {"name": "subject", "label": "許しを受ける拠点", "input": "text", "required": true, "max": 128, "hint": "例: hq/monitor"},
+        {"name": "audience", "label": "相手の拠点", "input": "text", "required": true, "max": 128, "hint": "例: site-a/monitor"}
+      ],
+      "submit": {
+        "label": "確かめて許す",
+        "op": "workload.grant",
+        "input": {"action": "monitor", "resource": "node:{$input.audience}"},
+        "look": "main",
+        "confirm": "{$input.subject} が、{$input.audience} の様子を見られるようにします。許しは片方向です。",
+        "done": "許しました。",
+        "show": [{"type": "text", "value": "許しの番号: {$result.id}"}, {"type": "text", "value": "止める時に、この番号が要ります。一覧では見られないので、控えてください。", "tone": "warn"}]
+      }
+    },
+    {
+      "type": "form",
+      "when": {"path": "$state.kind", "is": "operation"},
+      "fields": [
+        {"name": "subject", "label": "許しを受ける拠点", "input": "text", "required": true, "max": 128, "hint": "例: hq/monitor"},
+        {"name": "audience", "label": "相手の拠点", "input": "text", "required": true, "max": 128, "hint": "例: site-a/monitor"},
+        {
+          "name": "action",
+          "label": "する事",
+          "input": "select",
+          "required": true,
+          "options": [
+            {"value": "operation:restart", "label": "起こし直す"},
+            {"value": "operation:start", "label": "起こす"},
+            {"value": "operation:stop", "label": "止める"},
+            {"value": "operation:update", "label": "新しくする"},
+            {"value": "operation:deploy", "label": "配る"},
+            {"value": "operation:reflect", "label": "反映する"},
+            {"value": "operation:bootstrap", "label": "初めに整える"},
+            {"value": "operation:data-export", "label": "データを書き出す"},
+            {"value": "operation:data-import", "label": "データを取り込む"}
+          ]
+        },
+        {"name": "resource", "label": "サービスのコード", "input": "text", "required": true, "max": 120, "hint": "例: example。頭に付ける語は、自動で付きます。"}
+      ],
+      "submit": {
+        "label": "確かめて許す",
+        "op": "workload.grant",
+        "input": {"resource": "service:{$input.resource}"},
+        "look": "main",
+        "confirm": "{$input.subject} が、{$input.audience} のサービス「{$input.resource}」に、選んだ事をできるようにします。許しは片方向です。",
+        "done": "許しました。",
+        "show": [{"type": "text", "value": "許しの番号: {$result.id}"}, {"type": "text", "value": "止める時に、この番号が要ります。一覧では見られないので、控えてください。", "tone": "warn"}]
+      }
+    },
+    {
+      "type": "form",
+      "when": {"path": "$state.kind", "is": "config"},
+      "fields": [
+        {"name": "subject", "label": "許しを受ける拠点", "input": "text", "required": true, "max": 128, "hint": "例: hq/monitor"},
+        {"name": "audience", "label": "相手の拠点", "input": "text", "required": true, "max": 128, "hint": "例: site-a/monitor"}
+      ],
+      "submit": {
+        "label": "確かめて許す",
+        "op": "workload.grant",
+        "input": {"action": "hq-config", "resource": "service:concordia"},
+        "look": "main",
+        "confirm": "{$input.subject} が、{$input.audience} から、本社の設定を読めるようにします。許しは片方向です。",
+        "done": "許しました。",
+        "show": [{"type": "text", "value": "許しの番号: {$result.id}"}, {"type": "text", "value": "止める時に、この番号が要ります。一覧では見られないので、控えてください。", "tone": "warn"}]
+      }
+    },
+    {
+      "type": "form",
+      "when": {"path": "$state.kind", "is": "bundle"},
+      "fields": [
+        {"name": "subject", "label": "許しを受ける拠点", "input": "text", "required": true, "max": 128, "hint": "例: hq/monitor"},
+        {"name": "audience", "label": "相手の拠点", "input": "text", "required": true, "max": 128, "hint": "例: site-a/monitor"},
+        {"name": "resource", "label": "リポ (持ち主/名前)", "input": "text", "required": true, "max": 200}
+      ],
+      "submit": {
+        "label": "確かめて許す",
+        "op": "workload.grant",
+        "input": {"action": "bundle", "resource": "repository:{$input.resource}"},
+        "look": "main",
+        "confirm": "{$input.subject} が、{$input.audience} から、リポ「{$input.resource}」を取れるようにします。許しは片方向です。",
+        "done": "許しました。",
+        "show": [{"type": "text", "value": "許しの番号: {$result.id}"}, {"type": "text", "value": "止める時に、この番号が要ります。一覧では見られないので、控えてください。", "tone": "warn"}]
+      }
+    },
+    {
+      "type": "form",
+      "when": {"path": "$state.kind", "is": "keys"},
+      "fields": [
+        {"name": "subject", "label": "許しを受ける拠点", "input": "text", "required": true, "max": 128, "hint": "例: hq/monitor"},
+        {"name": "audience", "label": "相手の拠点", "input": "text", "required": true, "max": 128, "hint": "例: site-a/monitor"},
+        {"name": "service", "label": "サービスのコード", "input": "text", "required": true, "max": 120},
+        {"name": "names", "label": "読んでよい秘密情報の名前", "input": "textarea", "required": true, "max": 65000, "hint": "名前だけを、1 行に 1 つ書きます。500 個まで。中身は書かないでください。"}
+      ],
+      "submit": {
+        "label": "確かめて許す",
+        "op": "workload.grant-keys",
+        "look": "main",
+        "confirm": "{$input.subject} が、{$input.audience} から、サービス「{$input.service}」の次の秘密情報を読めるようにします。\n{$input.names}",
+        "done": "許しました。",
+        "show": [{"type": "text", "value": "許しの番号: {$result.id}"}, {"type": "text", "value": "止める時に、この番号が要ります。一覧では見られないので、控えてください。", "tone": "warn"}]
+      }
+    }
+  ]
+}

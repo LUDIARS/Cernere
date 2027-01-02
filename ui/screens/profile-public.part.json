@@ -1,0 +1,133 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "profile-public",
+  "title": "ほかの人に見せる項目を決める所",
+  "reads": {"profile": {"op": "profile.get"}},
+  "body": [
+    {"type": "text", "value": "隠した項目は、ほかの人やサービスに渡りません。消えはしません。", "tone": "soft"},
+    {
+      "type": "row",
+      "body": [
+        {"type": "text", "value": "役割: 見せています", "when": {"path": "$reads.profile.privacy.roleTitle", "is": true}},
+        {"type": "text", "value": "役割: 見せていません", "tone": "soft", "when": {"path": "$reads.profile.privacy.roleTitle", "not": true}},
+        {
+          "type": "action",
+          "when": {"path": "$reads.profile.privacy.roleTitle", "is": true},
+          "label": "役割を隠す",
+          "op": "profile.set-public",
+          "input": {
+            "privacy": {"roleTitle": false, "bio": "{$reads.profile.privacy.bio}", "expertise": "{$reads.profile.privacy.expertise}", "hobbies": "{$reads.profile.privacy.hobbies}"}
+          },
+          "done": "役割を、ほかの人に見せないようにしました。"
+        },
+        {
+          "type": "action",
+          "when": {"path": "$reads.profile.privacy.roleTitle", "not": true},
+          "label": "役割を見せる",
+          "op": "profile.set-public",
+          "input": {
+            "privacy": {"roleTitle": true, "bio": "{$reads.profile.privacy.bio}", "expertise": "{$reads.profile.privacy.expertise}", "hobbies": "{$reads.profile.privacy.hobbies}"}
+          },
+          "done": "役割を、ほかの人に見せるようにしました。"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "body": [
+        {"type": "text", "value": "自己紹介: 見せています", "when": {"path": "$reads.profile.privacy.bio", "is": true}},
+        {"type": "text", "value": "自己紹介: 見せていません", "tone": "soft", "when": {"path": "$reads.profile.privacy.bio", "not": true}},
+        {
+          "type": "action",
+          "when": {"path": "$reads.profile.privacy.bio", "is": true},
+          "label": "自己紹介を隠す",
+          "op": "profile.set-public",
+          "input": {
+            "privacy": {
+              "roleTitle": "{$reads.profile.privacy.roleTitle}",
+              "bio": false,
+              "expertise": "{$reads.profile.privacy.expertise}",
+              "hobbies": "{$reads.profile.privacy.hobbies}"
+            }
+          },
+          "done": "自己紹介を、ほかの人に見せないようにしました。"
+        },
+        {
+          "type": "action",
+          "when": {"path": "$reads.profile.privacy.bio", "not": true},
+          "label": "自己紹介を見せる",
+          "op": "profile.set-public",
+          "input": {
+            "privacy": {
+              "roleTitle": "{$reads.profile.privacy.roleTitle}",
+              "bio": true,
+              "expertise": "{$reads.profile.privacy.expertise}",
+              "hobbies": "{$reads.profile.privacy.hobbies}"
+            }
+          },
+          "done": "自己紹介を、ほかの人に見せるようにしました。"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "body": [
+        {"type": "text", "value": "得意分野: 見せています", "when": {"path": "$reads.profile.privacy.expertise", "is": true}},
+        {"type": "text", "value": "得意分野: 見せていません", "tone": "soft", "when": {"path": "$reads.profile.privacy.expertise", "not": true}},
+        {
+          "type": "action",
+          "when": {"path": "$reads.profile.privacy.expertise", "is": true},
+          "label": "得意分野を隠す",
+          "op": "profile.set-public",
+          "input": {
+            "privacy": {"roleTitle": "{$reads.profile.privacy.roleTitle}", "bio": "{$reads.profile.privacy.bio}", "expertise": false, "hobbies": "{$reads.profile.privacy.hobbies}"}
+          },
+          "done": "得意分野を、ほかの人に見せないようにしました。"
+        },
+        {
+          "type": "action",
+          "when": {"path": "$reads.profile.privacy.expertise", "not": true},
+          "label": "得意分野を見せる",
+          "op": "profile.set-public",
+          "input": {
+            "privacy": {"roleTitle": "{$reads.profile.privacy.roleTitle}", "bio": "{$reads.profile.privacy.bio}", "expertise": true, "hobbies": "{$reads.profile.privacy.hobbies}"}
+          },
+          "done": "得意分野を、ほかの人に見せるようにしました。"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "body": [
+        {"type": "text", "value": "趣味: 見せています", "when": {"path": "$reads.profile.privacy.hobbies", "is": true}},
+        {"type": "text", "value": "趣味: 見せていません", "tone": "soft", "when": {"path": "$reads.profile.privacy.hobbies", "not": true}},
+        {
+          "type": "action",
+          "when": {"path": "$reads.profile.privacy.hobbies", "is": true},
+          "label": "趣味を隠す",
+          "op": "profile.set-public",
+          "input": {
+            "privacy": {
+              "roleTitle": "{$reads.profile.privacy.roleTitle}",
+              "bio": "{$reads.profile.privacy.bio}",
+              "expertise": "{$reads.profile.privacy.expertise}",
+              "hobbies": false
+            }
+          },
+          "done": "趣味を、ほかの人に見せないようにしました。"
+        },
+        {
+          "type": "action",
+          "when": {"path": "$reads.profile.privacy.hobbies", "not": true},
+          "label": "趣味を見せる",
+          "op": "profile.set-public",
+          "input": {
+            "privacy": {"roleTitle": "{$reads.profile.privacy.roleTitle}", "bio": "{$reads.profile.privacy.bio}", "expertise": "{$reads.profile.privacy.expertise}", "hobbies": true}
+          },
+          "done": "趣味を、ほかの人に見せるようにしました。"
+        }
+      ]
+    }
+  ]
+}

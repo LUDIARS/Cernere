@@ -1,0 +1,89 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "oidc-client-view",
+  "title": "OIDC クライアント 1 つの中身と、できる事",
+  "own": true,
+  "props": {"id": {"type": "text"}},
+  "reads": {"clients": {"op": "oidc.list"}},
+  "words": {"consent": {"off": "しない", "warn": "記録だけする", "enforce": "済むまで入れない"}},
+  "body": [
+    {
+      "type": "list",
+      "from": "$reads.clients",
+      "key": "clientId",
+      "where": {"path": "clientId", "is": "{$props.id}"},
+      "empty": "この OIDC クライアントは見つかりません。",
+      "title": "{name}",
+      "badges": [
+        {"value": "使えます", "tone": "good", "when": {"path": "isActive", "is": true}},
+        {"value": "止めています", "tone": "bad", "when": {"path": "isActive", "is": false}},
+        {"value": "MCP 専用", "tone": "accent", "when": {"path": "mcpOnly", "is": true}}
+      ],
+      "lines": [
+        "つなぐ番号 (Client ID) {clientId}",
+        "渡す物: {scopes|join}",
+        "登録 {createdAt|datetime}、最後に使った日 {lastUsedAt|datetime|or:まだ}",
+        "権限の確かめ: {consentMode|words:consent}",
+        "いまの戻り先: {redirectUris|join}"
+      ],
+      "body": [
+        {
+          "type": "fold",
+          "title": "戻り先を直す",
+          "body": [
+            {
+              "type": "part",
+              "when": {"path": "redirectUris.5", "empty": true},
+              "part": "oidc-redirect-form",
+              "with": {
+                "client": "{clientId}",
+                "first": "{redirectUris.0}",
+                "second": "{redirectUris.1}",
+                "third": "{redirectUris.2}",
+                "fourth": "{redirectUris.3}",
+                "fifth": "{redirectUris.4}"
+              }
+            },
+            {"type": "text", "value": "戻り先が 6 つ以上あるので、ここでは直せません。今の画面で直してください。", "tone": "warn", "when": {"path": "redirectUris.5", "empty": false}},
+            {"type": "link", "when": {"path": "redirectUris.5", "empty": false}, "label": "今の画面を開く", "screen": "/oidc-clients"}
+          ]
+        },
+        {
+          "type": "action",
+          "when": {"path": "tokenEndpointAuthMethod", "not": "none"},
+          "label": "鍵を作り直す",
+          "op": "oidc.rotate-key",
+          "input": {"clientId": "{clientId}"},
+          "look": "danger",
+          "confirm": "「{name}」の鍵を作り直します。前の鍵はすぐ使えなくなり、新しい鍵を入れるまで、ログインできません。",
+          "done": "作り直しました。",
+          "show": [
+            {"type": "text", "value": "この値は、いまここでしか見られません。画面を離れる前に、使う所の設定に入れてください。会話やファイルには貼らないでください。", "tone": "warn"},
+            {"type": "text", "value": "つなぐ番号 (Client ID): {$result.client.clientId}"},
+            {"type": "text", "value": "つなぐ鍵 (Client Secret): {$result.clientSecret}"}
+          ]
+        },
+        {
+          "type": "action",
+          "when": {"path": "isActive", "is": true},
+          "label": "止める",
+          "op": "oidc.disable",
+          "input": {"clientId": "{clientId}"},
+          "look": "danger",
+          "confirm": "「{name}」を止めます。このサービスからは、Cernere でログインできなくなります。",
+          "done": "止めました。"
+        },
+        {
+          "type": "action",
+          "when": {"path": "isActive", "is": false},
+          "label": "また使えるようにする",
+          "op": "oidc.enable",
+          "input": {"clientId": "{clientId}"},
+          "confirm": "「{name}」から、また Cernere でログインできるようにします。",
+          "done": "使えるようにしました。"
+        }
+      ]
+    }
+  ]
+}

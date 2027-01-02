@@ -1,0 +1,68 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "permission-view",
+  "title": "1 つのサービスに渡している物",
+  "about": "必須と推奨を 1 つの一覧で見せる。預けるデータのまとまりの名前は、サービスが付けた物がそのまま出る。",
+  "props": {"kind": {"type": "text"}, "key": {"type": "text"}},
+  "reads": {"one": {"op": "permissions.get", "input": {"subjectKind": "{$props.kind}", "subjectKey": "{$props.key}"}}},
+  "words": {
+    "permission": {
+      "identity.basic": "あなたを見分ける番号",
+      "profile.login": "ログイン名",
+      "profile.displayName": "表示名",
+      "profile.email": "メールアドレス",
+      "profile.avatarUrl": "アイコン",
+      "profile.role": "Cernere での役割",
+      "profile.bio": "自己紹介",
+      "profile.roleTitle": "役割",
+      "profile.expertise": "得意分野",
+      "profile.hobbies": "趣味",
+      "identity_claim.discord_id": "Discord の番号",
+      "identity_claim.discord_username": "Discord の名前",
+      "oidc.email": "メールアドレス",
+      "oidc.profile": "表示名、ログイン名、アイコン"
+    },
+    "audience": {"self": "あなただけ", "service_users": "このサービスのほかの利用者", "public": "だれでも (ログインしていない人も)", "other_services": "ほかのサービス"}
+  },
+  "body": [
+    {
+      "type": "detail",
+      "rows": [
+        {"label": "サービス", "value": "{$reads.one.serviceName}"},
+        {"label": "確かめた日", "value": "{$reads.one.decidedAt|datetime|or:まだ}"},
+        {"label": "止めた日", "value": "{$reads.one.revokedAt|datetime}", "when": {"path": "$reads.one.revokedAt", "empty": false}}
+      ]
+    },
+    {"type": "text", "value": "このサービスは、渡す物の目的を申告していません。管理者が許した範囲を、推奨として出しています。", "tone": "warn", "when": {"path": "$reads.one.view.declared", "is": false}},
+    {
+      "type": "list",
+      "from": ["$reads.one.view.required", "$reads.one.view.recommended"],
+      "key": "key",
+      "empty": "渡す物はありません。",
+      "title": "{key|words:permission}",
+      "badges": [
+        {"value": "必須", "when": {"path": "level", "is": "required"}},
+        {"value": "推奨", "tone": "soft", "when": {"path": "level", "is": "recommended"}},
+        {"value": "許しています", "tone": "good", "when": {"path": "decision", "is": "granted"}},
+        {"value": "断っています", "tone": "soft", "when": {"path": "decision", "is": "denied"}},
+        {"value": "新しい", "tone": "accent", "when": {"path": "isNew", "is": true}},
+        {"value": "ほかの人も読める", "tone": "bad", "when": {"path": "sharedBeyondSelf", "is": true}}
+      ],
+      "lines": ["目的: {purpose|or:サービスが申告していません}", {"value": "「ほかの人に見せる項目」で見せている時だけ、渡ります。", "when": {"path": "privacyDependent", "is": true}}],
+      "body": [
+        {
+          "type": "list",
+          "from": "visibleTo",
+          "key": "audience",
+          "empty": "読める人: このサービス",
+          "title": "読める人: {audience|words:audience}",
+          "lines": [
+            {"value": "{services|join}", "when": {"path": "services", "empty": false}},
+            {"value": "Cernere が、ほかのサービスに渡しています。", "tone": "warn", "when": {"path": "source", "is": "cernere"}}
+          ]
+        }
+      ]
+    }
+  ]
+}

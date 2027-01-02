@@ -1,0 +1,36 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "service-share-list",
+  "title": "データを読ませている相手の一覧",
+  "own": true,
+  "props": {"key": {"type": "text"}},
+  "reads": {"one": {"op": "services.get", "input": {"key": "{$props.key}"}}},
+  "body": [
+    {
+      "type": "list",
+      "from": "$reads.one.schemaDefinition.data_sharing",
+      "key": "project_key",
+      "empty": "ほかのサービスには読ませていません。",
+      "title": "{project_key}",
+      "badges": [{"value": "読み書き", "tone": "warn", "when": {"path": "access", "is": "readwrite"}}, {"value": "読むだけ", "when": {"path": "access", "not": "readwrite"}}],
+      "lines": [
+        {"value": "項目: {columns|join}", "when": {"path": "columns", "empty": false}},
+        {"value": "まとまり: {modules|join}", "when": {"path": "modules", "empty": false}},
+        {"value": "全部の項目を読ませています。", "tone": "warn", "when": [{"path": "columns", "empty": true}, {"path": "modules", "empty": true}]},
+        {"value": "{description}", "when": {"path": "description", "empty": false}}
+      ],
+      "body": [
+        {
+          "type": "action",
+          "label": "読ませるのをやめる",
+          "op": "services.remove-share",
+          "input": {"key": "{$props.key}", "target": "{project_key}"},
+          "look": "danger",
+          "confirm": "「{project_key}」に、「{$reads.one.name}」のデータを読ませるのをやめます。",
+          "done": "やめました。"
+        }
+      ]
+    }
+  ]
+}

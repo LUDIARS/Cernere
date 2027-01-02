@@ -1,0 +1,214 @@
+{
+  "oidc.list": {
+    "level": "read",
+    "about": "Cernere のログインを使う、外のサービス (OIDC クライアント) の一覧",
+    "output": [
+      {
+        "id": "text",
+        "clientId": "text",
+        "name": "text",
+        "redirectUris": ["text"],
+        "scopes": ["text"],
+        "isActive": "flag",
+        "tokenEndpointAuthMethod": "=none|client_secret_basic|client_secret_post",
+        "mcpOnly": "flag",
+        "consentMode": "=off|warn|enforce",
+        "consent": "any",
+        "lastUsedAt": "iso?",
+        "createdAt": "iso?"
+      }
+    ],
+    "errors": ["This account is waiting for approval. Request access from Cernere.", "Rate limit exceeded. Please try again later.", "Command failed", "System admin required"],
+    "route": "WS /auth oidc_client.list",
+    "at": "native/src/app/oidc_clients.cpp",
+    "find": "\"oidc_client\", \"list\""
+  },
+  "oidc.register": {
+    "level": "human",
+    "about": "OIDC クライアントを登録して、鍵を出す",
+    "input": {"name": "text", "redirectUris": ["text"], "scopes?": ["text"]},
+    "output": {
+      "client": {
+        "id": "text",
+        "clientId": "text",
+        "name": "text",
+        "redirectUris": ["text"],
+        "scopes": ["text"],
+        "isActive": "flag",
+        "tokenEndpointAuthMethod": "=none|client_secret_basic|client_secret_post",
+        "mcpOnly": "flag",
+        "consentMode": "=off|warn|enforce",
+        "consent": "any",
+        "lastUsedAt": "iso?",
+        "createdAt": "iso?"
+      },
+      "clientSecret": "text?"
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "System admin required",
+      "name is required",
+      "scopes must be an array",
+      "redirect_uris must be an array",
+      "at least one redirect_uri is required",
+      "Invalid MCP redirect_uri"
+    ],
+    "route": "WS /auth oidc_client.register",
+    "at": "native/src/app/oidc_clients.cpp",
+    "find": "\"oidc_client\", \"register\"",
+    "note": "`clientSecret` は、この答えでしか見られない。形の違う戻り先は、`invalid redirect_uri: <値>` のように値を付けて断る。空の値は飛ばす。"
+  },
+  "oidc.rotate-key": {
+    "level": "human",
+    "about": "OIDC クライアントの鍵を作り直す。前の鍵はすぐ使えなくなる",
+    "input": {"clientId": "text"},
+    "output": {
+      "client": {
+        "id": "text",
+        "clientId": "text",
+        "name": "text",
+        "redirectUris": ["text"],
+        "scopes": ["text"],
+        "isActive": "flag",
+        "tokenEndpointAuthMethod": "=none|client_secret_basic|client_secret_post",
+        "mcpOnly": "flag",
+        "consentMode": "=off|warn|enforce",
+        "consent": "any",
+        "lastUsedAt": "iso?",
+        "createdAt": "iso?"
+      },
+      "clientSecret": "text?"
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "System admin required",
+      "clientId is required",
+      "OIDC client not found",
+      "Public clients have no secret"
+    ],
+    "route": "WS /auth oidc_client.rotate_secret",
+    "at": "native/src/app/oidc_clients.cpp",
+    "find": "\"oidc_client\", \"rotate_secret\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`oidc_client.rotate_secret` の証明)。"
+  },
+  "oidc.set-redirects": {
+    "level": "human",
+    "about": "ログインの後に戻ってよい道を、渡した物で丸ごと置き換える",
+    "input": {"clientId": "text", "redirectUris": ["text"]},
+    "output": {
+      "id": "text",
+      "clientId": "text",
+      "name": "text",
+      "redirectUris": ["text"],
+      "scopes": ["text"],
+      "isActive": "flag",
+      "tokenEndpointAuthMethod": "=none|client_secret_basic|client_secret_post",
+      "mcpOnly": "flag",
+      "consentMode": "=off|warn|enforce",
+      "consent": "any",
+      "lastUsedAt": "iso?",
+      "createdAt": "iso?"
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "System admin required",
+      "clientId is required",
+      "OIDC client not found",
+      "redirect_uris must be an array",
+      "at least one redirect_uri is required",
+      "Invalid MCP redirect_uri"
+    ],
+    "route": "WS /auth oidc_client.update_redirect_uris",
+    "at": "native/src/app/oidc_clients.cpp",
+    "find": "\"oidc_client\", \"update_redirect_uris\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`oidc_client.update_redirect_uris` の証明)。 形の違う戻り先は、`invalid redirect_uri: <値>` のように値を付けて断る。空の値は飛ばす。"
+  },
+  "oidc.enable": {
+    "level": "human",
+    "about": "止めた OIDC クライアントを、また使えるようにする",
+    "input": {"clientId": "text"},
+    "output": {
+      "id": "text",
+      "clientId": "text",
+      "name": "text",
+      "redirectUris": ["text"],
+      "scopes": ["text"],
+      "isActive": "flag",
+      "tokenEndpointAuthMethod": "=none|client_secret_basic|client_secret_post",
+      "mcpOnly": "flag",
+      "consentMode": "=off|warn|enforce",
+      "consent": "any",
+      "lastUsedAt": "iso?",
+      "createdAt": "iso?"
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "System admin required",
+      "clientId is required",
+      "OIDC client not found"
+    ],
+    "route": "WS /auth oidc_client.enable",
+    "at": "native/src/app/oidc_clients.cpp",
+    "find": "\"oidc_client\", \"enable\""
+  },
+  "oidc.disable": {
+    "level": "human",
+    "about": "OIDC クライアントを止める",
+    "input": {"clientId": "text"},
+    "output": {
+      "id": "text",
+      "clientId": "text",
+      "name": "text",
+      "redirectUris": ["text"],
+      "scopes": ["text"],
+      "isActive": "flag",
+      "tokenEndpointAuthMethod": "=none|client_secret_basic|client_secret_post",
+      "mcpOnly": "flag",
+      "consentMode": "=off|warn|enforce",
+      "consent": "any",
+      "lastUsedAt": "iso?",
+      "createdAt": "iso?"
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "System admin required",
+      "clientId is required",
+      "OIDC client not found"
+    ],
+    "route": "WS /auth oidc_client.disable",
+    "at": "native/src/app/oidc_clients.cpp",
+    "find": "\"oidc_client\", \"disable\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`oidc_client.disable` の証明)。"
+  },
+  "oidc-keys.status": {
+    "level": "read",
+    "about": "ログインの証明に署名する鍵の名前。鍵そのものは返さない",
+    "output": {"enabled": "flag", "activeKid": "text?", "keys": [{"kid": "text", "current": "flag"}]},
+    "errors": ["This account is waiting for approval. Request access from Cernere.", "Rate limit exceeded. Please try again later.", "Command failed", "System admin required"],
+    "route": "WS /auth oidc_keys.status",
+    "at": "native/src/app/oidc_clients.cpp",
+    "find": "\"oidc_keys\", \"status\""
+  }
+}

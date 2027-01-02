@@ -1,0 +1,13 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "federation",
+  "title": "アカウントの連携",
+  "about": "端末ごとに作ったアカウントを、1 人の利用者として束ねます。どれで入っても、サービスには同じ人として伝わります。",
+  "own": true,
+  "needs": [{"part": "federation-member-list", "why": "束ねたアカウントを見て、主を替え、要らない物を外します。"}],
+  "body": [
+    {"type": "row", "body": [{"type": "link", "label": "端末とログイン", "go": "hub-login"}, {"type": "link", "label": "端末を迎える", "go": "federation-add"}]},
+    {"type": "part", "part": "federation-member-list"}
+  ]
+}

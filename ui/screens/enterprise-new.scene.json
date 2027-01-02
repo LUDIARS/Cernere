@@ -1,0 +1,12 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "enterprise-new",
+  "title": "企業のつなぎ方を足す",
+  "own": true,
+  "needs": [{"part": "enterprise-connection-new", "why": "サービスの入口を Cloudflare Access で守り始めます。"}],
+  "body": [
+    {"type": "row", "body": [{"type": "link", "label": "一覧へ戻る", "go": "enterprise"}, {"type": "link", "label": "OIDC クライアントを登録する", "go": "oidc-client-new"}]},
+    {"type": "part", "part": "enterprise-connection-new", "on": {"made": {"go": "enterprise-connection", "with": {"key": "{$event.key}"}}}}
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "glab",
+  "title": "GLab の在籍と GitHub",
+  "about": "入会と OB への切り替えを記録し、GitHub のチームに反映します。GLab のリーダー以上の人が使えます。",
+  "own": true,
+  "needs": [{"part": "glab-member-list", "why": "入会と卒業を記録し、反映できていない人を見つけます。"}, {"part": "glab-github", "why": "記録と GitHub の食い違いを見つけます。"}],
+  "body": [
+    {"type": "link", "label": "組織の一覧へ戻る", "go": "organizations"},
+    {"type": "part", "part": "glab-member-list"},
+    {"type": "section", "title": "GitHub の組織", "body": [{"type": "part", "part": "glab-github"}]}
+  ]
+}

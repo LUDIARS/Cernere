@@ -1,0 +1,19 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "enterprise",
+  "title": "Cloudflare の企業認証",
+  "about": "Cernere で本人を確かめ、Cloudflare Access で企業のアプリの入口を守ります。",
+  "needs": [{"part": "enterprise-list", "why": "どのサービスを Cloudflare とつないでいるかを見ます。"}],
+  "body": [
+    {
+      "type": "row",
+      "body": [
+        {"type": "link", "label": "管理", "go": "hub-admin"},
+        {"type": "link", "label": "つなぎ方を足す", "go": "enterprise-new"},
+        {"type": "link", "label": "OIDC クライアント", "go": "oidc-clients"}
+      ]
+    },
+    {"type": "part", "part": "enterprise-list", "on": {"open": {"go": "enterprise-connection", "with": {"key": "{$event.key}"}}}}
+  ]
+}

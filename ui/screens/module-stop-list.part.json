@@ -1,0 +1,44 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "module-stop-list",
+  "title": "サービスに登録したデータを、まとまりごとに止める所",
+  "own": true,
+  "reads": {"all": {"op": "data.modules"}},
+  "state": {"find": ""},
+  "body": [
+    {"type": "filter", "state": "find", "label": "サービスの名前で探す", "as": "text"},
+    {
+      "type": "list",
+      "from": "$reads.all.modules",
+      "key": "id",
+      "where": {"path": "projectName", "has": "{$state.find}"},
+      "sort": [{"by": "projectName"}],
+      "empty": "サービスに登録したデータはありません。",
+      "title": "{projectName}: {moduleKey}",
+      "badges": [{"value": "止めています", "tone": "warn", "when": {"path": "stoppedAt", "empty": false}}],
+      "lines": ["{labels|join}", "入っている項目 {filled}", {"value": "{stoppedAt|datetime} から止めています", "when": {"path": "stoppedAt", "empty": false}}],
+      "body": [
+        {
+          "type": "action",
+          "when": {"path": "stoppedAt", "empty": true},
+          "label": "消して止める",
+          "op": "data.stop-module",
+          "input": {"projectKey": "{projectKey}", "moduleKey": "{moduleKey}"},
+          "look": "danger",
+          "confirm": "「{projectName}」の {labels|join} を消し、これからの書き込みも止めます。消したデータは戻りません。",
+          "done": "消して、止めました。"
+        },
+        {
+          "type": "action",
+          "when": {"path": "stoppedAt", "empty": false},
+          "label": "書き込みを許す",
+          "op": "data.allow-module",
+          "input": {"projectKey": "{projectKey}", "moduleKey": "{moduleKey}"},
+          "confirm": "「{projectName}」が、{labels|join} をまた書けるようにします。消したデータは戻りません。",
+          "done": "書けるようにしました。"
+        }
+      ]
+    }
+  ]
+}

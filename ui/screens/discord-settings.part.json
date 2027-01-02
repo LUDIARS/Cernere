@@ -1,0 +1,44 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "discord-settings",
+  "title": "Discord Bot の設定を直す所",
+  "own": true,
+  "reads": {"bot": {"op": "discord.get"}, "orgs": {"op": "organizations.list"}},
+  "body": [
+    {
+      "type": "form",
+      "fields": [
+        {"name": "enabled", "label": "Bot を使えるようにする", "input": "checkbox", "value": "{$reads.bot.enabled}", "blank": false},
+        {"name": "applicationId", "label": "Application ID", "input": "text", "max": 128, "value": "{$reads.bot.applicationId}", "blank": null},
+        {"name": "guildId", "label": "Discord のサーバー ID", "input": "text", "max": 128, "value": "{$reads.bot.guildId}", "blank": null},
+        {
+          "name": "organizationId",
+          "label": "登録した人を入れる組織",
+          "input": "select",
+          "optionsFrom": {"from": "$reads.orgs", "value": "{id}", "label": "{name}"},
+          "value": "{$reads.bot.organizationId}",
+          "blank": null,
+          "hint": "自分が入っている組織から選びます。"
+        },
+        {"name": "adminChannelId", "label": "管理者だけが見るチャンネル ID", "input": "text", "max": 128, "value": "{$reads.bot.adminChannelId}", "blank": null, "hint": "空なら、知らせません。"},
+        {
+          "name": "approvalWindowDays",
+          "label": "サーバーに入ってから何日たたない人に、許可を求めるか",
+          "input": "number",
+          "required": true,
+          "value": "{$reads.bot.approvalWindowDays}",
+          "hint": "0 なら求めません。90 まで。"
+        }
+      ],
+      "submit": {
+        "label": "保存する",
+        "op": "discord.update",
+        "input": {"publicKeyHex": "{$reads.bot.publicKeyHex}"},
+        "look": "main",
+        "confirm": "Discord Bot の設定を、いまの欄の値で置き換えます。",
+        "done": "保存しました。"
+      }
+    }
+  ]
+}

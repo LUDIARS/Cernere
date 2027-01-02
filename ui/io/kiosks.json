@@ -1,0 +1,60 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "kiosks",
+ "title": "会場の受付の機械",
+ "about": "会場に来た事を確かめる機械です。",
+ "address": "#kiosks",
+ "menu": false,
+ "own": true,
+ "state": {},
+ "needs": [{"part":"kiosk-list","why":"どの機械を信じているかを見て、なくした機械を止めます。"}],
+ "parts": ["kiosk-list"],
+ "reads": [
+  {
+   "op": "kiosks.list",
+   "level": "read",
+   "about": "会場の受付の機械の一覧",
+   "route": "GET /api/admin/onsite-kiosks",
+   "input": {},
+   "output": {
+    "kiosks[].createdAt": {"type":"string","text":"ISO 8601 の時刻","required":true},
+    "kiosks[].label": {"type":["string","null"],"text":"文字 (空あり)","required":true},
+    "kiosks[].lanId": {"type":"string","text":"文字","required":true},
+    "kiosks[].lanUrl": {"type":"string","text":"文字","required":true},
+    "kiosks[].placeId": {"type":"string","text":"文字","required":true},
+    "kiosks[].revokedAt": {"type":["string","null"],"text":"ISO 8601 の時刻 (空あり)","required":true},
+    "kiosks[].status": {"type":"string","enum":["active","revoked"],"text":"`active` `revoked`","required":true},
+    "kiosks[].updatedAt": {"type":"string","text":"ISO 8601 の時刻","required":true}
+   },
+   "empty": ["登録した機械はありません。"],
+   "errors": {
+    "Missing bearer token": "ログインが要ります。",
+    "Internal server error": "Cernere の中で失敗しました。少し待ってから、もう一度試してください。",
+    "Admin role is required": "管理者だけが使えます。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。"
+   },
+   "parts": ["kiosk-list"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "kiosks.revoke",
+   "level": "human",
+   "about": "受付の機械を使えなくする。同じ名前では登録し直せない",
+   "route": "POST /api/admin/onsite-kiosks/:id/revoke",
+   "input": {"id":{"type":"string","maxLength":128,"required":true,"from":["{lanId}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "Missing bearer token": "ログインが要ります。",
+    "Internal server error": "Cernere の中で失敗しました。少し待ってから、もう一度試してください。",
+    "Admin role is required": "管理者だけが使えます。",
+    "Invalid lanId": "受付の機械の名前の形が違います。",
+    "Onsite kiosk not found": "この受付の機械は見つかりません。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。"
+   },
+   "parts": ["kiosk-list"]
+  }
+ ],
+ "links": ["#hub-admin","/onsite-kiosks"]
+}

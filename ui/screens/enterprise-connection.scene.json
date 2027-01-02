@@ -1,0 +1,30 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "enterprise-connection",
+  "title": "企業のつなぎ方 1 つ",
+  "own": true,
+  "needs": [
+    {"part": "enterprise-connection-form", "why": "つなぐ相手と、確かめの厳しさを決めます。"},
+    {"part": "enterprise-suggestion-list", "why": "ログインしに来た人を、確かめて入れます。"},
+    {"part": "enterprise-identity-list", "why": "入れる人を見て、辞めた人を止めます。"}
+  ],
+  "state": {"key": ""},
+  "body": [
+    {"type": "link", "label": "一覧へ戻る", "go": "enterprise"},
+    {"type": "text", "value": "一覧から選んでください。", "tone": "soft", "when": {"path": "$state.key", "empty": true}},
+    {"type": "part", "when": {"path": "$state.key", "empty": false}, "part": "enterprise-connection-form", "with": {"key": "{$state.key}"}},
+    {
+      "type": "section",
+      "title": "対応付けの提案",
+      "body": [{"type": "part", "part": "enterprise-suggestion-list", "with": {"key": "{$state.key}"}}],
+      "when": {"path": "$state.key", "empty": false}
+    },
+    {
+      "type": "section",
+      "title": "入れる人",
+      "body": [{"type": "part", "part": "enterprise-identity-list", "with": {"key": "{$state.key}"}}],
+      "when": {"path": "$state.key", "empty": false}
+    }
+  ]
+}

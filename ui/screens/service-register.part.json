@@ -1,0 +1,37 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "service-register",
+  "title": "名前とキーだけで、サービスを登録する所",
+  "own": true,
+  "state": {"key": "", "name": "", "description": ""},
+  "body": [
+    {"type": "text", "value": "データの項目やログインの戻り先は、登録した後に決められます。", "tone": "soft"},
+    {"type": "filter", "state": "key", "label": "キー (英数字と - _。後から変えられません)", "as": "text"},
+    {"type": "filter", "state": "name", "label": "名前", "as": "text"},
+    {"type": "filter", "state": "description", "label": "説明", "as": "text"},
+    {
+      "type": "action",
+      "when": [{"path": "$state.key", "empty": false}, {"path": "$state.name", "empty": false}],
+      "label": "登録して、鍵を出す",
+      "op": "services.register",
+      "input": {"project": {"key": "{$state.key}", "name": "{$state.name}", "description": "{$state.description}"}},
+      "look": "main",
+      "confirm": "「{$state.name}」({$state.key}) を登録します。止めたサービスと同じキーなら、前の定義を空にして、また動かします。その時は、鍵は前の物のままです。",
+      "done": "登録しました。",
+      "show": [
+        {
+          "type": "section",
+          "title": "出した鍵",
+          "body": [
+            {"type": "text", "value": "この値は、いまここでしか見られません。画面を離れる前に、使う所の設定に入れてください。会話やファイルには貼らないでください。", "tone": "warn"},
+            {"type": "text", "value": "つなぐ番号 (Client ID): {$result.clientId}"},
+            {"type": "text", "value": "つなぐ鍵 (Client Secret): {$result.clientSecret}"}
+          ],
+          "when": {"path": "$result.clientSecret", "empty": false}
+        },
+        {"type": "text", "value": "止めていたサービスを、また動かしました。鍵は前の物のままです。なくした時は、作り直してください。", "when": {"path": "$result.clientSecret", "empty": true}}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "organization-add-member",
+ "title": "組織に人を入れる",
+ "about": "リーダー以上の人が使えます。自分より上の役割は付けられません。",
+ "address": "#organization-add-member",
+ "menu": false,
+ "own": true,
+ "state": {"id":"","query":""},
+ "needs": [{"part":"member-search","why":"入れたい人を、名前かログイン ID で探します。"},{"part":"member-candidates","why":"見つかった人を、役割を決めて入れます。"}],
+ "parts": ["member-candidates","member-search"],
+ "reads": [
+  {
+   "op": "users.search",
+   "level": "read",
+   "about": "名前かログイン ID の一部で人を探す。10 人まで",
+   "route": "WS /auth user.search",
+   "input": {"query":{"type":"string","required":true,"from":["{$props.query}"]}},
+   "output": {"[].displayName":{"type":"string","text":"文字","required":true},"[].id":{"type":"string","text":"文字","required":true},"[].login":{"type":"string","text":"文字","required":true}},
+   "empty": ["当たる人はいません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "query is required": "探す文字を入れてください。",
+    "Query must be at least 2 characters": "2 文字以上で探してください。"
+   },
+   "parts": ["member-candidates"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "members.add",
+   "level": "human",
+   "about": "人を組織に入れる",
+   "route": "WS /auth member.add",
+   "input": {
+    "role": {"type":"string","enum":["owner","admin","maintainer","leader","member"],"required":false,"from":["入力欄「役割」"]},
+    "organizationId": {"type":"string","required":true,"from":["{$props.id}"]},
+    "userId": {"type":"string","required":true,"from":["{id}"]}
+   },
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "organizationId is required": "組織が選ばれていません。",
+    "userId is required": "人が選ばれていません。",
+    "Insufficient organization permissions": "この組織の人や役割を動かす権限がありません。",
+    "Cannot assign a role above your own": "自分より上の役割は付けられません。"
+   },
+   "note": "もう入っている人を入れると、訳の分からない断り (`Command failed`) になる。",
+   "parts": ["member-candidates"]
+  }
+ ],
+ "links": ["#organization"]
+}

@@ -1,0 +1,138 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "oidc-client",
+ "title": "OIDC クライアント 1 つ",
+ "address": "#oidc-client",
+ "menu": false,
+ "own": true,
+ "state": {"id":""},
+ "needs": [{"part":"oidc-client-view","why":"戻り先を直し、鍵を作り直し、要らない物を止めます。"}],
+ "parts": ["oidc-client-view","oidc-redirect-form"],
+ "reads": [
+  {
+   "op": "oidc.list",
+   "level": "read",
+   "about": "Cernere のログインを使う、外のサービス (OIDC クライアント) の一覧",
+   "route": "WS /auth oidc_client.list",
+   "input": {},
+   "output": {
+    "[].clientId": {"type":"string","text":"文字","required":true},
+    "[].consentMode": {"type":"string","enum":["off","warn","enforce"],"text":"`off` `warn` `enforce`","required":true},
+    "[].createdAt": {"type":["string","null"],"text":"ISO 8601 の時刻 (空あり)","required":true},
+    "[].isActive": {"type":"boolean","text":"真偽","required":true},
+    "[].lastUsedAt": {"type":["string","null"],"text":"ISO 8601 の時刻 (空あり)","required":true},
+    "[].mcpOnly": {"type":"boolean","text":"真偽","required":true},
+    "[].name": {"type":"string","text":"文字","required":true},
+    "[].redirectUris": {"type":"array","text":"文字の並び","required":true},
+    "[].redirectUris[]": {"type":"string","text":"文字","required":true},
+    "[].scopes": {"type":"array","text":"文字の並び","required":true},
+    "[].tokenEndpointAuthMethod": {"type":"string","enum":["none","client_secret_basic","client_secret_post"],"text":"`none` `client_secret_basic` `client_secret_post`","required":true}
+   },
+   "empty": ["この OIDC クライアントは見つかりません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "System admin required": "管理者だけが使えます。"
+   },
+   "parts": ["oidc-client-view"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "oidc.set-redirects",
+   "level": "human",
+   "about": "ログインの後に戻ってよい道を、渡した物で丸ごと置き換える",
+   "route": "WS /auth oidc_client.update_redirect_uris",
+   "input": {
+    "clientId": {"type":"string","required":true,"from":["{$props.client}"]},
+    "redirectUris": {"type":"array","items":{"type":"string"},"required":true,"from":["[\"{$state.first}\",\"{$state.second}\",\"{$state.third}\",\"{$state.fourth}\",\"{$state.fifth}\"]"]}
+   },
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "System admin required": "管理者だけが使えます。",
+    "clientId is required": "OIDC クライアントが選ばれていません。",
+    "OIDC client not found": "この OIDC クライアントは見つかりません。",
+    "redirect_uris must be an array": "戻り先の形が違います。",
+    "at least one redirect_uri is required": "戻り先を 1 つ以上入れてください。",
+    "Invalid MCP redirect_uri": "戻り先に使えないアドレスがあります。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`oidc_client.update_redirect_uris` の証明)。 形の違う戻り先は、`invalid redirect_uri: <値>` のように値を付けて断る。空の値は飛ばす。",
+   "parts": ["oidc-redirect-form"]
+  },
+  {
+   "op": "oidc.rotate-key",
+   "level": "human",
+   "about": "OIDC クライアントの鍵を作り直す。前の鍵はすぐ使えなくなる",
+   "route": "WS /auth oidc_client.rotate_secret",
+   "input": {"clientId":{"type":"string","required":true,"from":["{clientId}"]}},
+   "confirm": true,
+   "output": {"client.clientId":{"type":"string","text":"文字","required":true},"clientSecret":{"type":["string","null"],"text":"文字 (空あり)","required":true}},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "System admin required": "管理者だけが使えます。",
+    "clientId is required": "OIDC クライアントが選ばれていません。",
+    "OIDC client not found": "この OIDC クライアントは見つかりません。",
+    "Public clients have no secret": "このクライアントは、鍵を持たない形です。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`oidc_client.rotate_secret` の証明)。",
+   "parts": ["oidc-client-view"]
+  },
+  {
+   "op": "oidc.disable",
+   "level": "human",
+   "about": "OIDC クライアントを止める",
+   "route": "WS /auth oidc_client.disable",
+   "input": {"clientId":{"type":"string","required":true,"from":["{clientId}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "System admin required": "管理者だけが使えます。",
+    "clientId is required": "OIDC クライアントが選ばれていません。",
+    "OIDC client not found": "この OIDC クライアントは見つかりません。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`oidc_client.disable` の証明)。",
+   "parts": ["oidc-client-view"]
+  },
+  {
+   "op": "oidc.enable",
+   "level": "human",
+   "about": "止めた OIDC クライアントを、また使えるようにする",
+   "route": "WS /auth oidc_client.enable",
+   "input": {"clientId":{"type":"string","required":true,"from":["{clientId}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "System admin required": "管理者だけが使えます。",
+    "clientId is required": "OIDC クライアントが選ばれていません。",
+    "OIDC client not found": "この OIDC クライアントは見つかりません。"
+   },
+   "parts": ["oidc-client-view"]
+  }
+ ],
+ "links": ["#oidc-clients","/oidc-clients"]
+}

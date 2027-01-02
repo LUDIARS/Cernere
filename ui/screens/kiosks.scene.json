@@ -1,0 +1,10 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "kiosks",
+  "title": "会場の受付の機械",
+  "about": "会場に来た事を確かめる機械です。",
+  "own": true,
+  "needs": [{"part": "kiosk-list", "why": "どの機械を信じているかを見て、なくした機械を止めます。"}],
+  "body": [{"type": "link", "label": "管理", "go": "hub-admin"}, {"type": "part", "part": "kiosk-list"}]
+}

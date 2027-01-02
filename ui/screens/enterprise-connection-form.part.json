@@ -1,0 +1,74 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "enterprise-connection-form",
+  "title": "企業のつなぎ方を直す所",
+  "own": true,
+  "props": {"key": {"type": "text"}},
+  "reads": {"all": {"op": "enterprise.list"}},
+  "body": [
+    {
+      "type": "list",
+      "from": "$reads.all.connections",
+      "key": "projectKey",
+      "where": {"path": "projectKey", "is": "{$props.key}"},
+      "empty": "このつなぎ方は見つかりません。",
+      "title": "{projectKey}",
+      "badges": [{"value": "使えます", "tone": "good", "when": {"path": "isActive", "is": true}}, {"value": "使っていません", "tone": "soft", "when": {"path": "isActive", "is": false}}],
+      "body": [
+        {
+          "type": "form",
+          "fields": [
+            {
+              "name": "organizationId",
+              "label": "組織",
+              "input": "select",
+              "required": true,
+              "optionsFrom": {"from": "$reads.all.organizations", "value": "{id}", "label": "{name}"},
+              "value": "{organizationId}"
+            },
+            {
+              "name": "teamDomain",
+              "label": "Cloudflare の Team domain",
+              "input": "text",
+              "required": true,
+              "max": 253,
+              "hint": "例: example.cloudflareaccess.com",
+              "value": "{teamDomain}"
+            },
+            {
+              "name": "audience",
+              "label": "Application の AUD",
+              "input": "text",
+              "required": true,
+              "max": 64,
+              "hint": "Cloudflare に出ている 64 文字の番号です。",
+              "value": "{audience}"
+            },
+            {
+              "name": "oidcClientId",
+              "label": "専用の OIDC クライアント",
+              "input": "select",
+              "required": true,
+              "optionsFrom": {"from": "$reads.all.clients", "value": "{clientId}", "label": "{name}"},
+              "hint": "戻り先が「https://(Team domain)/cdn-cgi/access/callback」の 1 つだけの物を選びます。",
+              "value": "{oidcClientId}"
+            },
+            {"name": "requireMfa", "label": "追加の認証を必ず求める", "input": "checkbox", "value": "{requireMfa}", "blank": false},
+            {"name": "maxAuthenticationAge", "label": "もう一度確かめるまでの長さ (秒、60 から 86400)", "input": "number", "required": true, "value": "{maxAuthenticationAge}"},
+            {"name": "maxSessionSeconds", "label": "企業のログインが続く長さ (秒、60 から 86400)", "input": "number", "required": true, "value": "{maxSessionSeconds}"},
+            {"name": "isActive", "label": "つなぎを使えるようにする", "input": "checkbox", "value": "{isActive}", "blank": false}
+          ],
+          "submit": {
+            "label": "保存する",
+            "op": "enterprise.save-connection",
+            "input": {"projectKey": "{projectKey}", "expectedRevision": "{revision}"},
+            "look": "main",
+            "confirm": "「{projectKey}」の設定を保存します。今の企業のログインは全部切れ、もう一度 Cloudflare で入る事になります。組織か Team domain を変えると、人の対応付けも消えます。",
+            "done": "保存しました。"
+          }
+        }
+      ]
+    }
+  ]
+}

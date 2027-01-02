@@ -1,0 +1,35 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "service-sharing",
+  "title": "データの共有",
+  "about": "このサービスに登録したデータを、ほかのサービスに読ませます。",
+  "own": true,
+  "needs": [{"part": "service-share-list", "why": "だれに、何を読ませているかを確かめて、やめます。"}, {"part": "service-share-form", "why": "要る項目だけを、相手を決めて読ませます。"}],
+  "state": {"key": ""},
+  "body": [
+    {
+      "type": "row",
+      "body": [
+        {"type": "link", "label": "サービスの一覧", "go": "services"},
+        {"type": "link", "label": "登録の中身", "go": "service", "with": {"key": "{$state.key}"}},
+        {"type": "link", "label": "ログインの戻り先", "go": "service-login", "with": {"key": "{$state.key}"}},
+        {"type": "link", "label": "データの共有", "go": "service-sharing", "with": {"key": "{$state.key}"}},
+        {"type": "link", "label": "定義 (JSON)", "go": "service-definition", "with": {"key": "{$state.key}"}}
+      ]
+    },
+    {"type": "text", "value": "一覧から選んでください。", "tone": "soft", "when": {"path": "$state.key", "empty": true}},
+    {
+      "type": "section",
+      "title": "読ませている相手",
+      "body": [{"type": "part", "part": "service-share-list", "with": {"key": "{$state.key}"}}],
+      "when": {"path": "$state.key", "empty": false}
+    },
+    {
+      "type": "section",
+      "title": "相手を足す",
+      "body": [{"type": "part", "part": "service-share-form", "with": {"key": "{$state.key}"}}],
+      "when": {"path": "$state.key", "empty": false}
+    }
+  ]
+}

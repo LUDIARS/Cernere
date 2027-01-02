@@ -1,0 +1,31 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "oidc-register",
+  "title": "OIDC クライアントを登録する所",
+  "own": true,
+  "state": {"name": "", "first": "", "second": "", "third": "", "email": "email", "profile": "profile"},
+  "body": [
+    {"type": "filter", "state": "name", "label": "名前", "as": "text"},
+    {"type": "filter", "state": "first", "label": "戻り先 1 つ目 (https)", "as": "text"},
+    {"type": "filter", "state": "second", "label": "戻り先 2 つ目 (https)", "as": "text"},
+    {"type": "filter", "state": "third", "label": "戻り先 3 つ目 (https)", "as": "text"},
+    {"type": "filter", "state": "email", "label": "メールアドレスを渡す", "as": "buttons", "all": "渡さない", "options": [{"value": "email", "label": "渡す"}]},
+    {"type": "filter", "state": "profile", "label": "表示名、ログイン名、アイコンを渡す", "as": "buttons", "all": "渡さない", "options": [{"value": "profile", "label": "渡す"}]},
+    {
+      "type": "action",
+      "when": [{"path": "$state.name", "empty": false}, {"path": "$state.first", "empty": false}],
+      "label": "登録して、鍵を出す",
+      "op": "oidc.register",
+      "input": {"name": "{$state.name}", "redirectUris": ["{$state.first}", "{$state.second}", "{$state.third}"], "scopes": ["openid", "{$state.email}", "{$state.profile}"]},
+      "look": "main",
+      "confirm": "「{$state.name}」を登録します。次の所へ、ログインした人の番号を渡します。\n{$state.first}\n{$state.second}\n{$state.third}",
+      "done": "登録しました。",
+      "show": [
+        {"type": "text", "value": "この値は、いまここでしか見られません。画面を離れる前に、使う所の設定に入れてください。会話やファイルには貼らないでください。", "tone": "warn"},
+        {"type": "text", "value": "つなぐ番号 (Client ID): {$result.client.clientId}"},
+        {"type": "text", "value": "つなぐ鍵 (Client Secret): {$result.clientSecret}"}
+      ]
+    }
+  ]
+}

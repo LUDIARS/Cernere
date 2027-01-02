@@ -1,0 +1,119 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "discord-bot",
+ "title": "Discord Bot",
+ "about": "Discord から、1 回だけ使える登録リンクを返す Bot です。",
+ "address": "#discord-bot",
+ "menu": false,
+ "own": true,
+ "state": {},
+ "needs": [{"part":"discord-state","why":"Bot が動くかを確かめます。"},{"part":"discord-settings","why":"どのサーバーの人を、どの組織に入れるかを決めます。"},{"part":"discord-commands","why":"Discord で命令を使えるようにします。"}],
+ "parts": ["discord-commands","discord-settings","discord-state"],
+ "reads": [
+  {
+   "op": "discord.get",
+   "level": "read",
+   "about": "Discord Bot の設定。トークンは返さない",
+   "route": "WS /auth discord_bot.get",
+   "input": {},
+   "output": {
+    "adminChannelId": {"type":["string","null"],"text":"文字 (空あり)","required":true},
+    "applicationId": {"type":["string","null"],"text":"文字 (空あり)","required":true},
+    "approvalWindowDays": {"type":"integer","text":"整数","required":true},
+    "botTokenUnreadable": {"type":"boolean","text":"真偽","required":true},
+    "enabled": {"type":"boolean","text":"真偽","required":true},
+    "guildId": {"type":["string","null"],"text":"文字 (空あり)","required":true},
+    "hasBotToken": {"type":"boolean","text":"真偽","required":true},
+    "interactionsEndpointUrl": {"type":"string","text":"文字","required":true},
+    "organizationId": {"type":["string","null"],"text":"文字 (空あり)","required":true},
+    "publicKeyHex": {"type":["string","null"],"text":"文字 (空あり)","required":true},
+    "ready": {"type":"boolean","text":"真偽","required":true},
+    "updatedAt": {"type":["string","null"],"text":"ISO 8601 の時刻 (空あり)","required":true}
+   },
+   "empty": [],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "System admin required": "管理者だけが使えます。",
+    "Discord Bot の設定を読み書きできませんでした。": "Discord Bot の設定を読み書きできませんでした。"
+   },
+   "parts": ["discord-commands","discord-settings","discord-state"]
+  },
+  {
+   "op": "organizations.list",
+   "level": "read",
+   "about": "自分が入っている組織と、自分の役割",
+   "route": "WS /auth organization.list",
+   "input": {},
+   "output": {"[].id":{"type":"string","text":"文字","required":true},"[].name":{"type":"string","text":"文字","required":true}},
+   "empty": [],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。"
+   },
+   "parts": ["discord-settings"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "discord.update",
+   "level": "human",
+   "about": "Discord Bot の設定を、渡した物で置き換える。トークンだけは、渡さなければ残る",
+   "route": "WS /auth discord_bot.update",
+   "input": {
+    "enabled": {"type":"boolean","required":true,"from":["入力欄「Bot を使えるようにする」"]},
+    "applicationId": {"type":["string","null"],"maxLength":128,"required":true,"from":["入力欄「Application ID」"]},
+    "guildId": {"type":["string","null"],"maxLength":128,"required":true,"from":["入力欄「Discord のサーバー ID」"]},
+    "organizationId": {"type":["string","null"],"maxLength":128,"required":true,"from":["入力欄「登録した人を入れる組織」"]},
+    "adminChannelId": {"type":["string","null"],"maxLength":128,"required":true,"from":["入力欄「管理者だけが見るチャンネル ID」"]},
+    "approvalWindowDays": {"type":"integer","required":true,"from":["入力欄「サーバーに入ってから何日たたない人に、許可を求めるか」"]},
+    "publicKeyHex": {"type":["string","null"],"maxLength":128,"required":true,"from":["{$reads.bot.publicKeyHex}"]}
+   },
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "System admin required": "管理者だけが使えます。",
+    "Discord Bot の設定を読み書きできませんでした。": "Discord Bot の設定を読み書きできませんでした。",
+    "Application ID の形式が正しくありません": "Application ID の形が違います。数字だけで入れてください。",
+    "Public Key の形式が正しくありません": "登録してある公開の鍵の形が違います。今の画面で入れ直してください。",
+    "サーバー ID の形式が正しくありません": "サーバー ID の形が違います。数字だけで入れてください。",
+    "組織 ID の形式が正しくありません": "組織が正しく選ばれていません。",
+    "管理者チャンネル ID の形式が正しくありません": "管理者のチャンネルの ID の形が違います。数字だけで入れてください。",
+    "Too big: expected number to be <=90": "日数は 90 までにしてください。",
+    "Too small: expected number to be >=0": "日数は 0 以上にしてください。",
+    "有効にするには Application ID・Public Key・Bot トークン・サーバー ID・組織 ID が必要です": "使えるようにするには、Application ID、公開の鍵、Bot のトークン、サーバー ID、組織 ID が全部要ります。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`discord_bot.update` の証明)。 本物の口は `botToken` も受ける。宣言には、トークンを入れる欄を作らない。",
+   "parts": ["discord-settings"]
+  },
+  {
+   "op": "discord.register-commands",
+   "level": "human",
+   "about": "Discord のサーバーに、登録リンクを返すコマンドを入れる",
+   "route": "WS /auth discord_bot.register_commands",
+   "input": {},
+   "confirm": true,
+   "output": {"registered":{"type":"array","text":"文字の並び","required":true}},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "System admin required": "管理者だけが使えます。",
+    "Discord Bot の設定を読み書きできませんでした。": "Discord Bot の設定を読み書きできませんでした。",
+    "先に Application ID・Bot トークン・サーバー ID を保存してください": "先に、Application ID、Bot のトークン、サーバー ID を保存してください。"
+   },
+   "note": "Discord が断ると、`Discord command registration failed (<番号>)` と返る。",
+   "parts": ["discord-commands"]
+  }
+ ],
+ "links": ["#hub-admin","/admin/discord-bot"]
+}

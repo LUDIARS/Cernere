@@ -1,0 +1,145 @@
+{
+  "access.status": {
+    "level": "read",
+    "about": "自分の利用の許可と、最後の申請",
+    "output": {"status": "=pending|active|locked", "request": {"?": true, "id": "text", "state": "=open|approved|rejected|withdrawn", "purpose": "text", "createdAt": "iso"}},
+    "errors": ["Rate limit exceeded. Please try again later.", "Command failed"],
+    "route": "WS /auth user_access.status",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"user_access\", \"status\""
+  },
+  "access.apply": {
+    "level": "human",
+    "about": "利用を申請する。管理者に届く",
+    "input": {"purpose": "text:500"},
+    "output": {"requestId": "text"},
+    "errors": [
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "purpose is required",
+      "Describe how you will use Cernere (1-500 characters)",
+      "Only accounts waiting for approval can apply",
+      "A request is already waiting for review"
+    ],
+    "route": "WS /auth user_access.apply",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"user_access\", \"apply\""
+  },
+  "access.withdraw": {
+    "level": "write",
+    "about": "出した申請を取り下げる。また申請できる",
+    "output": {"withdrawn": "flag"},
+    "errors": ["Rate limit exceeded. Please try again later.", "Command failed"],
+    "route": "WS /auth user_access.withdraw",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"user_access\", \"withdraw\""
+  },
+  "access.list": {
+    "level": "read",
+    "about": "審査する人の一覧。登録の古い順に 200 人まで",
+    "input": {"status": "=requests|pending|active|locked"},
+    "output": {
+      "items": [
+        {
+          "userId": "text",
+          "displayName": "text",
+          "status": "=pending|active|locked",
+          "revision": "integer",
+          "createdAt": "iso",
+          "registrationOrigin": "=venue|discord_vob|outside_venue?",
+          "exception": "flag",
+          "defaultDecision": "=reject?",
+          "registrationPlaceId": "text?",
+          "vob": {"?": true, "discordUserId": "text", "guildJoinedAt": "iso?", "requiresApproval": "flag", "approvalWindowDays": "integer"},
+          "request": {"?": true, "id": "text", "purpose": "text", "createdAt": "iso"}
+        }
+      ]
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "status must be requests, pending, active or locked",
+      "An active administrator is required"
+    ],
+    "route": "WS /auth user_access.list",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"user_access\", \"list\"",
+    "note": "200 人を超えた分は、切れた印なしに落ちる。"
+  },
+  "access.decide": {
+    "level": "human",
+    "about": "利用を許す、断る、止める、止めたのを解く",
+    "input": {"userId": "text", "decision": "=approve|reject|lock|unlock", "expectedRevision": "integer", "reasonCode": "text:64"},
+    "output": {"status": "=pending|active|locked", "revision": "integer"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "userId, decision, expectedRevision and reasonCode are required",
+      "You cannot decide your own access",
+      "An active administrator is required",
+      "User not found",
+      "This account changed since you loaded it; reload and try again",
+      "The last active administrator cannot be locked here",
+      "Cannot approve an account that is active",
+      "Cannot approve an account that is locked",
+      "Cannot reject an account that is active",
+      "Cannot reject an account that is locked",
+      "Cannot lock an account that is locked",
+      "Cannot unlock an account that is active",
+      "Cannot unlock an account that is pending"
+    ],
+    "route": "WS /auth user_access.decide",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"user_access\", \"decide\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`user_access.decide` の証明)。 止めると、その人の端末のログインは全部切れる。画面の口は、決めた後に、その人の開いている接続を切る (今は `ws_user_session.cpp` と `screen_admin.cpp` が切っている)。"
+  },
+  "recovery-links.issue": {
+    "level": "human",
+    "about": "アカウントの回復リンクの元になる印を出す。15 分間、1 回だけ使える",
+    "input": {"userId": "text", "revokeAllExistingPasskeys": "flag"},
+    "output": {"grantId": "text", "token": "text", "expiresAt": "iso"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "Invalid recovery selection",
+      "Select either all passkeys or specific passkeys",
+      "An active administrator and existing target user are required"
+    ],
+    "route": "WS /auth account_recovery.issue",
+    "at": "native/src/app/recovery.cpp",
+    "find": "\"account_recovery\", \"issue\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`account_recovery.issue` の証明)。 `token` は、この答えでしか見られない。回復リンクは「Cernere のアドレス + `/recover#token=` + `token`」で、今は画面の側で組み立てている。"
+  },
+  "recovery-links.revoke": {
+    "level": "human",
+    "about": "出した回復リンクを取り消す",
+    "input": {"grantId": "text"},
+    "output": {"revoked": "flag"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "Invalid recovery selection",
+      "Administrator required"
+    ],
+    "route": "WS /auth account_recovery.revoke",
+    "at": "native/src/app/recovery.cpp",
+    "find": "\"account_recovery\", \"revoke\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`account_recovery.revoke` の証明)。"
+  }
+}

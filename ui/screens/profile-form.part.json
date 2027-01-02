@@ -1,0 +1,25 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "profile-form",
+  "title": "プロフィールを直す所",
+  "reads": {"profile": {"op": "profile.get"}},
+  "body": [
+    {
+      "type": "form",
+      "fields": [
+        {"name": "roleTitle", "label": "役割", "input": "text", "value": "{$reads.profile.roleTitle}", "blank": "", "hint": "例: フロントエンドのエンジニア"},
+        {"name": "bio", "label": "自己紹介", "input": "textarea", "value": "{$reads.profile.bio}", "blank": ""}
+      ],
+      "submit": {"label": "プロフィールを保存する", "op": "profile.update", "look": "main", "done": "保存しました。"}
+    },
+    {
+      "type": "form",
+      "fields": [
+        {"name": "expertise", "label": "得意分野", "input": "text", "max": 1000, "value": "{$reads.profile.expertise|join}", "blank": null, "hint": "「、」か「,」で区切ります。"},
+        {"name": "hobbies", "label": "趣味", "input": "text", "max": 1000, "value": "{$reads.profile.hobbies|join}", "blank": null, "hint": "「、」か「,」で区切ります。"}
+      ],
+      "submit": {"label": "得意分野と趣味を保存する", "op": "profile.set-words", "done": "保存しました。"}
+    }
+  ]
+}

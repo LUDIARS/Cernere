@@ -1,0 +1,89 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "signup-field",
+  "title": "サービスで使う情報 1 つを入れる所",
+  "props": {"service": {"type": "text"}, "field": {"type": "object", "about": "項目の宣言と今の値。permissions.get か signup.for-return の fields の 1 件"}},
+  "body": [
+    {"type": "text", "value": "{$props.field.help}", "tone": "soft", "when": {"path": "$props.field.help", "empty": false}},
+    {"type": "text", "value": "ほかの欄の答えによっては、使いません。", "tone": "soft", "when": {"path": "$props.field.visibleWhen", "empty": false}},
+    {
+      "type": "form",
+      "when": {"path": "$props.field.input", "in": ["text"]},
+      "fields": [
+        {
+          "name": "value",
+          "label": "{$props.field.label}",
+          "input": "text",
+          "max": 2000,
+          "value": "{$props.field.value}",
+          "blank": null,
+          "hint": "{$props.field.placeholder}"
+        }
+      ],
+      "submit": {"label": "保存する", "op": "signup.set-field", "input": {"projectKey": "{$props.service}", "column": "{$props.field.column}"}, "done": "保存しました。"}
+    },
+    {
+      "type": "form",
+      "when": {"path": "$props.field.input", "in": ["textarea"]},
+      "fields": [
+        {
+          "name": "value",
+          "label": "{$props.field.label}",
+          "input": "textarea",
+          "max": 2000,
+          "value": "{$props.field.value}",
+          "blank": null,
+          "hint": "{$props.field.placeholder}"
+        }
+      ],
+      "submit": {"label": "保存する", "op": "signup.set-field", "input": {"projectKey": "{$props.service}", "column": "{$props.field.column}"}, "done": "保存しました。"}
+    },
+    {
+      "type": "form",
+      "when": {"path": "$props.field.input", "in": ["number"]},
+      "fields": [
+        {
+          "name": "value",
+          "label": "{$props.field.label} (数字)",
+          "input": "text",
+          "max": 20,
+          "value": "{$props.field.value}",
+          "blank": null,
+          "hint": "{$props.field.placeholder}"
+        }
+      ],
+      "submit": {"label": "保存する", "op": "signup.set-field", "input": {"projectKey": "{$props.service}", "column": "{$props.field.column}"}, "done": "保存しました。"}
+    },
+    {
+      "type": "form",
+      "when": {"path": "$props.field.input", "in": ["select", "tabs"]},
+      "fields": [
+        {
+          "name": "value",
+          "label": "{$props.field.label}",
+          "input": "select",
+          "optionsFrom": {"from": "$props.field.options", "value": "{value}", "label": "{label}"},
+          "value": "{$props.field.value}",
+          "blank": null
+        }
+      ],
+      "submit": {"label": "保存する", "op": "signup.set-field", "input": {"projectKey": "{$props.service}", "column": "{$props.field.column}"}, "done": "保存しました。"}
+    },
+    {
+      "type": "form",
+      "when": {"path": "$props.field.input", "in": ["boolean"]},
+      "fields": [
+        {
+          "name": "value",
+          "label": "{$props.field.label}",
+          "input": "select",
+          "options": [{"value": "true", "label": "はい"}, {"value": "false", "label": "いいえ"}],
+          "value": "{$props.field.value}",
+          "blank": null
+        }
+      ],
+      "submit": {"label": "保存する", "op": "signup.set-field", "input": {"projectKey": "{$props.service}", "column": "{$props.field.column}"}, "done": "保存しました。"}
+    }
+  ]
+}

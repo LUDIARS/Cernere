@@ -1,0 +1,89 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "glab-member-list",
+  "title": "GLab の人の在籍と、GitHub に反映できているか",
+  "own": true,
+  "reads": {"glab": {"op": "glab.list"}, "me": {"op": "me.get"}},
+  "state": {"status": ""},
+  "words": {
+    "status": {"student": "在校生", "alumni": "OB"},
+    "syncError": {"github_not_configured": "GitHub との連携を設定していません", "github_unlinked": "本人が GitHub とつないでいません", "github_user_missing": "GitHub のアカウントが見つかりません"}
+  },
+  "body": [
+    {"type": "text", "value": "GitHub との連携を設定していないので、記録だけを行います。", "tone": "soft", "when": {"path": "$reads.glab.githubConfigured", "is": false}},
+    {
+      "type": "filter",
+      "state": "status",
+      "label": "区分",
+      "as": "buttons",
+      "all": "全員",
+      "options": [{"value": "student", "label": "在校生"}, {"value": "alumni", "label": "OB"}]
+    },
+    {
+      "type": "list",
+      "from": "$reads.glab.members",
+      "key": "userId",
+      "where": {"path": "status", "is": "{$state.status}"},
+      "sort": [{"by": "displayName"}],
+      "empty": "当たる人はいません。",
+      "title": "{displayName}",
+      "badges": [
+        {"value": "{status|words:status}", "tone": "accent", "when": {"path": "status", "empty": false}},
+        {"value": "まだ記録していません", "tone": "warn", "when": {"path": "status", "empty": true}}
+      ],
+      "lines": [
+        {"value": "入会 {joinedAt|date}", "when": {"path": "joinedAt", "empty": false}},
+        {"value": "OB になった日 {alumniAt|date}", "when": {"path": "alumniAt", "empty": false}},
+        {"value": "GitHub とつないでいません", "tone": "warn", "when": {"path": "githubLinked", "is": false}},
+        {"value": "GitHub に反映できていません: {githubSyncError|words:syncError}", "tone": "bad", "when": {"path": "githubSyncError", "empty": false}},
+        {"value": "{githubSyncedAt|datetime} に GitHub へ反映しました", "when": [{"path": "githubSyncedAt", "empty": false}, {"path": "githubSyncError", "empty": true}]}
+      ],
+      "body": [
+        {
+          "type": "row",
+          "when": {"path": "userId", "not": "{$reads.me.id}"},
+          "body": [
+            {
+              "type": "action",
+              "when": {"path": "status", "empty": true},
+              "label": "入会を記録する",
+              "op": "glab.join",
+              "input": {"userId": "{userId}"},
+              "look": "main",
+              "confirm": "{displayName} さんの入会を記録し、GitHub の在校生のチームに入れます。",
+              "done": "入会を記録しました。"
+            },
+            {
+              "type": "action",
+              "when": {"path": "status", "is": "student"},
+              "label": "OB にする",
+              "op": "glab.graduate",
+              "input": {"userId": "{userId}"},
+              "confirm": "{displayName} さんを OB にし、GitHub のチームも OB に替えます。",
+              "done": "OB にしました。"
+            },
+            {
+              "type": "action",
+              "when": {"path": "status", "is": "alumni"},
+              "label": "在校生に戻す (訂正)",
+              "op": "glab.restore",
+              "input": {"userId": "{userId}"},
+              "confirm": "{displayName} さんを、在校生に戻します。GitHub のチームも戻します。",
+              "done": "在校生に戻しました。"
+            },
+            {
+              "type": "action",
+              "when": {"path": "status", "empty": false},
+              "label": "GitHub に反映し直す",
+              "op": "glab.sync",
+              "input": {"userId": "{userId}"},
+              "confirm": "{displayName} さんの区分を、GitHub のチームに反映し直します。",
+              "done": "反映を試しました。結果は一覧に出ています。"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

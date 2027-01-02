@@ -1,0 +1,21 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "devices",
+  "title": "パスキーと端末",
+  "own": true,
+  "needs": [{"part": "passkey-list", "why": "どのパスキーで入れるかを確かめ、覚えの無い物を消します。"}, {"part": "device-list", "why": "なくした端末や、覚えの無い端末をログアウトさせます。"}],
+  "body": [
+    {
+      "type": "row",
+      "body": [
+        {"type": "link", "label": "端末とログイン", "go": "hub-login"},
+        {"type": "link", "label": "別の端末を追加する", "go": "device-add"},
+        {"type": "link", "label": "ログイン履歴", "go": "login-history"}
+      ]
+    },
+    {"type": "section", "title": "パスキー", "body": [{"type": "part", "part": "passkey-list"}]},
+    {"type": "section", "title": "ログイン中の端末", "body": [{"type": "part", "part": "device-list"}]},
+    {"type": "section", "title": "追加の認証", "body": [{"type": "part", "part": "mfa-state"}]}
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "signup-form",
+  "title": "来たサービスで使う情報を入れる所",
+  "about": "サービスから来た人にだけ出す。fields は、まだ入っていない物だけ。",
+  "props": {"from": {"type": "text"}},
+  "reads": {"asked": {"op": "signup.for-return", "input": {"returnTo": "{$props.from}"}}},
+  "body": [
+    {
+      "type": "section",
+      "title": "{$reads.asked.serviceName} で使う情報",
+      "body": [
+        {
+          "type": "list",
+          "from": "$reads.asked.fields",
+          "key": "column",
+          "empty": "入れる物はありません。",
+          "title": "{label}",
+          "badges": [
+            {"value": "必須", "when": {"path": "required", "is": true}},
+            {"value": "まだ入っていません", "tone": "warn", "when": [{"path": "required", "is": true}, {"path": "filled", "is": false}]}
+          ],
+          "lines": [
+            {"value": "ほかのサービスも読めます: {sharedWith|join}", "tone": "warn", "when": {"path": "sharedWith", "empty": false}},
+            {"value": "だれでも読めます。", "tone": "bad", "when": {"path": "visibleTo", "has": "public"}},
+            {"value": "このサービスのほかの利用者も読めます。", "tone": "warn", "when": {"path": "visibleTo", "has": "service_users"}}
+          ],
+          "body": [{"type": "part", "part": "signup-field", "with": {"service": "{$reads.asked.projectKey}", "field": "{$item}"}}]
+        },
+        {"type": "text", "value": "後から「サービスの権限」で直せます。", "tone": "soft"}
+      ],
+      "when": {"path": "$reads.asked.fields", "empty": false}
+    }
+  ]
+}

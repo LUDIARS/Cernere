@@ -1,0 +1,38 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "permissions",
+ "title": "サービスの権限",
+ "about": "初めてログインした時に確かめた、サービスへ渡す物です。",
+ "address": "#permissions",
+ "menu": true,
+ "own": false,
+ "state": {},
+ "needs": [{"part":"permission-list","why":"どのサービスに渡しているかを見て、直すサービスを選びます。"}],
+ "parts": ["permission-list"],
+ "reads": [
+  {
+   "op": "permissions.list",
+   "level": "read",
+   "about": "権限を確かめたサービスの一覧",
+   "route": "WS /auth consent.list",
+   "input": {},
+   "output": {
+    "[].decidedAt": {"type":["string","null"],"text":"ISO 8601 の時刻 (空あり)","required":true},
+    "[].revokedAt": {"type":["string","null"],"text":"ISO 8601 の時刻 (空あり)","required":true},
+    "[].satisfied": {"type":"boolean","text":"真偽","required":true},
+    "[].serviceName": {"type":"string","text":"文字","required":true},
+    "[].subjectKey": {"type":"string","text":"文字","required":true},
+    "[].subjectKind": {"type":"string","enum":["project","oidc_client"],"text":"`project` `oidc_client`","required":true}
+   },
+   "empty": ["権限を確かめたサービスはまだありません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。"
+   },
+   "parts": ["permission-list"]
+  }
+ ],
+ "acts": [],
+ "links": ["#data-stop","#permission","#permissions"]
+}

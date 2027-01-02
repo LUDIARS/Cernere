@@ -1,0 +1,24 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "my-service-values",
+  "title": "1 つのサービスに登録した自分のデータ",
+  "props": {"key": {"type": "text"}},
+  "reads": {"one": {"op": "data.values", "input": {"projectKey": "{$props.key}"}}},
+  "body": [
+    {
+      "type": "section",
+      "title": "{$reads.one.projectName}",
+      "body": [
+        {
+          "type": "list",
+          "from": "$reads.one.values",
+          "key": "column",
+          "empty": "データは入っていません。",
+          "title": "{label}",
+          "lines": [{"value": "{value|or:未入力}", "tone": "plain"}]
+        }
+      ]
+    }
+  ]
+}

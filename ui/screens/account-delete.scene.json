@@ -1,0 +1,10 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "account-delete",
+  "title": "テスト用のアカウントを消す",
+  "about": "テスト環境だけで使う画面です。",
+  "own": true,
+  "needs": [{"part": "test-account-delete", "why": "登録の流れを試し直すために、自分のテスト用のアカウントを消します。"}],
+  "body": [{"type": "link", "label": "自分のデータへ戻る", "go": "my-data"}, {"type": "part", "part": "test-account-delete"}]
+}

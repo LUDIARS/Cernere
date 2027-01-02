@@ -1,0 +1,9 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "member-search",
+  "title": "組織に入れる人を探す所",
+  "emits": {"find": ["query"]},
+  "state": {"find": ""},
+  "body": [{"type": "filter", "state": "find", "label": "名前かログイン ID (2 文字以上)", "as": "text", "emit": {"event": "find", "with": {"query": "{$state.find}"}}}]
+}

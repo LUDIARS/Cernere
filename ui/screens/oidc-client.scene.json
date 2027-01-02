@@ -1,0 +1,14 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "oidc-client",
+  "title": "OIDC クライアント 1 つ",
+  "own": true,
+  "needs": [{"part": "oidc-client-view", "why": "戻り先を直し、鍵を作り直し、要らない物を止めます。"}],
+  "state": {"id": ""},
+  "body": [
+    {"type": "link", "label": "一覧へ戻る", "go": "oidc-clients"},
+    {"type": "text", "value": "一覧から選んでください。", "tone": "soft", "when": {"path": "$state.id", "empty": true}},
+    {"type": "part", "when": {"path": "$state.id", "empty": false}, "part": "oidc-client-view", "with": {"id": "{$state.id}"}}
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "service-register-text",
+  "title": "ひな形か JSON で、サービスを登録する所",
+  "own": true,
+  "reads": {"templates": {"op": "services.templates"}, "template": {"op": "services.template", "input": {"key": "{$state.template}"}}},
+  "state": {"template": "_template"},
+  "body": [
+    {
+      "type": "filter",
+      "state": "template",
+      "label": "ひな形",
+      "as": "select",
+      "options": [{"value": "_template", "label": "空のひな形"}],
+      "optionsFrom": {"from": "$reads.templates", "value": "{key}", "label": "{name}"}
+    },
+    {
+      "type": "form",
+      "fields": [{"name": "definition", "label": "サービスの定義 (JSON)", "input": "textarea", "required": true, "max": 200000, "value": "{$reads.template|json}"}],
+      "submit": {
+        "label": "登録して、鍵を出す",
+        "op": "services.register-text",
+        "look": "main",
+        "confirm": "この定義でサービスを登録し、鍵を出します。止めたサービスと同じキーなら、前の定義を置き換えて、また動かします。",
+        "done": "登録しました。",
+        "show": [
+          {
+            "type": "section",
+            "title": "出した鍵",
+            "body": [
+              {"type": "text", "value": "この値は、いまここでしか見られません。画面を離れる前に、使う所の設定に入れてください。会話やファイルには貼らないでください。", "tone": "warn"},
+              {"type": "text", "value": "つなぐ番号 (Client ID): {$result.clientId}"},
+              {"type": "text", "value": "つなぐ鍵 (Client Secret): {$result.clientSecret}"}
+            ],
+            "when": {"path": "$result.clientSecret", "empty": false}
+          }
+        ]
+      }
+    }
+  ]
+}

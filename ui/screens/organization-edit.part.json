@@ -1,0 +1,36 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "organization-edit",
+  "title": "組織の名前を直し、消す所",
+  "own": true,
+  "props": {"id": {"type": "text"}},
+  "emits": {"gone": []},
+  "reads": {"org": {"op": "organizations.get", "input": {"organizationId": "{$props.id}"}}},
+  "body": [
+    {
+      "type": "fold",
+      "title": "組織の設定 (管理者)",
+      "body": [
+        {
+          "type": "form",
+          "fields": [
+            {"name": "name", "label": "名前", "input": "text", "required": true, "max": 200, "value": "{$reads.org.name}"},
+            {"name": "description", "label": "説明", "input": "text", "max": 1000, "value": "{$reads.org.description}", "blank": ""}
+          ],
+          "submit": {"label": "保存する", "op": "organizations.update", "input": {"organizationId": "{$props.id}"}, "look": "main", "done": "保存しました。"}
+        },
+        {
+          "type": "action",
+          "label": "組織を消す",
+          "op": "organizations.delete",
+          "input": {"organizationId": "{$props.id}"},
+          "look": "danger",
+          "confirm": "組織「{$reads.org.name}」を消します。全員の所属と、この組織での顔認証の同意も消えます。元に戻せません。",
+          "done": "消しました。",
+          "emit": {"event": "gone"}
+        }
+      ]
+    }
+  ]
+}

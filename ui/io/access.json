@@ -1,0 +1,61 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "access",
+ "title": "利用の許可",
+ "address": "#access",
+ "menu": true,
+ "own": true,
+ "state": {},
+ "needs": [{"part":"access-request","why":"Cernere とつながるサービスを使う許可を、管理者に頼みます。"}],
+ "parts": ["access-request"],
+ "reads": [
+  {
+   "op": "access.status",
+   "level": "read",
+   "about": "自分の利用の許可と、最後の申請",
+   "route": "WS /auth user_access.status",
+   "input": {},
+   "output": {
+    "request.createdAt": {"type":"string","text":"ISO 8601 の時刻","required":false},
+    "request.purpose": {"type":"string","text":"文字","required":false},
+    "request.state": {"type":"string","enum":["open","approved","rejected","withdrawn"],"text":"`open` `approved` `rejected` `withdrawn`","required":false},
+    "status": {"type":"string","enum":["pending","active","locked"],"text":"`pending` `active` `locked`","required":true}
+   },
+   "empty": [],
+   "errors": {"Rate limit exceeded. Please try again later.":"短い間に続けて行ったので、止めています。少し待ってください。","Command failed":"処理できませんでした。少し待ってから、もう一度試してください。"},
+   "parts": ["access-request"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "access.withdraw",
+   "level": "write",
+   "about": "出した申請を取り下げる。また申請できる",
+   "route": "WS /auth user_access.withdraw",
+   "input": {},
+   "confirm": false,
+   "output": {},
+   "errors": {"Rate limit exceeded. Please try again later.":"短い間に続けて行ったので、止めています。少し待ってください。","Command failed":"処理できませんでした。少し待ってから、もう一度試してください。"},
+   "parts": ["access-request"]
+  },
+  {
+   "op": "access.apply",
+   "level": "human",
+   "about": "利用を申請する。管理者に届く",
+   "route": "WS /auth user_access.apply",
+   "input": {"purpose":{"type":"string","maxLength":500,"required":true,"from":["入力欄「使いたいサービスと目的」"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "purpose is required": "使いたいサービスと目的を書いてください。",
+    "Describe how you will use Cernere (1-500 characters)": "使いたいサービスと目的を、500 文字までで書いてください。",
+    "Only accounts waiting for approval can apply": "申請できるのは、許可を待っている人だけです。",
+    "A request is already waiting for review": "もう申請しています。管理者の確かめを待ってください。"
+   },
+   "parts": ["access-request"]
+  }
+ ],
+ "links": ["#hub-login","#my-data"]
+}

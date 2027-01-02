@@ -1,0 +1,12 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "login-alerts",
+  "title": "ログイン通知",
+  "own": true,
+  "needs": [{"part": "alert-target", "why": "覚えの無いログインに、すぐ気付けるようにします。"}],
+  "body": [
+    {"type": "row", "body": [{"type": "link", "label": "端末とログイン", "go": "hub-login"}, {"type": "link", "label": "外のアカウントとの連携", "go": "linked-accounts"}]},
+    {"type": "part", "part": "alert-target"}
+  ]
+}

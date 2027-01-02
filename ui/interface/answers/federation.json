@@ -1,0 +1,179 @@
+{
+  "federation.get": {
+    "level": "read",
+    "about": "連携しているアカウント",
+    "output": {
+      "federationId": "text?",
+      "subjectId": "text",
+      "primaryUserId": "text",
+      "revision": "integer",
+      "members": [
+        {
+          "userId": "text",
+          "displayName": "text?",
+          "joinedVia": "=founder|qr_new_device|qr_existing_account",
+          "joinedAt": "iso",
+          "isPrimary": "flag",
+          "isSelf": "flag",
+          "isFounder": "flag",
+          "passkeyCount": "integer"
+        }
+      ]
+    },
+    "errors": ["Unauthorized: missing bearer token", "Internal server error"],
+    "route": "POST /api/federation/describe",
+    "at": "native/src/app/federation_http.cpp",
+    "find": "op == \"describe\""
+  },
+  "federation.set-primary": {
+    "level": "human",
+    "about": "主のアカウントを替える。サービスに出る名前と役割が変わる",
+    "input": {"userId": "text", "expectedRevision": "integer"},
+    "output": {
+      "federationId": "text?",
+      "subjectId": "text",
+      "primaryUserId": "text",
+      "revision": "integer",
+      "members": [
+        {
+          "userId": "text",
+          "displayName": "text?",
+          "joinedVia": "=founder|qr_new_device|qr_existing_account",
+          "joinedAt": "iso",
+          "isPrimary": "flag",
+          "isSelf": "flag",
+          "isFounder": "flag",
+          "passkeyCount": "integer"
+        }
+      ]
+    },
+    "errors": [
+      "Unauthorized: missing bearer token",
+      "Internal server error",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "userId and expectedRevision are required",
+      "This account is not federated",
+      "The federation changed; reload and try again",
+      "The account is not part of this federation",
+      "Only the current primary account can choose the primary",
+      "That account is already the primary"
+    ],
+    "route": "POST /api/federation/set-primary",
+    "at": "native/src/app/federation_http.cpp",
+    "find": "op == \"set-primary\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`federation.set_primary` の証明)。"
+  },
+  "federation.remove": {
+    "level": "human",
+    "about": "アカウントを連携から外す。自分を渡すと、自分が抜ける",
+    "input": {"userId": "text", "expectedRevision": "integer"},
+    "output": {
+      "federationId": "text?",
+      "subjectId": "text",
+      "primaryUserId": "text",
+      "revision": "integer",
+      "members": [
+        {
+          "userId": "text",
+          "displayName": "text?",
+          "joinedVia": "=founder|qr_new_device|qr_existing_account",
+          "joinedAt": "iso",
+          "isPrimary": "flag",
+          "isSelf": "flag",
+          "isFounder": "flag",
+          "passkeyCount": "integer"
+        }
+      ]
+    },
+    "errors": [
+      "Unauthorized: missing bearer token",
+      "Internal server error",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "userId and expectedRevision are required",
+      "This account is not federated",
+      "The federation changed; reload and try again",
+      "The account is not part of this federation",
+      "Only the primary account can remove another account"
+    ],
+    "route": "POST /api/federation/remove",
+    "at": "native/src/app/federation_http.cpp",
+    "find": "op == \"remove\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`federation.remove` の証明)。"
+  },
+  "federation.invite": {
+    "level": "human",
+    "about": "新しい端末で読む QR の中身を出す。10 分で使えなくなる",
+    "output": {"requestId": "text", "expiresIn": "integer", "joinUrl": "text"},
+    "errors": ["Unauthorized: missing bearer token", "Internal server error", "Rate limit exceeded. Please try again later."],
+    "route": "POST /api/federation/invite-create",
+    "at": "native/src/app/federation_http.cpp",
+    "find": "op == \"invite-create\"",
+    "note": "`joinUrl` には 1 回だけの印が入っている。この答えでしか見られない。"
+  },
+  "federation.request": {
+    "level": "read",
+    "about": "自分が迎えている端末の様子",
+    "input": {"requestId": "text"},
+    "output": {
+      "requestId": "text",
+      "state": "=open|claimed|approved|completed|locked",
+      "kind": "=new_device|existing_account?",
+      "device": "text?",
+      "joinerUserId": "text?",
+      "expiresIn": "integer",
+      "joinerServices": [{"kind": "=project|oidc_client", "key": "text", "name": "text"}],
+      "approvalResource": "text"
+    },
+    "errors": [
+      "Unauthorized: missing bearer token",
+      "Internal server error",
+      "requestId is required",
+      "Sign-in transfer not found",
+      "This sign-in transfer has expired. Start again."
+    ],
+    "route": "POST /api/federation/request-describe",
+    "at": "native/src/app/federation_http.cpp",
+    "find": "op == \"request-describe\""
+  },
+  "federation.approve": {
+    "level": "human",
+    "about": "加わる端末に出た 4 桁の番号を照らして、連携に迎える",
+    "input": {"requestId": "text", "code": "text:4"},
+    "output": {
+      "requestId": "text",
+      "state": "=open|claimed|approved|completed|locked",
+      "kind": "=new_device|existing_account?",
+      "device": "text?",
+      "joinerUserId": "text?",
+      "expiresIn": "integer",
+      "joinerServices": [{"kind": "=project|oidc_client", "key": "text", "name": "text"}],
+      "approvalResource": "text"
+    },
+    "errors": [
+      "Unauthorized: missing bearer token",
+      "Internal server error",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "Rate limit exceeded. Please try again later.",
+      "requestId and the 4-digit number shown on the other device are required",
+      "Sign-in transfer not found",
+      "This sign-in transfer has expired. Start again.",
+      "This sign-in transfer cannot be approved now",
+      "The number did not match too many times; start again",
+      "The number does not match the one on the other device",
+      "This account is locked."
+    ],
+    "route": "POST /api/federation/request-approve",
+    "at": "native/src/app/federation_http.cpp",
+    "find": "op == \"request-approve\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`federation.approve` の証明)。"
+  }
+}

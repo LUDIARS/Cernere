@@ -1,0 +1,35 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "my-data",
+  "title": "自分のデータ",
+  "about": "Cernere に登録されている、自分の名前とデータです。",
+  "own": true,
+  "needs": [
+    {"part": "profile-name", "why": "つながるサービスに出る名前を決めます。"},
+    {"part": "profile-form", "why": "自分の紹介を直します。"},
+    {"part": "profile-public", "why": "ほかの人に見せる項目を決めます。"},
+    {"part": "my-service-list", "why": "どのサービスに自分のデータがあるかを確かめます。"},
+    {"part": "face-list", "why": "どの施設に顔認証を許しているかを見て、取り消します。"}
+  ],
+  "body": [
+    {"type": "part", "part": "account-basic"},
+    {"type": "section", "title": "名前", "body": [{"type": "part", "part": "profile-name"}]},
+    {
+      "type": "section",
+      "title": "プロフィール",
+      "body": [{"type": "part", "part": "profile-form"}, {"type": "fold", "title": "ほかの人に見せる項目", "body": [{"type": "part", "part": "profile-public"}]}]
+    },
+    {
+      "type": "section",
+      "title": "データを登録しているサービス",
+      "body": [
+        {"type": "text", "value": "サービスが自分の中だけに持っているデータは、ここには出ません。", "tone": "soft"},
+        {"type": "part", "part": "my-service-list", "on": {"open": {"go": "my-service", "with": {"key": "{$event.key}"}}}},
+        {"type": "link", "label": "データを消して、書き込みを止める", "go": "data-stop"}
+      ]
+    },
+    {"type": "section", "title": "顔認証", "body": [{"type": "part", "part": "face-list"}]},
+    {"type": "link", "label": "テスト用のアカウントを消す", "go": "account-delete"}
+  ]
+}

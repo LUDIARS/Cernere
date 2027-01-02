@@ -1,0 +1,37 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "passkey-list",
+  "title": "パスキーの一覧",
+  "own": true,
+  "reads": {"keys": {"op": "passkeys.list"}},
+  "body": [
+    {
+      "type": "list",
+      "from": "$reads.keys.items",
+      "key": "id",
+      "empty": "パスキーはまだありません。",
+      "title": [{"when": {"path": "nickname", "empty": false}, "value": "{nickname}"}, "名前の無いパスキー"],
+      "badges": [
+        {"value": "同期される", "tone": "good", "when": {"path": "backedUp", "is": true}},
+        {"value": "この端末だけ", "tone": "soft", "when": {"path": "deviceType", "is": "singleDevice"}}
+      ],
+      "lines": ["追加 {createdAt|datetime|or:不明}、最後に使った日 {lastUsedAt|datetime|or:まだ}"],
+      "body": [
+        {
+          "type": "action",
+          "label": "削除する",
+          "op": "passkeys.delete",
+          "input": {"id": "{id}"},
+          "look": "danger",
+          "confirm": "パスキー「{nickname|or:名前の無いパスキー}」({createdAt|datetime} に追加) を消します。このパスキーで入った端末は、ログアウトします。",
+          "done": "削除しました。"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "body": [{"type": "text", "value": "この端末のパスキーの追加は、ブラウザの確かめが要るので、今の画面で行います。", "tone": "soft"}, {"type": "link", "label": "この端末のパスキーを追加する", "screen": "/devices"}]
+    }
+  ]
+}

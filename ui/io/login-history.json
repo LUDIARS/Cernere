@@ -1,0 +1,40 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "login-history",
+ "title": "ログイン履歴",
+ "about": "パスキーでログインするたびに残ります。ログインしたままで開き直した時は残りません。",
+ "address": "#login-history",
+ "menu": true,
+ "own": false,
+ "state": {"before":""},
+ "needs": [{"part":"event-list","why":"いつ、どの端末から入ったかを見て、覚えの無いログインに気付きます。"}],
+ "parts": ["event-list"],
+ "reads": [
+  {
+   "op": "events.list",
+   "level": "read",
+   "about": "アカウントに起きた事。新しい順に 50 件ずつ",
+   "route": "WS /auth security_event.list",
+   "input": {"only":{"type":"string","enum":["login"],"required":false,"from":["{$props.only}"]},"before":{"type":"string","required":false,"from":["{$props.before}"]}},
+   "output": {
+    "events[].createdAt": {"type":"string","text":"ISO 8601 の時刻","required":true},
+    "events[].detail.device": {"type":"string","text":"文字","required":false},
+    "events[].id": {"type":"string","text":"文字","required":true},
+    "events[].ip": {"type":["string","null"],"text":"文字 (空あり)","required":true},
+    "events[].kind": {"type":"string","text":"文字","required":true},
+    "events[].severity": {"type":"string","enum":["normal","high","critical"],"text":"`normal` `high` `critical`","required":true},
+    "more": {"type":"boolean","text":"真偽","required":true}
+   },
+   "empty": ["記録はありません。"],
+   "errors": {
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "only must be login": "絞り込みの値が違います。",
+    "before must be an event id": "続きの場所が正しくありません。初めから読み直してください。"
+   },
+   "parts": ["event-list"]
+  }
+ ],
+ "acts": [],
+ "links": ["#devices","#login-history"]
+}
