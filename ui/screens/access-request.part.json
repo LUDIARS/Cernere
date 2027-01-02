@@ -1,0 +1,38 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "access-request",
+  "title": "利用の許可の様子と、申請する所",
+  "own": true,
+  "reads": {"mine": {"op": "access.status"}},
+  "body": [
+    {"type": "text", "value": "利用が許可されています。", "tone": "good", "when": {"path": "$reads.mine.status", "is": "active"}},
+    {"type": "text", "value": "このアカウントは止められています。覚えが無ければ、運用している人に連絡してください。", "tone": "bad", "when": {"path": "$reads.mine.status", "is": "locked"}},
+    {
+      "type": "section",
+      "title": "管理者の許可を待っています",
+      "body": [
+        {
+          "type": "detail",
+          "rows": [{"label": "申請した日", "value": "{$reads.mine.request.createdAt|datetime}"}, {"label": "書いた目的", "value": "{$reads.mine.request.purpose}"}]
+        },
+        {"type": "action", "label": "申請を取り下げる", "op": "access.withdraw", "done": "取り下げました。"}
+      ],
+      "when": [{"path": "$reads.mine.status", "is": "pending"}, {"path": "$reads.mine.request.state", "is": "open"}]
+    },
+    {
+      "type": "section",
+      "title": "利用を申請する",
+      "body": [
+        {"type": "text", "value": "許可されるまでは、自分のプロフィールと、端末とログインだけが使えます。", "tone": "soft"},
+        {"type": "text", "value": "前の申請は、許可されませんでした。", "tone": "warn", "when": {"path": "$reads.mine.request.state", "is": "rejected"}},
+        {
+          "type": "form",
+          "fields": [{"name": "purpose", "label": "使いたいサービスと目的", "input": "textarea", "required": true, "max": 500, "hint": "例: ○○ の授業で使うため。担当は △△"}],
+          "submit": {"label": "利用を申請する", "op": "access.apply", "look": "main", "confirm": "管理者に、次の内容で申請します。\n{$input.purpose}", "done": "申請しました。管理者が確かめるまで待ってください。"}
+        }
+      ],
+      "when": [{"path": "$reads.mine.status", "is": "pending"}, {"path": "$reads.mine.request.state", "not": "open"}]
+    }
+  ]
+}

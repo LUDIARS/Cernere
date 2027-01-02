@@ -1,0 +1,28 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "permission-list",
+  "title": "権限を確かめたサービスの一覧",
+  "emits": {"open": ["kind", "key"]},
+  "reads": {"list": {"op": "permissions.list"}},
+  "body": [
+    {
+      "type": "list",
+      "from": "$reads.list",
+      "key": "subjectKey",
+      "sort": [{"by": "serviceName"}],
+      "empty": "権限を確かめたサービスはまだありません。",
+      "title": "{serviceName}",
+      "badges": [
+        {"value": "止めています", "tone": "soft", "when": {"path": "revokedAt", "empty": false}},
+        {"value": "確かめ直しが要る", "tone": "warn", "when": [{"path": "revokedAt", "empty": true}, {"path": "satisfied", "is": false}]},
+        {"value": "使っています", "tone": "good", "when": [{"path": "revokedAt", "empty": true}, {"path": "satisfied", "is": true}]}
+      ],
+      "lines": [
+        {"value": "{decidedAt|datetime} に確かめました", "when": {"path": "decidedAt", "empty": false}},
+        {"value": "{revokedAt|datetime} に止めました", "when": {"path": "revokedAt", "empty": false}}
+      ],
+      "body": [{"type": "link", "label": "権限を見る・直す", "emit": {"event": "open", "with": {"kind": "{subjectKind}", "key": "{subjectKey}"}}}]
+    }
+  ]
+}

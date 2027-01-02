@@ -1,0 +1,21 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "pairing-start",
+  "title": "別の端末を追加する QR を出す所",
+  "own": true,
+  "emits": {"made": ["id"]},
+  "body": [
+    {"type": "text", "value": "追加したい端末のカメラで読みます。QR は 3 分で使えなくなります。ほかの人に見せたり、写真を送ったりしないでください。", "tone": "soft"},
+    {
+      "type": "action",
+      "label": "QR を出す",
+      "op": "pairing.create",
+      "look": "main",
+      "confirm": "読んだ端末に、このアカウントのパスキーを作れる QR を出します。まわりにほかの人がいないか、確かめてください。",
+      "done": "QR を出しました。追加する端末で読んでください。",
+      "show": [{"type": "custom", "draw": "qr", "with": {"text": "{$result.url}"}}],
+      "emit": {"event": "made", "with": {"id": "{$result.pairingId}"}}
+    }
+  ]
+}

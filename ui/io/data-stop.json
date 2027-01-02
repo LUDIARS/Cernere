@@ -1,0 +1,134 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "data-stop",
+ "title": "データの停止",
+ "about": "登録したデータを消して、これからの書き込みも止めます。",
+ "address": "#data-stop",
+ "menu": false,
+ "own": true,
+ "state": {},
+ "needs": [{"part":"core-data-stop","why":"Cernere に書いた自分の紹介を消します。"},{"part":"module-stop-list","why":"サービスに渡したデータを、要る分だけ残して消します。"}],
+ "parts": ["core-data-stop","module-stop-list"],
+ "reads": [
+  {
+   "op": "data.stops",
+   "level": "read",
+   "about": "自分が止めたデータの一覧",
+   "route": "WS /auth profile.list_optouts",
+   "input": {},
+   "output": {"[].categoryKey":{"type":"string","text":"文字","required":true},"[].optedOutAt":{"type":"string","text":"ISO 8601 の時刻","required":true},"[].serviceId":{"type":"string","text":"文字","required":true}},
+   "empty": ["止めていません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。"
+   },
+   "note": "ログインしているアカウントの分だけを返す。アカウントを連携している人の、サービスの分の記録は主の番号で残るので、ここに出ない事がある。",
+   "parts": ["core-data-stop"]
+  },
+  {
+   "op": "data.modules",
+   "level": "read",
+   "about": "サービスに登録したデータのまとまりと、止めているか",
+   "route": "WS /auth managed_project.my_modules",
+   "planned": {
+    "route": "WS /auth managed_project.my_modules",
+    "why": "今の口は、項目を名前の組で返す。宣言の一覧が回せるのは並びだけなので、並びで返す口が要る。今は画面の側で並べ直している (`managed_project.my_data_all` と `profile.list_optouts` を合わせている、`screen_account.cpp`)。"
+   },
+   "input": {},
+   "output": {
+    "modules[].filled": {"type":"integer","text":"整数","required":true},
+    "modules[].id": {"type":"string","text":"文字","required":true},
+    "modules[].labels": {"type":"array","text":"文字の並び","required":true},
+    "modules[].moduleKey": {"type":"string","text":"文字","required":true},
+    "modules[].projectKey": {"type":"string","text":"文字","required":true},
+    "modules[].projectName": {"type":"string","text":"文字","required":true},
+    "modules[].stoppedAt": {"type":["string","null"],"text":"ISO 8601 の時刻 (空あり)","required":true}
+   },
+   "empty": ["サービスに登録したデータはありません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "This account is locked.": "このアカウントは止められています。運用している人に連絡してください。",
+    "This account left its federation while the federation still uses its number. Rejoin or close the federation.": "連携から抜けたアカウントの番号を、連携がまだ使っています。もう一度連携するか、連携を終えてください。"
+   },
+   "note": "`id` は `<projectKey>:<moduleKey>`。止めた記録は、連携の主の番号で調べる。",
+   "parts": ["module-stop-list"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "data.allow-core",
+   "level": "human",
+   "about": "Cernere のプロフィールを、また入れられるようにする",
+   "route": "WS /auth profile.remove_optout",
+   "input": {"serviceId":{"type":"string","enum":["core"],"required":true,"from":["core"]},"categoryKey":{"type":"string","enum":["personality"],"required":true,"from":["personality"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "serviceId is required": "止めるデータが選ばれていません。",
+    "categoryKey is required": "止めるデータが選ばれていません。"
+   },
+   "parts": ["core-data-stop"]
+  },
+  {
+   "op": "data.stop-core",
+   "level": "human",
+   "about": "Cernere のプロフィールを消して、止めた事にする",
+   "route": "WS /auth profile.optout",
+   "input": {"serviceId":{"type":"string","enum":["core"],"required":true,"from":["core"]},"categoryKey":{"type":"string","enum":["personality"],"required":true,"from":["personality"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "serviceId is required": "止めるデータが選ばれていません。",
+    "categoryKey is required": "止めるデータが選ばれていません。"
+   },
+   "note": "止めた後も、本人は自分の画面から書ける。サービスには渡らない。",
+   "parts": ["core-data-stop"]
+  },
+  {
+   "op": "data.stop-module",
+   "level": "human",
+   "about": "サービスに登録したデータのまとまりを消して、これからの書き込みも止める",
+   "route": "WS /auth managed_project.optout",
+   "input": {"projectKey":{"type":"string","required":true,"from":["{projectKey}"]},"moduleKey":{"type":"string","required":true,"from":["{moduleKey}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "projectKey is required": "サービスが選ばれていません。",
+    "moduleKey is required": "データのまとまりが選ばれていません。",
+    "This account is locked.": "このアカウントは止められています。運用している人に連絡してください。",
+    "This account left its federation while the federation still uses its number. Rejoin or close the federation.": "連携から抜けたアカウントの番号を、連携がまだ使っています。もう一度連携するか、連携を終えてください。"
+   },
+   "parts": ["module-stop-list"]
+  },
+  {
+   "op": "data.allow-module",
+   "level": "human",
+   "about": "止めたデータのまとまりに、また書けるようにする。消したデータは戻らない",
+   "route": "WS /auth managed_project.remove_optout",
+   "input": {"projectKey":{"type":"string","required":true,"from":["{projectKey}"]},"moduleKey":{"type":"string","required":true,"from":["{moduleKey}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "projectKey is required": "サービスが選ばれていません。",
+    "moduleKey is required": "データのまとまりが選ばれていません。",
+    "This account is locked.": "このアカウントは止められています。運用している人に連絡してください。",
+    "This account left its federation while the federation still uses its number. Rejoin or close the federation.": "連携から抜けたアカウントの番号を、連携がまだ使っています。もう一度連携するか、連携を終えてください。"
+   },
+   "parts": ["module-stop-list"]
+  }
+ ],
+ "links": ["#data-stop","#permissions"]
+}

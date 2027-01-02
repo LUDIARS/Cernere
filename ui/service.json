@@ -1,0 +1,7 @@
+{
+  "service": "cernere",
+  "code": "Cr",
+  "name": "Cernere",
+  "backend": "C++",
+  "contract": "cr-front/1"
+}

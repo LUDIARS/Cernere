@@ -1,0 +1,38 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "service-view",
+  "title": "サービス 1 つの登録の中身",
+  "props": {"key": {"type": "text"}},
+  "reads": {"one": {"op": "services.get", "input": {"key": "{$props.key}"}}, "live": {"op": "services.connections", "input": {"projectKey": "{$props.key}"}}},
+  "body": [
+    {"type": "text", "value": "このサービスは止まっています。また動かすには、同じキーで登録し直します。", "tone": "warn", "when": {"path": "$reads.one.isActive", "is": false}},
+    {
+      "type": "detail",
+      "rows": [
+        {"label": "名前", "value": "{$reads.one.name}"},
+        {"label": "説明", "value": "{$reads.one.description}"},
+        {"label": "キー", "value": "{$reads.one.key}"},
+        {"label": "つなぐ番号 (Client ID)", "value": "{$reads.one.clientId}"},
+        {"label": "つながり", "value": "{$reads.live.connectionCount} 本"},
+        {"label": "最後につながった日", "value": "{$reads.live.lastConnectedAt|datetime|or:なし}"},
+        {"label": "登録した日", "value": "{$reads.one.createdAt|datetime}"},
+        {"label": "直した日", "value": "{$reads.one.updatedAt|datetime}"}
+      ]
+    },
+    {
+      "type": "fold",
+      "title": "いまのつながり",
+      "body": [
+        {
+          "type": "list",
+          "from": "$reads.live.connections",
+          "key": "connectionId",
+          "empty": "いまはつながっていません。",
+          "title": "{connectedAt|datetime} から",
+          "lines": ["つながりの番号 {connectionId}"]
+        }
+      ]
+    }
+  ]
+}

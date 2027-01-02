@@ -1,0 +1,40 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "device-list",
+  "title": "ログインを保っている端末の一覧",
+  "own": true,
+  "reads": {"all": {"op": "devices.list"}},
+  "words": {"client": {"browser": "ブラウザ", "native": "アプリ", "app": "アプリ"}},
+  "body": [
+    {"type": "text", "value": "この Cernere では、端末のログインを保つ設定を切っています。", "tone": "warn", "when": {"path": "$reads.all.enabled", "is": false}},
+    {
+      "type": "list",
+      "from": "$reads.all.devices",
+      "key": "deviceId",
+      "sort": [{"by": "lastUsedAt", "down": true}],
+      "empty": "ログインを保っている端末はありません。",
+      "title": "{clientKind|words:client}",
+      "badges": [{"value": "この端末", "tone": "accent", "when": {"path": "deviceId", "is": "{$reads.all.currentDeviceId}"}}],
+      "lines": ["登録 {createdAt|datetime}、最後に使った日 {lastUsedAt|datetime}", "期限 {expiresAt|datetime}"],
+      "body": [
+        {
+          "type": "action",
+          "label": "ログアウトさせる",
+          "op": "devices.revoke",
+          "input": {"deviceId": "{deviceId}"},
+          "confirm": "{createdAt|datetime} に登録した{clientKind|words:client}を、ログアウトさせます。パスキーは消えません。",
+          "done": "ログアウトさせました。"
+        }
+      ]
+    },
+    {
+      "type": "action",
+      "label": "すべての端末からログアウトする",
+      "op": "devices.revoke-all",
+      "look": "danger",
+      "confirm": "いま使っている端末も含めて、全部の端末をログアウトさせます。パスキーは消えません。",
+      "done": "全部の端末をログアウトさせました。もう一度ログインしてください。"
+    }
+  ]
+}

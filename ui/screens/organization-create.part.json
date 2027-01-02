@@ -1,0 +1,32 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "organization-create",
+  "title": "組織を作る所",
+  "own": true,
+  "emits": {"made": ["id"]},
+  "body": [
+    {
+      "type": "fold",
+      "title": "組織を作る (管理者)",
+      "body": [
+        {
+          "type": "form",
+          "fields": [
+            {"name": "name", "label": "名前", "input": "text", "required": true, "max": 200},
+            {"name": "slug", "label": "短い名前", "input": "text", "required": true, "max": 100, "hint": "英数字と -。後から変えられません。"},
+            {"name": "description", "label": "説明", "input": "text", "max": 1000}
+          ],
+          "submit": {
+            "label": "作る",
+            "op": "organizations.create",
+            "look": "main",
+            "confirm": "組織「{$input.name}」({$input.slug}) を作ります。作った人がオーナーになります。",
+            "done": "作りました。",
+            "emit": {"event": "made", "with": {"id": "{$result.id}"}}
+          }
+        }
+      ]
+    }
+  ]
+}

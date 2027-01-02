@@ -1,0 +1,55 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "oidc-clients",
+ "title": "OIDC クライアント",
+ "about": "Cernere のログインを使う、外のサービスです。",
+ "address": "#oidc-clients",
+ "menu": false,
+ "own": false,
+ "state": {},
+ "needs": [{"part":"oidc-client-list","why":"どのサービスが Cernere でログインしているかを見ます。"},{"part":"oidc-key-state","why":"署名の鍵が足りているかを確かめます。"}],
+ "parts": ["oidc-client-list","oidc-key-state"],
+ "reads": [
+  {
+   "op": "oidc.list",
+   "level": "read",
+   "about": "Cernere のログインを使う、外のサービス (OIDC クライアント) の一覧",
+   "route": "WS /auth oidc_client.list",
+   "input": {},
+   "output": {
+    "[].clientId": {"type":"string","text":"文字","required":true},
+    "[].isActive": {"type":"boolean","text":"真偽","required":true},
+    "[].lastUsedAt": {"type":["string","null"],"text":"ISO 8601 の時刻 (空あり)","required":true},
+    "[].mcpOnly": {"type":"boolean","text":"真偽","required":true},
+    "[].name": {"type":"string","text":"文字","required":true},
+    "[].scopes": {"type":"array","text":"文字の並び","required":true}
+   },
+   "empty": ["登録した物はまだありません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "System admin required": "管理者だけが使えます。"
+   },
+   "parts": ["oidc-client-list"]
+  },
+  {
+   "op": "oidc-keys.status",
+   "level": "read",
+   "about": "ログインの証明に署名する鍵の名前。鍵そのものは返さない",
+   "route": "WS /auth oidc_keys.status",
+   "input": {},
+   "output": {"enabled":{"type":"boolean","text":"真偽","required":true},"keys[].current":{"type":"boolean","text":"真偽","required":true},"keys[].kid":{"type":"string","text":"文字","required":true}},
+   "empty": ["鍵はありません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "System admin required": "管理者だけが使えます。"
+   },
+   "parts": ["oidc-key-state"]
+  }
+ ],
+ "acts": [],
+ "links": ["#hub-admin","#oidc-client","#oidc-client-new"]
+}

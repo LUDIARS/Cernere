@@ -1,0 +1,39 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "core-data-stop",
+  "title": "Cernere のプロフィールを消して止める所",
+  "own": true,
+  "reads": {"stops": {"op": "data.stops"}},
+  "body": [
+    {"type": "detail", "rows": [{"label": "中身", "value": "役割、自己紹介、得意分野、趣味"}]},
+    {
+      "type": "list",
+      "from": "$reads.stops",
+      "key": "categoryKey",
+      "where": [{"path": "serviceId", "is": "core"}, {"path": "categoryKey", "is": "personality"}],
+      "empty": "止めていません。",
+      "title": "止めています",
+      "lines": ["{optedOutAt|datetime} から"],
+      "body": [
+        {
+          "type": "action",
+          "label": "また入れられるようにする",
+          "op": "data.allow-core",
+          "input": {"serviceId": "core", "categoryKey": "personality"},
+          "confirm": "プロフィールを、また入れられるようにします。消したデータは戻りません。",
+          "done": "入れられるようにしました。"
+        }
+      ]
+    },
+    {
+      "type": "action",
+      "label": "消して止める",
+      "op": "data.stop-core",
+      "input": {"serviceId": "core", "categoryKey": "personality"},
+      "look": "danger",
+      "confirm": "役割、自己紹介、得意分野、趣味を消し、サービスに渡すのも止めます。消したデータは戻りません。",
+      "done": "消して、止めました。"
+    }
+  ]
+}

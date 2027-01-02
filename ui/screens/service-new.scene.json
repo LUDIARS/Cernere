@@ -1,0 +1,14 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "service-new",
+  "title": "サービスを登録する",
+  "about": "登録すると、つなぐための鍵が 1 回だけ出ます。",
+  "own": true,
+  "needs": [{"part": "service-register", "why": "新しいサービスを、すぐにつなげるようにします。"}, {"part": "service-register-text", "why": "ひな形から、データの項目まで決めて登録します。"}],
+  "body": [
+    {"type": "link", "label": "サービスの一覧", "go": "services"},
+    {"type": "section", "title": "名前とキーで登録する", "body": [{"type": "part", "part": "service-register"}]},
+    {"type": "fold", "title": "ひな形か JSON で登録する", "body": [{"type": "part", "part": "service-register-text"}]}
+  ]
+}

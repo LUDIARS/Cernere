@@ -1,0 +1,78 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "recovery-qr",
+ "title": "リカバリー QR",
+ "about": "端末を全部なくした時に備えます。",
+ "address": "#recovery-qr",
+ "menu": false,
+ "own": true,
+ "state": {},
+ "needs": [{"part":"recovery-pending","why":"覚えの無い回復に気付いて、止めます。"},{"part":"recovery-code-issue","why":"端末をなくす前に、取り戻すための QR を作ります。"}],
+ "parts": ["recovery-code-issue","recovery-pending"],
+ "reads": [
+  {
+   "op": "recovery-code.status",
+   "level": "read",
+   "about": "リカバリー QR があるか、始まっている回復があるか",
+   "route": "POST /api/auth/passkey/recovery-code-status",
+   "input": {},
+   "output": {
+    "hasActiveCode": {"type":"boolean","text":"真偽","required":true},
+    "pendingRecovery": {"type":["object","null"],"text":"組 (空あり)","required":true},
+    "pendingRecovery.createdAt": {"type":"string","text":"ISO 8601 の時刻","required":false},
+    "pendingRecovery.device": {"type":["string","null"],"text":"文字 (空あり)","required":false},
+    "pendingRecovery.eligibleAt": {"type":"string","text":"ISO 8601 の時刻","required":false},
+    "pendingRecovery.requestId": {"type":"string","text":"文字","required":false}
+   },
+   "empty": [],
+   "errors": {"Unauthorized: missing bearer token":"ログインが要ります。","Internal server error":"Cernere の中で失敗しました。少し待ってから、もう一度試してください。","Invalid user access token":"ログインの期限が切れました。もう一度ログインしてください。"},
+   "parts": ["recovery-code-issue","recovery-pending"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "recovery-code.cancel",
+   "level": "human",
+   "about": "始まっている回復を取り消す。使われた QR も使えなくなる",
+   "route": "POST /api/auth/passkey/recovery-request-cancel",
+   "input": {"requestId":{"type":"string","required":true,"from":["{$reads.code.pendingRecovery.requestId}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "Unauthorized: missing bearer token": "ログインが要ります。",
+    "Internal server error": "Cernere の中で失敗しました。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "requestId is required": "QR を出し直してください。",
+    "No recovery is pending": "始まっている回復はありません。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`recovery_request.cancel` の証明)。",
+   "parts": ["recovery-pending"]
+  },
+  {
+   "op": "recovery-code.issue",
+   "level": "human",
+   "about": "リカバリー QR を作る。前の QR と、始まっている回復は使えなくなる",
+   "route": "POST /api/auth/passkey/recovery-code-issue",
+   "input": {},
+   "confirm": true,
+   "output": {"code":{"type":"string","text":"文字","required":true},"issuedAt":{"type":"string","text":"ISO 8601 の時刻","required":true}},
+   "errors": {
+    "Unauthorized: missing bearer token": "ログインが要ります。",
+    "Internal server error": "Cernere の中で失敗しました。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "A recovery code already exists; reissue it from your profile": "リカバリー QR は、もう作ってあります。読み直してから、作り直してください。",
+    "Recovery code is invalid or can no longer be used": "リカバリー QR を作れません。管理者のアカウントでは使えません。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`recovery_code.issue` の証明)。 作ってすぐの人 (`canIssueWithoutProof`) には証明を求めない。`code` は、この答えでしか見られない。管理者のアカウントは作れない。",
+   "parts": ["recovery-code-issue"]
+  }
+ ],
+ "links": ["#hub-login"]
+}

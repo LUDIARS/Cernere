@@ -1,0 +1,129 @@
+{
+  "data.services": {
+    "level": "read",
+    "about": "自分のデータの欄を持つサービスと、入っている項目の数",
+    "output": [
+      {
+        "key": "text",
+        "name": "text",
+        "description": "text",
+        "isActive": "flag",
+        "totalColumns": "integer",
+        "filledColumns": "integer",
+        "inUse": "flag",
+        "connectionCount": "integer",
+        "lastConnectedAt": "iso?",
+        "frontendUrl": "text?"
+      }
+    ],
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "This account is locked.",
+      "This account left its federation while the federation still uses its number. Rejoin or close the federation."
+    ],
+    "route": "WS /auth managed_project.overview",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"my_data\", \"my_data_all\", \"overview\""
+  },
+  "data.stops": {
+    "level": "read",
+    "about": "自分が止めたデータの一覧",
+    "output": [{"serviceId": "text", "categoryKey": "text", "optedOutAt": "iso"}],
+    "errors": ["This account is waiting for approval. Request access from Cernere.", "Rate limit exceeded. Please try again later.", "Command failed"],
+    "route": "WS /auth profile.list_optouts",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"profile\", \"list_optouts\"",
+    "note": "ログインしているアカウントの分だけを返す。アカウントを連携している人の、サービスの分の記録は主の番号で残るので、ここに出ない事がある。"
+  },
+  "data.stop-core": {
+    "level": "human",
+    "about": "Cernere のプロフィールを消して、止めた事にする",
+    "input": {"serviceId": "=core", "categoryKey": "=personality"},
+    "output": {"ok": "flag"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "serviceId is required",
+      "categoryKey is required"
+    ],
+    "route": "WS /auth profile.optout",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"profile\", \"optout\"",
+    "note": "止めた後も、本人は自分の画面から書ける。サービスには渡らない。"
+  },
+  "data.allow-core": {
+    "level": "human",
+    "about": "Cernere のプロフィールを、また入れられるようにする",
+    "input": {"serviceId": "=core", "categoryKey": "=personality"},
+    "output": {"ok": "flag"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "serviceId is required",
+      "categoryKey is required"
+    ],
+    "route": "WS /auth profile.remove_optout",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"profile\", \"remove_optout\""
+  },
+  "data.stop-module": {
+    "level": "human",
+    "about": "サービスに登録したデータのまとまりを消して、これからの書き込みも止める",
+    "input": {"projectKey": "text", "moduleKey": "text"},
+    "output": {"projectKey": "text", "moduleKey": "text", "message": "text", "deletedColumns?": ["text"]},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "projectKey is required",
+      "moduleKey is required",
+      "This account is locked.",
+      "This account left its federation while the federation still uses its number. Rejoin or close the federation."
+    ],
+    "route": "WS /auth managed_project.optout",
+    "at": "native/src/app/consent_flow.cpp",
+    "find": "\"list_optouts\", \"optout\", \"remove_optout\""
+  },
+  "data.allow-module": {
+    "level": "human",
+    "about": "止めたデータのまとまりに、また書けるようにする。消したデータは戻らない",
+    "input": {"projectKey": "text", "moduleKey": "text"},
+    "output": {"projectKey": "text", "moduleKey": "text", "message": "text"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "projectKey is required",
+      "moduleKey is required",
+      "This account is locked.",
+      "This account left its federation while the federation still uses its number. Rejoin or close the federation."
+    ],
+    "route": "WS /auth managed_project.remove_optout",
+    "at": "native/src/app/consent_flow.cpp",
+    "find": "\"list_optouts\", \"optout\", \"remove_optout\""
+  },
+  "faces.list": {
+    "level": "read",
+    "about": "顔認証に同意した施設",
+    "output": {"items": [{"consentId": "text", "policyVersion": "text", "at": "iso", "facilityId": "text", "reconsentRequired": "flag"}]},
+    "errors": ["Unauthorized: missing bearer token", "Internal server error", "Invalid face consent request"],
+    "route": "GET /api/identity/face-consent/status",
+    "at": "native/src/app/http_routes.cpp",
+    "find": "/api/identity/face-consent/status",
+    "note": "施設の名前は返らない。"
+  },
+  "faces.revoke": {
+    "level": "human",
+    "about": "施設での顔認証の同意を取り消す。施設の端末にある顔のデータも消える",
+    "input": {"facilityId": "text"},
+    "output": {"ok": "flag", "revoked": "integer", "facilities": ["text"]},
+    "errors": ["Unauthorized: missing bearer token", "Internal server error", "Invalid face consent request"],
+    "route": "DELETE /api/identity/face-consent?facilityId=",
+    "at": "native/src/app/http_routes.cpp",
+    "find": "/api/identity/face-consent"
+  }
+}

@@ -1,0 +1,214 @@
+{
+  "kiosks.list": {
+    "level": "read",
+    "about": "会場の受付の機械の一覧",
+    "output": {
+      "kiosks": [
+        {
+          "lanId": "text",
+          "placeId": "text",
+          "publicKeyPem": "text",
+          "lanUrl": "text",
+          "label": "text?",
+          "status": "=active|revoked",
+          "createdAt": "iso",
+          "updatedAt": "iso",
+          "revokedAt": "iso?"
+        }
+      ]
+    },
+    "errors": ["Missing bearer token", "Internal server error", "Admin role is required", "Rate limit exceeded. Please try again later."],
+    "route": "GET /api/admin/onsite-kiosks",
+    "at": "native/src/app/http_routes.cpp",
+    "find": "/api/admin/onsite-kiosks"
+  },
+  "kiosks.revoke": {
+    "level": "human",
+    "about": "受付の機械を使えなくする。同じ名前では登録し直せない",
+    "input": {"id": "text:128"},
+    "output": {
+      "kiosk": {
+        "lanId": "text",
+        "placeId": "text",
+        "publicKeyPem": "text",
+        "lanUrl": "text",
+        "label": "text?",
+        "status": "=active|revoked",
+        "createdAt": "iso",
+        "updatedAt": "iso",
+        "revokedAt": "iso?"
+      }
+    },
+    "errors": ["Missing bearer token", "Internal server error", "Admin role is required", "Invalid lanId", "Onsite kiosk not found", "Rate limit exceeded. Please try again later."],
+    "route": "POST /api/admin/onsite-kiosks/:id/revoke",
+    "at": "native/src/app/http_routes.cpp",
+    "find": "kiosk/revoke/"
+  },
+  "workload.grant": {
+    "level": "human",
+    "about": "拠点に、別の拠点でしてよい事を 1 つ許す",
+    "input": {"subject": "text:128", "audience": "text:128", "action": "text:128", "resource": "text:256"},
+    "output": {"id": "text"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Invalid workload grant",
+      "System admin required",
+      "Workload management unavailable"
+    ],
+    "route": "WS /auth workload_authority.grant",
+    "at": "native/src/app/workload.cpp",
+    "find": "admin(\"grant\"",
+    "note": "本物の口は `keys` (読んでよい秘密情報の名前) も受ける。許しの番号は、この答えでしか見られない。同じ許しがもうあると、`Workload management unavailable` になる。"
+  },
+  "workload.revoke-principal": {
+    "level": "human",
+    "about": "拠点の登録を失効させる。元に戻せない",
+    "input": {"id": "text:128"},
+    "output": {"revoked": "flag"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Invalid revocation request",
+      "System admin required",
+      "Workload management unavailable"
+    ],
+    "route": "WS /auth workload_authority.revoke_principal",
+    "at": "native/src/app/workload.cpp",
+    "find": "\"revoke_principal\"",
+    "note": "無い番号を渡しても、失効した事になる。"
+  },
+  "workload.revoke-key": {
+    "level": "human",
+    "about": "拠点の公開の鍵を失効させる。元に戻せない",
+    "input": {"id": "text:128"},
+    "output": {"revoked": "flag"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Invalid revocation request",
+      "System admin required",
+      "Workload management unavailable"
+    ],
+    "route": "WS /auth workload_authority.revoke_key",
+    "at": "native/src/app/workload.cpp",
+    "find": "\"revoke_key\"",
+    "note": "無い番号を渡しても、失効した事になる。"
+  },
+  "workload.revoke-grant": {
+    "level": "human",
+    "about": "許した事を失効させる。元に戻せない",
+    "input": {"id": "text:128"},
+    "output": {"revoked": "flag"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Invalid revocation request",
+      "System admin required",
+      "Workload management unavailable"
+    ],
+    "route": "WS /auth workload_authority.revoke_grant",
+    "at": "native/src/app/workload.cpp",
+    "find": "\"revoke_grant\"",
+    "note": "無い番号を渡しても、失効した事になる。"
+  },
+  "discord.get": {
+    "level": "read",
+    "about": "Discord Bot の設定。トークンは返さない",
+    "output": {
+      "enabled": "flag",
+      "applicationId": "text?",
+      "publicKeyHex": "text?",
+      "hasBotToken": "flag",
+      "botTokenUnreadable": "flag",
+      "guildId": "text?",
+      "organizationId": "text?",
+      "adminChannelId": "text?",
+      "approvalWindowDays": "integer",
+      "ready": "flag",
+      "interactionsEndpointUrl": "text",
+      "updatedAt": "iso?"
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "System admin required",
+      "Discord Bot の設定を読み書きできませんでした。"
+    ],
+    "route": "WS /auth discord_bot.get",
+    "at": "native/src/app/vob_settings.cpp",
+    "find": "admin(\"get\""
+  },
+  "discord.update": {
+    "level": "human",
+    "about": "Discord Bot の設定を、渡した物で置き換える。トークンだけは、渡さなければ残る",
+    "input": {
+      "enabled": "flag",
+      "applicationId": "text:128?",
+      "publicKeyHex": "text:128?",
+      "guildId": "text:128?",
+      "organizationId": "text:128?",
+      "adminChannelId": "text:128?",
+      "approvalWindowDays": "integer"
+    },
+    "output": {
+      "enabled": "flag",
+      "applicationId": "text?",
+      "publicKeyHex": "text?",
+      "hasBotToken": "flag",
+      "botTokenUnreadable": "flag",
+      "guildId": "text?",
+      "organizationId": "text?",
+      "adminChannelId": "text?",
+      "approvalWindowDays": "integer",
+      "ready": "flag",
+      "interactionsEndpointUrl": "text",
+      "updatedAt": "iso?"
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "System admin required",
+      "Discord Bot の設定を読み書きできませんでした。",
+      "Application ID の形式が正しくありません",
+      "Public Key の形式が正しくありません",
+      "サーバー ID の形式が正しくありません",
+      "組織 ID の形式が正しくありません",
+      "管理者チャンネル ID の形式が正しくありません",
+      "Too big: expected number to be <=90",
+      "Too small: expected number to be >=0",
+      "有効にするには Application ID・Public Key・Bot トークン・サーバー ID・組織 ID が必要です"
+    ],
+    "route": "WS /auth discord_bot.update",
+    "at": "native/src/app/vob_settings.cpp",
+    "find": "admin(\"update\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`discord_bot.update` の証明)。 本物の口は `botToken` も受ける。宣言には、トークンを入れる欄を作らない。"
+  },
+  "discord.register-commands": {
+    "level": "human",
+    "about": "Discord のサーバーに、登録リンクを返すコマンドを入れる",
+    "output": {"registered": ["text"]},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "System admin required",
+      "Discord Bot の設定を読み書きできませんでした。",
+      "先に Application ID・Bot トークン・サーバー ID を保存してください"
+    ],
+    "route": "WS /auth discord_bot.register_commands",
+    "at": "native/src/app/vob_settings.cpp",
+    "find": "admin(\"register_commands\"",
+    "note": "Discord が断ると、`Discord command registration failed (<番号>)` と返る。"
+  }
+}

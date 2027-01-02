@@ -1,0 +1,21 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "my-service",
+  "title": "サービスに登録したデータ",
+  "about": "Cernere を通して登録した分です。直す時は、そのサービスの画面か「サービスの権限」を使います。",
+  "needs": [{"part": "my-service-values", "why": "何が登録されているかを、項目ごとに読みます。"}],
+  "state": {"key": ""},
+  "body": [
+    {
+      "type": "row",
+      "body": [
+        {"type": "link", "label": "自分のデータへ戻る", "go": "my-data"},
+        {"type": "link", "label": "サービスの権限", "go": "permissions"},
+        {"type": "link", "label": "データを消して止める", "go": "data-stop"}
+      ]
+    },
+    {"type": "text", "value": "一覧から選んでください。", "tone": "soft", "when": {"path": "$state.key", "empty": true}},
+    {"type": "part", "when": {"path": "$state.key", "empty": false}, "part": "my-service-values", "with": {"key": "{$state.key}"}}
+  ]
+}

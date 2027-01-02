@@ -1,0 +1,32 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "test-account-delete",
+  "title": "テスト用のアカウントを消す所",
+  "own": true,
+  "reads": {"test": {"op": "account.test-deletion"}, "me": {"op": "me.get"}},
+  "body": [
+    {"type": "text", "value": "この環境では、アカウントを消す操作は使えません。", "tone": "soft", "when": {"path": "$reads.test.enabled", "is": false}},
+    {
+      "type": "section",
+      "title": "テスト用のアカウントを消す",
+      "body": [
+        {"type": "detail", "rows": [{"label": "消すアカウント", "value": "{$reads.me.name}"}, {"label": "番号", "value": "{$reads.me.id}"}]},
+        {"type": "text", "value": "自分のアカウント、パスキー、サービスの登録を消します。元に戻せません。サービスが自分で持っている投稿などは消えません。組織を作った人は消せません。", "tone": "warn"},
+        {
+          "type": "form",
+          "fields": [{"name": "confirmation", "label": "確かめのため、大文字で DELETE と入れてください", "input": "text", "required": true, "max": 10}],
+          "submit": {
+            "label": "アカウントを消す",
+            "op": "account.delete-test",
+            "input": {"hqTest": true},
+            "look": "danger",
+            "confirm": "「{$reads.me.name}」のアカウントを消します。元に戻せません。",
+            "done": "消しました。もう一度使うには、新しく始めてください。"
+          }
+        }
+      ],
+      "when": {"path": "$reads.test.enabled", "is": true}
+    }
+  ]
+}

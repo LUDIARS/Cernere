@@ -1,0 +1,90 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "service-new",
+ "title": "サービスを登録する",
+ "about": "登録すると、つなぐための鍵が 1 回だけ出ます。",
+ "address": "#service-new",
+ "menu": false,
+ "own": true,
+ "state": {},
+ "needs": [{"part":"service-register","why":"新しいサービスを、すぐにつなげるようにします。"},{"part":"service-register-text","why":"ひな形から、データの項目まで決めて登録します。"}],
+ "parts": ["service-register","service-register-text"],
+ "reads": [
+  {
+   "op": "services.templates",
+   "level": "read",
+   "about": "サービスの定義のひな形の一覧",
+   "route": "WS /auth managed_project.templates",
+   "input": {},
+   "output": {"[].key":{"type":"string","text":"文字","required":true},"[].name":{"type":"string","text":"文字","required":true}},
+   "empty": [],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。"
+   },
+   "parts": ["service-register-text"]
+  },
+  {
+   "op": "services.template",
+   "level": "read",
+   "about": "ひな形 1 つの定義",
+   "route": "WS /auth managed_project.get_template",
+   "input": {"key":{"type":"string","required":true,"from":["{$state.template}"]}},
+   "output": {},
+   "empty": [],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "key is required": "サービスが選ばれていません。"
+   },
+   "note": "無い名前を渡すと、空のひな形を返す。形はサービスの定義で、物ごとに違う。",
+   "parts": ["service-register-text"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "services.register",
+   "level": "human",
+   "about": "サービスを登録して、鍵を出す。止めた物と同じキーなら、定義を置き換えて、また動かす",
+   "route": "WS /auth managed_project.register",
+   "input": {
+    "project": {
+     "type": "object",
+     "properties": {"key":{"type":"string","maxLength":63},"name":{"type":"string"},"description":{"type":"string"}},
+     "required": true,
+     "from": ["{\"key\":\"{$state.key}\",\"name\":\"{$state.name}\",\"description\":\"{$state.description}\"}"]
+    }
+   },
+   "confirm": true,
+   "output": {"clientId":{"type":"string","text":"文字","required":false},"clientSecret":{"type":"string","text":"文字","required":false}},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "System admin required": "管理者だけが使えます。",
+    "Invalid project definition: project": "サービスの名前とキーを入れてください。",
+    "key is required": "サービスが選ばれていません。",
+    "Invalid definition: project.key": "キーは、英字で始め、英数字と - _ だけで、2 から 63 文字にしてください。",
+    "Invalid definition: project.name: name is required": "サービスの名前を入れてください。"
+   },
+   "note": "`clientSecret` は、この答えでしか見られない。本物の口は、定義の残りの項目も受ける。もう動いている物と同じキーなら `Project '<キー>' already exists` と断る。",
+   "parts": ["service-register"]
+  },
+  {
+   "op": "services.register-text",
+   "level": "human",
+   "about": "定義の JSON の文で、サービスを登録して、鍵を出す",
+   "route": "WS /auth managed_project.register_text",
+   "planned": {"route":"WS /auth managed_project.register_text","why":"宣言の入力欄が送れるのは文字だけである。今の口は組か並びで受け、画面の側で作り直している (`managed_project.register` と、`screen_admin.cpp` の `definition_from`)。"},
+   "input": {"definition":{"type":"string","maxLength":200000,"required":true,"from":["入力欄「サービスの定義 (JSON)」"]}},
+   "confirm": true,
+   "output": {"clientId":{"type":"string","text":"文字","required":false},"clientSecret":{"type":"string","text":"文字","required":false}},
+   "errors": {"System admin required":"管理者だけが使えます。","definition_not_json":"サービスの定義が、JSON として読めません。"},
+   "note": "`clientSecret` は、この答えでしか見られない。",
+   "parts": ["service-register-text"]
+  }
+ ],
+ "links": ["#services"]
+}

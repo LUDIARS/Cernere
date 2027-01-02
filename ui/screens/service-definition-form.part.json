@@ -1,0 +1,24 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "service-definition-form",
+  "title": "サービスの定義を、JSON で直す所",
+  "own": true,
+  "props": {"key": {"type": "text"}},
+  "reads": {"one": {"op": "services.get", "input": {"key": "{$props.key}"}}},
+  "body": [
+    {"type": "text", "value": "データの項目、権限の宣言、初めに聞く項目を直します。ここから消した項目は、消した扱いになり、サービスから読めなくなります。", "tone": "soft"},
+    {
+      "type": "form",
+      "fields": [{"name": "definition", "label": "サービスの定義 (JSON)", "input": "textarea", "required": true, "max": 200000, "value": "{$reads.one.schemaDefinition|json}"}],
+      "submit": {
+        "label": "保存する",
+        "op": "services.set-definition",
+        "input": {"key": "{$props.key}"},
+        "look": "main",
+        "confirm": "「{$reads.one.name}」の定義を置き換えます。データの項目と、権限の確かめ方が変わります。",
+        "done": "保存しました。"
+      }
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "linked-accounts",
+ "title": "外のアカウントとの連携",
+ "address": "#linked-accounts",
+ "menu": false,
+ "own": true,
+ "state": {},
+ "needs": [{"part":"linked-account-list","why":"どのアカウントとつないでいるかを見て、つなぐか外します。"}],
+ "parts": ["linked-account-list"],
+ "reads": [
+  {
+   "op": "me.get",
+   "level": "read",
+   "about": "ログインしている人の名前、役割、外のアカウントとの連携",
+   "route": "GET /api/auth/me",
+   "input": {},
+   "output": {
+    "discordUsername": {"type":["string","null"],"text":"文字 (空あり)","required":true},
+    "hasDiscordAuth": {"type":"boolean","text":"真偽","required":true},
+    "hasGitHubAuth": {"type":"boolean","text":"真偽","required":true},
+    "hasGoogleAuth": {"type":"boolean","text":"真偽","required":true}
+   },
+   "empty": [],
+   "errors": {
+    "Unauthorized: No token provided": "ログインが要ります。",
+    "Internal server error": "Cernere の中で失敗しました。少し待ってから、もう一度試してください。",
+    "Invalid or expired token": "ログインの期限が切れました。もう一度ログインしてください。",
+    "Unauthorized: User not found": "アカウントが見つかりません。"
+   },
+   "note": "`email` は欄だけが残り、C++ 版ではいつも空。",
+   "parts": ["linked-account-list"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "me.link",
+   "level": "human",
+   "about": "GitHub、Google、Discord との連携を始める。移る先の道を返す",
+   "route": "POST /api/auth/link",
+   "input": {"provider":{"type":"string","enum":["github","google","discord"],"required":true,"from":["github","google","discord"]}},
+   "confirm": true,
+   "output": {"authorizationUrl":{"type":"string","text":"文字","required":true}},
+   "errors": {
+    "Unauthorized: No token provided": "ログインが要ります。",
+    "Internal server error": "Cernere の中で失敗しました。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "Unsupported OAuth provider": "このアカウントとは連携できません。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`oauth.link` の証明)。 パスキーを持たない人には、証明を求めない。答えと一緒に付く cookie が、戻って来た時に要る。画面の口は、この cookie をそのまま渡す。",
+   "parts": ["linked-account-list"]
+  },
+  {
+   "op": "me.unlink",
+   "level": "human",
+   "about": "外のアカウントとの連携を外す。Discord なら、ログイン通知の宛先も外す",
+   "route": "POST /api/auth/unlink",
+   "input": {"provider":{"type":"string","enum":["github","google","discord"],"required":true,"from":["github","google","discord"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "Unauthorized: No token provided": "ログインが要ります。",
+    "Internal server error": "Cernere の中で失敗しました。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "Unsupported OAuth provider": "このアカウントとは連携できません。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`oauth.unlink` の証明)。",
+   "parts": ["linked-account-list"]
+  }
+ ],
+ "links": ["#hub-login","#login-alerts"]
+}

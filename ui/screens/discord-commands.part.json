@@ -1,0 +1,19 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "discord-commands",
+  "title": "Discord に命令を登録する所",
+  "own": true,
+  "reads": {"bot": {"op": "discord.get"}},
+  "body": [
+    {"type": "text", "value": "Discord のサーバーに、登録リンクを返す命令を入れます。何度行っても、同じ内容で置き換わります。", "tone": "soft"},
+    {
+      "type": "action",
+      "label": "命令を登録する",
+      "op": "discord.register-commands",
+      "confirm": "Discord のサーバー {$reads.bot.guildId} に、命令を登録します。サーバーの人が使えるようになります。",
+      "done": "登録しました。",
+      "show": [{"type": "text", "value": "登録した命令: {$result.registered|join|or:なし}"}]
+    }
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "enterprise-identity-list",
+  "title": "企業の入口から入れる人",
+  "own": true,
+  "props": {"key": {"type": "text"}},
+  "reads": {"all": {"op": "enterprise.list"}},
+  "words": {"role": {"owner": "オーナー", "admin": "管理者", "maintainer": "メンテナ", "leader": "リーダー", "member": "メンバー"}},
+  "body": [
+    {
+      "type": "list",
+      "from": "$reads.all.identities",
+      "key": "userId",
+      "where": {"path": "projectKey", "is": "{$props.key}"},
+      "empty": "対応付けた人はいません。",
+      "title": "利用者 {userId}",
+      "badges": [{"value": "入れます", "tone": "good", "when": {"path": "isActive", "is": true}}, {"value": "止めました", "tone": "soft", "when": {"path": "isActive", "is": false}}],
+      "body": [
+        {
+          "type": "list",
+          "from": "$reads.all.members",
+          "key": "userId",
+          "where": {"path": "userId", "is": "{$up.userId}"},
+          "limit": 1,
+          "empty": "この人は、もう組織にいません。",
+          "title": "{name}",
+          "lines": ["{role|words:role}"]
+        },
+        {
+          "type": "action",
+          "when": {"path": "isActive", "is": true},
+          "label": "入れなくする",
+          "op": "enterprise.revoke",
+          "input": {"projectKey": "{projectKey}", "userId": "{userId}"},
+          "look": "danger",
+          "confirm": "この人が、企業の入口から「{projectKey}」に入れないようにします。今のログインも切れます。",
+          "done": "入れなくしました。"
+        }
+      ]
+    },
+    {
+      "type": "form",
+      "title": "人を対応付ける・また入れるようにする",
+      "fields": [
+        {
+          "name": "userId",
+          "label": "組織の人",
+          "input": "select",
+          "required": true,
+          "optionsFrom": {"from": "$reads.all.members", "value": "{userId}", "label": "{name}"},
+          "hint": "このつなぎ方の組織に入っている人を選びます。"
+        },
+        {"name": "cloudflareSubject", "label": "Cloudflare の利用者の番号 (UUID)", "input": "text", "required": true, "max": 128}
+      ],
+      "submit": {
+        "label": "対応付ける",
+        "op": "enterprise.save-identity",
+        "input": {"projectKey": "{$props.key}", "isActive": true},
+        "look": "main",
+        "confirm": "選んだ人が、企業の入口から「{$props.key}」に入れるようにします。",
+        "done": "対応付けました。"
+      }
+    }
+  ]
+}

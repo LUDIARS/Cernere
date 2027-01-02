@@ -1,0 +1,62 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "alert-target",
+  "title": "ログイン通知の宛先",
+  "own": true,
+  "reads": {"alerts": {"op": "alerts.list"}},
+  "body": [
+    {"type": "text", "value": "新しいログイン、パスキーの追加、リカバリー QR の使用などを、Discord の DM で知らせます。Cernere が、DM でパスキーや QR を尋ねる事はありません。", "tone": "soft"},
+    {"type": "text", "value": "Discord とつないでいないので、まだ使えません。", "tone": "warn", "when": {"path": "$reads.alerts.linked.discord", "is": false}},
+    {
+      "type": "list",
+      "from": "$reads.alerts.targets",
+      "key": "channel",
+      "empty": "通知していません。",
+      "title": "Discord の DM",
+      "badges": [
+        {"value": "届きます", "tone": "good", "when": [{"path": "verified", "is": true}, {"path": "degraded", "is": false}]},
+        {"value": "最近届いていません", "tone": "bad", "when": [{"path": "verified", "is": true}, {"path": "degraded", "is": true}]},
+        {"value": "番号を待っています", "tone": "warn", "when": {"path": "verified", "is": false}}
+      ],
+      "lines": [{"value": "Discord の DM を受け取る設定か、確かめてください。", "tone": "warn", "when": {"path": "degraded", "is": true}}],
+      "body": [
+        {
+          "type": "form",
+          "when": {"path": "verified", "is": false},
+          "fields": [{"name": "code", "label": "届いた 6 桁の番号", "input": "text", "required": true, "max": 6, "hint": "10 分で使えなくなります。"}],
+          "submit": {"label": "確かめて、通知を始める", "op": "alerts.verify", "input": {"channel": "{channel}"}, "look": "main", "confirm": "届いた番号を照らして、この宛先への通知を始めます。", "done": "通知を始めました。"}
+        },
+        {
+          "type": "action",
+          "when": {"path": "verified", "is": false},
+          "label": "番号を送り直す",
+          "op": "alerts.start",
+          "input": {"channel": "{channel}"},
+          "confirm": "つないである Discord のアカウントへ、DM で番号を送り直します。",
+          "done": "送り直しました。届いた番号を入れてください。"
+        },
+        {
+          "type": "action",
+          "when": {"path": "verified", "is": true},
+          "label": "通知をやめる",
+          "op": "alerts.remove",
+          "input": {"channel": "{channel}"},
+          "look": "danger",
+          "confirm": "Discord の DM への通知をやめます。覚えの無いログインがあっても、知らせは届きません。",
+          "done": "通知をやめました。"
+        }
+      ]
+    },
+    {
+      "type": "action",
+      "when": [{"path": "$reads.alerts.linked.discord", "is": true}, {"path": "$reads.alerts.targets", "empty": true}],
+      "label": "Discord の DM に通知する",
+      "op": "alerts.start",
+      "input": {"channel": "discord"},
+      "look": "main",
+      "confirm": "つないである Discord のアカウントへ、DM で確かめの番号を送ります。",
+      "done": "番号を送りました。届いた 6 桁を入れてください。"
+    }
+  ]
+}

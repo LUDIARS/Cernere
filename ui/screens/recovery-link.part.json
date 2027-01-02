@@ -1,0 +1,38 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "recovery-link",
+  "title": "回復リンクを出す所",
+  "own": true,
+  "props": {"id": {"type": "text", "default": ""}},
+  "body": [
+    {"type": "text", "value": "表示名や申請の文だけで、本人と決めないでください。別の窓口で確かめてから渡します。回復が終わると、今までのパスキーとログインは全部使えなくなります。", "tone": "warn"},
+    {
+      "type": "form",
+      "fields": [{"name": "userId", "label": "利用者の番号", "input": "text", "required": true, "max": 36, "value": "{$props.id}", "hint": "「利用者の審査」の一覧に出ています。"}],
+      "submit": {
+        "label": "回復リンクを出す",
+        "op": "recovery-links.issue",
+        "input": {"revokeAllExistingPasskeys": true},
+        "look": "main",
+        "confirm": "利用者 {$input.userId} の回復リンクを出します。本人だと確かめましたか。回復が終わると、今までのパスキーとログインは全部使えなくなります。",
+        "done": "出しました。15 分、1 回だけ使えます。",
+        "show": [
+          {"type": "text", "value": "この値は、いまここでしか見られません。本人のほかには渡さないでください。", "tone": "warn"},
+          {"type": "text", "value": "Cernere のアドレスの後ろに、次を付けて、本人へ渡してください。"},
+          {"type": "text", "value": "/recover#token={$result.token}"},
+          {"type": "text", "value": "{$result.expiresAt|datetime} まで使えます。"},
+          {
+            "type": "action",
+            "label": "このリンクを取り消す",
+            "op": "recovery-links.revoke",
+            "input": {"grantId": "{$result.grantId}"},
+            "look": "danger",
+            "confirm": "いま出した回復リンクを取り消します。",
+            "done": "取り消しました。"
+          }
+        ]
+      }
+    }
+  ]
+}

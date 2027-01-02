@@ -1,0 +1,36 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "pairing-approve",
+  "title": "追加する端末を確かめて、承認する所",
+  "own": true,
+  "props": {"id": {"type": "text"}},
+  "reads": {"one": {"op": "pairing.status", "input": {"pairingId": "{$props.id}"}}},
+  "body": [
+    {"type": "text", "value": "追加する端末で読まれるのを待っています。", "when": {"path": "$reads.one.state", "is": "waiting"}},
+    {"type": "text", "value": "QR の期限が切れました。出し直してください。", "tone": "warn", "when": {"path": "$reads.one.state", "is": "expired"}},
+    {"type": "text", "value": "この追加は、やめました。", "tone": "soft", "when": {"path": "$reads.one.state", "is": "rejected"}},
+    {"type": "text", "value": "追加しました。追加した端末でログインできます。", "tone": "good", "when": {"path": "$reads.one.state", "is": "approved"}},
+    {
+      "type": "section",
+      "title": "「{$reads.one.candidateLabel|or:別の端末}」がパスキーを作りました",
+      "body": [
+        {"type": "text", "value": "自分の端末でなければ、やめてください。", "tone": "soft"},
+        {
+          "type": "form",
+          "fields": [{"name": "matchCode", "label": "追加する端末に出ている 4 桁の番号", "input": "text", "required": true, "max": 4}],
+          "submit": {
+            "label": "承認する",
+            "op": "pairing.approve",
+            "input": {"pairingId": "{$props.id}"},
+            "look": "main",
+            "confirm": "「{$reads.one.candidateLabel|or:別の端末}」から、このアカウントに入れるようにします。",
+            "done": "追加しました。追加した端末でログインできます。"
+          }
+        },
+        {"type": "action", "label": "やめる", "op": "pairing.reject", "input": {"pairingId": "{$props.id}"}, "done": "やめました。"}
+      ],
+      "when": {"path": "$reads.one.state", "is": "candidate"}
+    }
+  ]
+}

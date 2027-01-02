@@ -1,0 +1,19 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "discord-bot",
+  "title": "Discord Bot",
+  "about": "Discord から、1 回だけ使える登録リンクを返す Bot です。",
+  "own": true,
+  "needs": [
+    {"part": "discord-state", "why": "Bot が動くかを確かめます。"},
+    {"part": "discord-settings", "why": "どのサーバーの人を、どの組織に入れるかを決めます。"},
+    {"part": "discord-commands", "why": "Discord で命令を使えるようにします。"}
+  ],
+  "body": [
+    {"type": "link", "label": "管理", "go": "hub-admin"},
+    {"type": "part", "part": "discord-state"},
+    {"type": "section", "title": "設定", "body": [{"type": "part", "part": "discord-settings"}]},
+    {"type": "section", "title": "命令", "body": [{"type": "part", "part": "discord-commands"}]}
+  ]
+}

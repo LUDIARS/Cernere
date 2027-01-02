@@ -1,0 +1,120 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "workloads",
+ "title": "拠点の認証",
+ "about": "拠点どうしの通信を、Cernere が確かめます。登録と許しの一覧を読む口は無いので、番号は控えてください。",
+ "address": "#workloads",
+ "menu": false,
+ "own": true,
+ "state": {},
+ "needs": [{"part":"workload-grant-form","why":"拠点に、要る事だけを許します。"},{"part":"workload-revoke-form","why":"要らなくなった拠点と許しを止めます。"}],
+ "parts": ["workload-grant-form","workload-revoke-form"],
+ "reads": [],
+ "acts": [
+  {
+   "op": "workload.grant",
+   "level": "human",
+   "about": "拠点に、別の拠点でしてよい事を 1 つ許す",
+   "route": "WS /auth workload_authority.grant",
+   "input": {
+    "subject": {"type":"string","maxLength":128,"required":true,"from":["入力欄「許しを受ける拠点」"]},
+    "audience": {"type":"string","maxLength":128,"required":true,"from":["入力欄「相手の拠点」"]},
+    "action": {"type":"string","maxLength":128,"required":true,"from":["monitor","入力欄「する事」","hq-config","bundle"]},
+    "resource": {
+     "type": "string",
+     "maxLength": 256,
+     "required": true,
+     "from": ["node:{$input.audience}","入力欄「サービスのコード」","service:{$input.resource}","service:concordia","入力欄「リポ (持ち主/名前)」","repository:{$input.resource}"]
+    }
+   },
+   "confirm": true,
+   "output": {"id":{"type":"string","text":"文字","required":true}},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Invalid workload grant": "拠点の名前か、相手の形が違います。",
+    "System admin required": "管理者だけが使えます。",
+    "Workload management unavailable": "拠点の登録を読み書きできませんでした。同じ許しがもうあるか、拠点が登録されていません。"
+   },
+   "note": "本物の口は `keys` (読んでよい秘密情報の名前) も受ける。許しの番号は、この答えでしか見られない。同じ許しがもうあると、`Workload management unavailable` になる。",
+   "parts": ["workload-grant-form"]
+  },
+  {
+   "op": "workload.grant-keys",
+   "level": "human",
+   "about": "拠点に、秘密情報を名前を決めて読ませる",
+   "route": "WS /auth workload_authority.grant_names",
+   "planned": {"route":"WS /auth workload_authority.grant_names","why":"宣言の入力欄が送れるのは文字だけである。今の口は組か並びで受け、画面の側で作り直している (`workload_authority.grant` の `keys`)。"},
+   "input": {
+    "subject": {"type":"string","maxLength":128,"required":true,"from":["入力欄「許しを受ける拠点」"]},
+    "audience": {"type":"string","maxLength":128,"required":true,"from":["入力欄「相手の拠点」"]},
+    "service": {"type":"string","maxLength":120,"required":true,"from":["入力欄「サービスのコード」"]},
+    "names": {"type":"string","maxLength":65000,"required":true,"from":["入力欄「読んでよい秘密情報の名前」"]}
+   },
+   "confirm": true,
+   "output": {"id":{"type":"string","text":"文字","required":true}},
+   "errors": {"Invalid workload grant":"拠点の名前か、相手の形が違います。","System admin required":"管理者だけが使えます。","Workload management unavailable":"拠点の登録を読み書きできませんでした。同じ許しがもうあるか、拠点が登録されていません。"},
+   "note": "`names` は 1 行に 1 つ、500 個まで。受けるのは名前だけで、秘密情報の中身は通らない。",
+   "parts": ["workload-grant-form"]
+  },
+  {
+   "op": "workload.revoke-principal",
+   "level": "human",
+   "about": "拠点の登録を失効させる。元に戻せない",
+   "route": "WS /auth workload_authority.revoke_principal",
+   "input": {"id":{"type":"string","maxLength":128,"required":true,"from":["入力欄「拠点の名前 (例: site-a/monitor)」"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Invalid revocation request": "番号の形が違います。登録した時の結果に出た番号を入れてください。",
+    "System admin required": "管理者だけが使えます。",
+    "Workload management unavailable": "拠点の登録を読み書きできませんでした。同じ許しがもうあるか、拠点が登録されていません。"
+   },
+   "note": "無い番号を渡しても、失効した事になる。",
+   "parts": ["workload-revoke-form"]
+  },
+  {
+   "op": "workload.revoke-key",
+   "level": "human",
+   "about": "拠点の公開の鍵を失効させる。元に戻せない",
+   "route": "WS /auth workload_authority.revoke_key",
+   "input": {"id":{"type":"string","maxLength":128,"required":true,"from":["入力欄「鍵の番号」"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Invalid revocation request": "番号の形が違います。登録した時の結果に出た番号を入れてください。",
+    "System admin required": "管理者だけが使えます。",
+    "Workload management unavailable": "拠点の登録を読み書きできませんでした。同じ許しがもうあるか、拠点が登録されていません。"
+   },
+   "note": "無い番号を渡しても、失効した事になる。",
+   "parts": ["workload-revoke-form"]
+  },
+  {
+   "op": "workload.revoke-grant",
+   "level": "human",
+   "about": "許した事を失効させる。元に戻せない",
+   "route": "WS /auth workload_authority.revoke_grant",
+   "input": {"id":{"type":"string","maxLength":128,"required":true,"from":["入力欄「許しの番号」"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Invalid revocation request": "番号の形が違います。登録した時の結果に出た番号を入れてください。",
+    "System admin required": "管理者だけが使えます。",
+    "Workload management unavailable": "拠点の登録を読み書きできませんでした。同じ許しがもうあるか、拠点が登録されていません。"
+   },
+   "note": "無い番号を渡しても、失効した事になる。",
+   "parts": ["workload-revoke-form"]
+  }
+ ],
+ "links": ["#hub-admin","/admin/workloads"]
+}

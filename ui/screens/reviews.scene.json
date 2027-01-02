@@ -1,0 +1,13 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "reviews",
+  "title": "利用者の審査",
+  "about": "決めるたびに、この端末のパスキーで確かめます。",
+  "own": true,
+  "needs": [{"part": "review-list", "why": "申請した人を確かめて、許すか断り、覚えの無い人を止めます。"}],
+  "body": [
+    {"type": "row", "body": [{"type": "link", "label": "管理", "go": "hub-admin"}, {"type": "link", "label": "アカウントの回復", "go": "account-recovery"}]},
+    {"type": "part", "part": "review-list", "on": {"recover": {"go": "account-recovery", "with": {"id": "{$event.id}"}}}}
+  ]
+}

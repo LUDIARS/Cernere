@@ -1,0 +1,161 @@
+{
+  "data.values": {
+    "level": "read",
+    "about": "1 つのサービスに登録した、自分のデータ",
+    "input": {"projectKey": "text"},
+    "output": {"projectName": "text", "values": [{"column": "text", "label": "text", "module": "text", "value": "text?"}]},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Project not found",
+      "This account is locked.",
+      "This account left its federation while the federation still uses its number. Rejoin or close the federation."
+    ],
+    "route": "WS /auth managed_project.my_data_list",
+    "why": "今の口は、項目を名前の組で返す。宣言の一覧が回せるのは並びだけなので、並びで返す口が要る。今は画面の側で並べ直している (`managed_project.my_data`、`screen_account.cpp`)。",
+    "note": "`value` は、真偽や組も人が読める文字にして返す。`label` は定義の説明で、無ければ項目の名前。"
+  },
+  "data.modules": {
+    "level": "read",
+    "about": "サービスに登録したデータのまとまりと、止めているか",
+    "output": {"modules": [{"id": "text", "projectKey": "text", "projectName": "text", "moduleKey": "text", "labels": ["text"], "filled": "integer", "stoppedAt": "iso?"}]},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "This account is locked.",
+      "This account left its federation while the federation still uses its number. Rejoin or close the federation."
+    ],
+    "route": "WS /auth managed_project.my_modules",
+    "why": "今の口は、項目を名前の組で返す。宣言の一覧が回せるのは並びだけなので、並びで返す口が要る。今は画面の側で並べ直している (`managed_project.my_data_all` と `profile.list_optouts` を合わせている、`screen_account.cpp`)。",
+    "note": "`id` は `<projectKey>:<moduleKey>`。止めた記録は、連携の主の番号で調べる。"
+  },
+  "profile.set-words": {
+    "level": "write",
+    "about": "得意分野と趣味を、区切った文字で保存する",
+    "input": {"expertise": "text:1000?", "hobbies": "text:1000?"},
+    "output": {"ok": "flag"},
+    "errors": [],
+    "route": "WS /auth profile.update_words",
+    "why": "宣言の入力欄が送れるのは文字だけである。今の口は組か並びで受け、画面の側で作り直している (`profile.update` の `expertise` と `hobbies`)。",
+    "note": "「,」か「、」で区切り、前後の空白を落とす。空なら全部消す。"
+  },
+  "permissions.granted": {
+    "level": "read",
+    "about": "推奨の権限のうち、いま許している物の名前",
+    "input": {"subjectKind": "=project|oidc_client", "subjectKey": "text:128"},
+    "output": {"ready": "flag", "granted": ["text"]},
+    "errors": ["This account is waiting for approval. Request access from Cernere.", "Service not found or inactive"],
+    "route": "WS /auth consent.granted",
+    "why": "`consent.get` は権限ごとに印を付けて返す。選ぶ欄の初めの値には、許した物だけの並びが要る。これが無いまま選ばせると、触っていない権限まで断ってしまう。",
+    "note": "`ready` は、いつも `true`。読めるまで選ぶ欄を出さないために使う。`consent.get` に欄を足す形でもよい。"
+  },
+  "signup.set-field": {
+    "level": "write",
+    "about": "サービスで使う情報を 1 つだけ保存する",
+    "input": {"projectKey": "text:128", "column": "text:128", "value": "text:2000?"},
+    "output": {"ok": "flag"},
+    "errors": ["This account is waiting for approval. Request access from Cernere.", "This service does not ask for sign-up fields", "signup_field_invalid"],
+    "route": "WS /auth signup_fields.set_field",
+    "why": "今の口 (`signup_fields.save`、`consent.decide`) は、項目の名前がサービスごとに違う組で受ける。宣言の form は、名前の決まった欄しか作れない。",
+    "note": "真偽は `true` `false`、数は数字の文字で受ける。`null` は消す。必須を空にしたら断る。"
+  },
+  "services.columns": {
+    "level": "read",
+    "about": "サービスが持つ、利用者のデータの項目",
+    "input": {"key": "text"},
+    "output": {"columns": [{"name": "text", "type": "text", "module": "text", "description": "text?", "deleted": "flag"}]},
+    "errors": ["This account is waiting for approval. Request access from Cernere.", "Project not found"],
+    "route": "WS /auth managed_project.columns",
+    "why": "今の口は、項目を名前の組で返す。宣言の一覧が回せるのは並びだけなので、並びで返す口が要る。今は画面の側で並べ直している (`managed_project.get` の `schemaDefinition.user_data.columns`)。"
+  },
+  "services.set-login": {
+    "level": "human",
+    "about": "ログインの後に戻ってよいアドレスと、トークンの宛先を決める",
+    "input": {"key": "text", "origins": "text:4000?", "hubUrl": "text:300?"},
+    "output": {"ok": "flag"},
+    "errors": [
+      "System admin required",
+      "Project not found",
+      "composite_origins must contain canonical HTTPS origins (development exceptions require cernere-test)",
+      "hub_url must be a canonical HTTPS origin",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation"
+    ],
+    "route": "WS /auth managed_project.set_login",
+    "why": "宣言の入力欄が送れるのは文字だけである。今の口は組か並びで受け、画面の側で作り直している。`managed_project.update_schema` は定義の全部を渡す口で、一部だけを渡すと、利用者のデータの項目が消した扱いになる (`screen_admin.cpp` の `with_login_settings` が作り直している)。",
+    "note": "`origins` は 1 行に 1 つか「,」で区切る。`hubUrl` が空なら、今の値のまま。"
+  },
+  "services.set-share": {
+    "level": "human",
+    "about": "ほかのサービスに読ませる項目を決める。同じ相手なら置き換える",
+    "input": {"key": "text", "target": "text", "access": "=read|readwrite", "columns": ["text"], "description": "text:300?"},
+    "output": {"ok": "flag"},
+    "errors": [
+      "System admin required",
+      "Project not found",
+      "share_target_not_found",
+      "share_columns_required",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation"
+    ],
+    "route": "WS /auth managed_project.set_share",
+    "why": "今の口は定義の全部を渡す `managed_project.update_schema` だけで、選んだ 1 件を差し込んだ定義を、React の画面 (`ManagedSchemaSharingEditor.tsx`) が作っている。C++ の画面には、この欄が無い。"
+  },
+  "services.remove-share": {
+    "level": "human",
+    "about": "ほかのサービスに読ませるのをやめる",
+    "input": {"key": "text", "target": "text"},
+    "output": {"ok": "flag"},
+    "errors": [
+      "System admin required",
+      "Project not found",
+      "share_target_not_found",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation"
+    ],
+    "route": "WS /auth managed_project.remove_share",
+    "why": "`services.set-share` と同じ。1 件を抜いた定義を、React の画面が作っている。"
+  },
+  "services.set-definition": {
+    "level": "human",
+    "about": "サービスの定義を、JSON の文で置き換える",
+    "input": {"key": "text", "definition": "text:200000"},
+    "output": {"ok": "flag", "columnsAdded": "any"},
+    "errors": [
+      "System admin required",
+      "Project not found",
+      "definition_not_json",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation"
+    ],
+    "route": "WS /auth managed_project.update_schema_text",
+    "why": "宣言の入力欄が送れるのは文字だけである。今の口は組か並びで受け、画面の側で作り直している (`managed_project.update_schema` と、`screen_admin.cpp` の `definition_from`)。",
+    "note": "`key` と `project.key` は、渡した `key` にそろえる。定義の直す所は、今の口と同じ `Invalid definition: <場所>` で返す。"
+  },
+  "services.register-text": {
+    "level": "human",
+    "about": "定義の JSON の文で、サービスを登録して、鍵を出す",
+    "input": {"definition": "text:200000"},
+    "output": {"message": "text", "key": "text", "clientId?": "text", "clientSecret?": "text"},
+    "errors": ["System admin required", "definition_not_json"],
+    "route": "WS /auth managed_project.register_text",
+    "why": "宣言の入力欄が送れるのは文字だけである。今の口は組か並びで受け、画面の側で作り直している (`managed_project.register` と、`screen_admin.cpp` の `definition_from`)。",
+    "note": "`clientSecret` は、この答えでしか見られない。"
+  },
+  "workload.grant-keys": {
+    "level": "human",
+    "about": "拠点に、秘密情報を名前を決めて読ませる",
+    "input": {"subject": "text:128", "audience": "text:128", "service": "text:120", "names": "text:65000"},
+    "output": {"id": "text"},
+    "errors": ["Invalid workload grant", "System admin required", "Workload management unavailable"],
+    "route": "WS /auth workload_authority.grant_names",
+    "why": "宣言の入力欄が送れるのは文字だけである。今の口は組か並びで受け、画面の側で作り直している (`workload_authority.grant` の `keys`)。",
+    "note": "`names` は 1 行に 1 つ、500 個まで。受けるのは名前だけで、秘密情報の中身は通らない。"
+  }
+}

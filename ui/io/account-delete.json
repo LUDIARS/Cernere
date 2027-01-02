@@ -1,0 +1,68 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "account-delete",
+ "title": "テスト用のアカウントを消す",
+ "about": "テスト環境だけで使う画面です。",
+ "address": "#account-delete",
+ "menu": false,
+ "own": true,
+ "state": {},
+ "needs": [{"part":"test-account-delete","why":"登録の流れを試し直すために、自分のテスト用のアカウントを消します。"}],
+ "parts": ["test-account-delete"],
+ "reads": [
+  {
+   "op": "account.test-deletion",
+   "level": "read",
+   "about": "テスト用のアカウントを自分で消せる環境か",
+   "route": "WS /auth user.test_account_deletion",
+   "input": {},
+   "output": {"enabled":{"type":"boolean","text":"真偽","required":true}},
+   "empty": [],
+   "errors": {"Rate limit exceeded. Please try again later.":"短い間に続けて行ったので、止めています。少し待ってください。","Command failed":"処理できませんでした。少し待ってから、もう一度試してください。"},
+   "parts": ["test-account-delete"]
+  },
+  {
+   "op": "me.get",
+   "level": "read",
+   "about": "ログインしている人の名前、役割、外のアカウントとの連携",
+   "route": "GET /api/auth/me",
+   "input": {},
+   "output": {"id":{"type":"string","text":"文字","required":true},"name":{"type":"string","text":"文字","required":true}},
+   "empty": [],
+   "errors": {
+    "Unauthorized: No token provided": "ログインが要ります。",
+    "Internal server error": "Cernere の中で失敗しました。少し待ってから、もう一度試してください。",
+    "Invalid or expired token": "ログインの期限が切れました。もう一度ログインしてください。",
+    "Unauthorized: User not found": "アカウントが見つかりません。"
+   },
+   "note": "`email` は欄だけが残り、C++ 版ではいつも空。",
+   "parts": ["test-account-delete"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "account.delete-test",
+   "level": "human",
+   "about": "テスト環境の、自分のアカウントを消す。元に戻せない",
+   "route": "WS /auth user.delete_account",
+   "input": {"confirmation":{"type":"string","maxLength":10,"required":true,"from":["入力欄「確かめのため、大文字で DELETE と入れてください」"]},"hqTest":{"type":"boolean","required":true,"from":["true"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "Test account deletion is unavailable": "この環境では、テスト用のアカウントを消せません。",
+    "Confirm deletion of your own test account with DELETE": "確かめの欄に、大文字で DELETE と入れてください。",
+    "User not found": "利用者が見つかりません。",
+    "User owns organizations and cannot be deleted": "作った組織が残っているので、消せません。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`user.delete_account` の証明)。",
+   "parts": ["test-account-delete"]
+  }
+ ],
+ "links": ["#my-data"]
+}

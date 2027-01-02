@@ -1,0 +1,14 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "data-stop",
+  "title": "データの停止",
+  "about": "登録したデータを消して、これからの書き込みも止めます。",
+  "own": true,
+  "needs": [{"part": "core-data-stop", "why": "Cernere に書いた自分の紹介を消します。"}, {"part": "module-stop-list", "why": "サービスに渡したデータを、要る分だけ残して消します。"}],
+  "body": [
+    {"type": "row", "body": [{"type": "link", "label": "サービスの権限", "go": "permissions"}, {"type": "link", "label": "データの停止", "go": "data-stop"}]},
+    {"type": "section", "title": "Cernere のプロフィール", "body": [{"type": "part", "part": "core-data-stop"}]},
+    {"type": "section", "title": "サービスに登録したデータ", "body": [{"type": "part", "part": "module-stop-list"}]}
+  ]
+}

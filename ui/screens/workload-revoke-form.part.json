@@ -1,0 +1,39 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "workload-revoke-form",
+  "title": "拠点の登録と許しを失効させる所",
+  "own": true,
+  "state": {"kind": "principal"},
+  "body": [
+    {"type": "text", "value": "登録した時か、許した時に出た番号を使います。", "tone": "soft"},
+    {
+      "type": "filter",
+      "state": "kind",
+      "label": "失効させる物",
+      "as": "select",
+      "options": [{"value": "principal", "label": "拠点"}, {"value": "key", "label": "公開の鍵"}, {"value": "grant", "label": "許し"}]
+    },
+    {
+      "type": "form",
+      "when": {"path": "$state.kind", "is": "principal"},
+      "title": "拠点を失効させる",
+      "fields": [{"name": "id", "label": "拠点の名前 (例: site-a/monitor)", "input": "text", "required": true, "max": 128}],
+      "submit": {"label": "失効させる", "op": "workload.revoke-principal", "look": "danger", "confirm": "拠点「{$input.id}」を失効させます。この拠点は、Cernere で確かめられなくなります。元に戻せません。", "done": "失効させました。"}
+    },
+    {
+      "type": "form",
+      "when": {"path": "$state.kind", "is": "key"},
+      "title": "公開の鍵を失効させる",
+      "fields": [{"name": "id", "label": "鍵の番号", "input": "text", "required": true, "max": 128}],
+      "submit": {"label": "失効させる", "op": "workload.revoke-key", "look": "danger", "confirm": "鍵「{$input.id}」を失効させます。この鍵の拠点は、確かめられなくなります。元に戻せません。", "done": "失効させました。"}
+    },
+    {
+      "type": "form",
+      "when": {"path": "$state.kind", "is": "grant"},
+      "title": "許しを失効させる",
+      "fields": [{"name": "id", "label": "許しの番号", "input": "text", "required": true, "max": 128}],
+      "submit": {"label": "失効させる", "op": "workload.revoke-grant", "look": "danger", "confirm": "許し「{$input.id}」を失効させます。元に戻せません。", "done": "失効させました。"}
+    }
+  ]
+}

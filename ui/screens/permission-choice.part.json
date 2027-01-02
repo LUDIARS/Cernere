@@ -1,0 +1,107 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "permission-choice",
+  "title": "渡す物を選び直し、利用を止める所",
+  "own": true,
+  "props": {"kind": {"type": "text"}, "key": {"type": "text"}},
+  "reads": {
+    "one": {"op": "permissions.get", "input": {"subjectKind": "{$props.kind}", "subjectKey": "{$props.key}"}},
+    "now": {"op": "permissions.granted", "input": {"subjectKind": "{$props.kind}", "subjectKey": "{$props.key}"}}
+  },
+  "words": {
+    "permission": {
+      "identity.basic": "あなたを見分ける番号",
+      "profile.login": "ログイン名",
+      "profile.displayName": "表示名",
+      "profile.email": "メールアドレス",
+      "profile.avatarUrl": "アイコン",
+      "profile.role": "Cernere での役割",
+      "profile.bio": "自己紹介",
+      "profile.roleTitle": "役割",
+      "profile.expertise": "得意分野",
+      "profile.hobbies": "趣味",
+      "identity_claim.discord_id": "Discord の番号",
+      "identity_claim.discord_username": "Discord の名前",
+      "oidc.email": "メールアドレス",
+      "oidc.profile": "表示名、ログイン名、アイコン"
+    }
+  },
+  "body": [
+    {
+      "type": "section",
+      "title": "推奨の権限を選び直す",
+      "body": [
+        {"type": "text", "value": "必須の物は、ここでは外せません。外したい時は、利用を止めてください。", "tone": "soft"},
+        {
+          "type": "form",
+          "when": {"path": "$reads.now.ready", "is": true},
+          "fields": [
+            {
+              "name": "recommended",
+              "label": "許す物",
+              "input": "checks",
+              "optionsFrom": {"from": "$reads.one.view.recommended", "value": "{key}", "label": "{key|words:permission}"},
+              "hint": "外しても、サービスは使えます。",
+              "value": "{$reads.now.granted}",
+              "blank": []
+            }
+          ],
+          "submit": {
+            "label": "選んだ物で保存する",
+            "op": "permissions.decide",
+            "input": {"subjectKind": "{$props.kind}", "subjectKey": "{$props.key}"},
+            "look": "main",
+            "confirm": "「{$reads.one.serviceName}」に、選んだ物だけを渡します。外した物が預けたデータなら、そのデータも消えます。",
+            "done": "保存しました。"
+          }
+        }
+      ],
+      "when": [{"path": "$reads.one.revokedAt", "empty": true}, {"path": "$reads.one.view.recommended", "empty": false}]
+    },
+    {
+      "type": "section",
+      "title": "利用を止める",
+      "body": [
+        {
+          "type": "action",
+          "label": "利用を止める",
+          "op": "permissions.revoke",
+          "input": {"subjectKind": "{$props.kind}", "subjectKey": "{$props.key}"},
+          "look": "danger",
+          "confirm": "「{$reads.one.serviceName}」へ渡す物を全部止めます。次にログインする時に、もう一度確かめます。",
+          "done": "利用を止めました。"
+        }
+      ],
+      "when": {"path": "$reads.one.revokedAt", "empty": true}
+    },
+    {
+      "type": "section",
+      "title": "また使う",
+      "body": [
+        {
+          "type": "form",
+          "fields": [
+            {
+              "name": "recommended",
+              "label": "許す物",
+              "input": "checks",
+              "optionsFrom": {"from": "$reads.one.view.recommended", "value": "{key}", "label": "{key|words:permission}"},
+              "hint": "外しても、サービスは使えます。",
+              "blank": []
+            }
+          ],
+          "submit": {
+            "label": "許して、また使う",
+            "op": "permissions.decide",
+            "input": {"subjectKind": "{$props.kind}", "subjectKey": "{$props.key}"},
+            "look": "main",
+            "confirm": "「{$reads.one.serviceName}」に、必須の物と、選んだ物を渡します。",
+            "done": "また使えるようにしました。"
+          }
+        }
+      ],
+      "when": {"path": "$reads.one.revokedAt", "empty": false}
+    }
+  ]
+}

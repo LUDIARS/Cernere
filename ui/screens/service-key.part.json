@@ -1,0 +1,50 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "service-key",
+  "title": "サービスの鍵を作り直し、サービスを止める所",
+  "own": true,
+  "props": {"key": {"type": "text"}},
+  "reads": {"one": {"op": "services.get", "input": {"key": "{$props.key}"}}},
+  "body": [
+    {
+      "type": "section",
+      "title": "鍵",
+      "body": [
+        {"type": "text", "value": "鍵は、作った時の 1 回しか見られません。なくした時と、もれた時に作り直します。", "tone": "soft"},
+        {
+          "type": "action",
+          "label": "鍵を作り直す",
+          "op": "services.rotate-key",
+          "input": {"key": "{$props.key}"},
+          "look": "danger",
+          "confirm": "「{$reads.one.name}」の鍵を作り直します。前の鍵はすぐ使えなくなり、新しい鍵を入れるまで、サービスはつながりません。",
+          "done": "作り直しました。",
+          "show": [
+            {"type": "text", "value": "この値は、いまここでしか見られません。画面を離れる前に、使う所の設定に入れてください。会話やファイルには貼らないでください。", "tone": "warn"},
+            {"type": "text", "value": "つなぐ番号 (Client ID): {$result.clientId}"},
+            {"type": "text", "value": "つなぐ鍵 (Client Secret): {$result.clientSecret}"}
+          ]
+        }
+      ],
+      "when": {"path": "$reads.one.isActive", "is": true}
+    },
+    {
+      "type": "section",
+      "title": "サービスを止める",
+      "body": [
+        {"type": "text", "value": "鍵が使えなくなり、このサービスへのログインもできなくなります。登録したデータは残ります。", "tone": "soft"},
+        {
+          "type": "action",
+          "label": "止める",
+          "op": "services.stop",
+          "input": {"key": "{$props.key}"},
+          "look": "danger",
+          "confirm": "「{$reads.one.name}」を止めます。使っている人は、ログインできなくなります。",
+          "done": "止めました。"
+        }
+      ],
+      "when": {"path": "$reads.one.isActive", "is": true}
+    }
+  ]
+}

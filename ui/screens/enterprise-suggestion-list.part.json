@@ -1,0 +1,31 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "enterprise-suggestion-list",
+  "title": "対応付けの提案",
+  "own": true,
+  "props": {"key": {"type": "text"}},
+  "reads": {"all": {"op": "enterprise.list"}},
+  "body": [
+    {
+      "type": "list",
+      "from": "$reads.all.suggestions",
+      "key": "subjectHash",
+      "where": {"path": "projectKey", "is": "{$props.key}"},
+      "empty": "提案はありません。",
+      "title": "{name|or:名前の無い人}",
+      "lines": ["初めに来た日 {firstSeenAt|datetime}、最後に来た日 {lastSeenAt|datetime}"],
+      "body": [
+        {
+          "type": "action",
+          "label": "対応付ける",
+          "op": "enterprise.accept",
+          "input": {"projectKey": "{projectKey}", "userId": "{userId}", "subjectHash": "{subjectHash}"},
+          "look": "main",
+          "confirm": "{name} さんを、Cloudflare から来たこの人と対応付けます。本人だと確かめましたか。",
+          "done": "対応付けました。"
+        }
+      ]
+    }
+  ]
+}

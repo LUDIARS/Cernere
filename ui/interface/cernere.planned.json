@@ -1,0 +1,88 @@
+{
+ "format": "ludiars-ui/1",
+ "kind": "operations",
+ "name": "cernere",
+ "contract": "cr-front/1",
+ "operations": {
+  "data.modules": {"level":"read","about":"サービスに登録したデータのまとまりと、止めているか","input":{"type":"object","additionalProperties":false,"properties":{}}},
+  "data.values": {"level":"read","about":"1 つのサービスに登録した、自分のデータ","input":{"type":"object","additionalProperties":false,"properties":{"projectKey":{"type":"string"}},"required":["projectKey"]}},
+  "permissions.granted": {
+   "level": "read",
+   "about": "推奨の権限のうち、いま許している物の名前",
+   "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {"subjectKind":{"type":"string","enum":["project","oidc_client"]},"subjectKey":{"type":"string","maxLength":128}},
+    "required": ["subjectKind","subjectKey"]
+   }
+  },
+  "profile.set-words": {
+   "level": "write",
+   "about": "得意分野と趣味を、区切った文字で保存する",
+   "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {"expertise":{"type":["string","null"],"maxLength":1000},"hobbies":{"type":["string","null"],"maxLength":1000}},
+    "required": ["expertise","hobbies"]
+   }
+  },
+  "services.columns": {"level":"read","about":"サービスが持つ、利用者のデータの項目","input":{"type":"object","additionalProperties":false,"properties":{"key":{"type":"string"}},"required":["key"]}},
+  "services.register-text": {
+   "level": "human",
+   "about": "定義の JSON の文で、サービスを登録して、鍵を出す",
+   "input": {"type":"object","additionalProperties":false,"properties":{"definition":{"type":"string","maxLength":200000}},"required":["definition"]}
+  },
+  "services.remove-share": {"level":"human","about":"ほかのサービスに読ませるのをやめる","input":{"type":"object","additionalProperties":false,"properties":{"key":{"type":"string"},"target":{"type":"string"}},"required":["key","target"]}},
+  "services.set-definition": {
+   "level": "human",
+   "about": "サービスの定義を、JSON の文で置き換える",
+   "input": {"type":"object","additionalProperties":false,"properties":{"key":{"type":"string"},"definition":{"type":"string","maxLength":200000}},"required":["key","definition"]}
+  },
+  "services.set-login": {
+   "level": "human",
+   "about": "ログインの後に戻ってよいアドレスと、トークンの宛先を決める",
+   "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {"key":{"type":"string"},"origins":{"type":["string","null"],"maxLength":4000},"hubUrl":{"type":["string","null"],"maxLength":300}},
+    "required": ["key","origins","hubUrl"]
+   }
+  },
+  "services.set-share": {
+   "level": "human",
+   "about": "ほかのサービスに読ませる項目を決める。同じ相手なら置き換える",
+   "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "key": {"type":"string"},
+     "target": {"type":"string"},
+     "access": {"type":"string","enum":["read","readwrite"]},
+     "columns": {"type":"array","items":{"type":"string"}},
+     "description": {"type":["string","null"],"maxLength":300}
+    },
+    "required": ["key","target","access","columns","description"]
+   }
+  },
+  "signup.set-field": {
+   "level": "write",
+   "about": "サービスで使う情報を 1 つだけ保存する",
+   "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {"projectKey":{"type":"string","maxLength":128},"column":{"type":"string","maxLength":128},"value":{"type":["string","null"],"maxLength":2000}},
+    "required": ["projectKey","column","value"]
+   }
+  },
+  "workload.grant-keys": {
+   "level": "human",
+   "about": "拠点に、秘密情報を名前を決めて読ませる",
+   "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {"subject":{"type":"string","maxLength":128},"audience":{"type":"string","maxLength":128},"service":{"type":"string","maxLength":120},"names":{"type":"string","maxLength":65000}},
+    "required": ["subject","audience","service","names"]
+   }
+  }
+ }
+}

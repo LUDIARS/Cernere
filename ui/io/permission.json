@@ -1,0 +1,157 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "permission",
+ "title": "サービス 1 つの権限",
+ "address": "#permission",
+ "menu": false,
+ "own": true,
+ "state": {"kind":"","key":""},
+ "needs": [{"part":"permission-view","why":"何を、何のために渡していて、だれが読めるかを確かめます。"},{"part":"permission-choice","why":"渡す物を減らすか、利用を止めます。"},{"part":"permission-fields","why":"サービスで使う情報を直します。"}],
+ "parts": ["permission-choice","permission-fields","permission-view","signup-field"],
+ "reads": [
+  {
+   "op": "permissions.get",
+   "level": "read",
+   "about": "1 つのサービスに渡している権限と、そのサービスで使う情報",
+   "route": "WS /auth consent.get",
+   "input": {"subjectKind":{"type":"string","enum":["project","oidc_client"],"required":true,"from":["{$props.kind}"]},"subjectKey":{"type":"string","maxLength":128,"required":true,"from":["{$props.key}"]}},
+   "output": {
+    "decidedAt": {"type":["string","null"],"text":"ISO 8601 の時刻 (空あり)","required":true},
+    "revokedAt": {"type":["string","null"],"text":"ISO 8601 の時刻 (空あり)","required":true},
+    "serviceName": {"type":"string","text":"文字","required":true},
+    "signupFields.fields": {"type":"array","text":"並び","required":false},
+    "signupFields.fields[].column": {"type":"string","text":"文字","required":false},
+    "signupFields.fields[].filled": {"type":"boolean","text":"真偽","required":false},
+    "signupFields.fields[].help": {"type":["string","null"],"text":"文字 (空あり)","required":false},
+    "signupFields.fields[].input": {"type":"string","enum":["text","textarea","select","tabs","boolean","number"],"text":"`text` `textarea` `select` `tabs` `boolean` `number`","required":false},
+    "signupFields.fields[].label": {"type":"string","text":"文字","required":false},
+    "signupFields.fields[].options": {"type":["array","null"],"text":"並び (空あり)","required":false},
+    "signupFields.fields[].options[].label": {"type":"string","text":"文字","required":false},
+    "signupFields.fields[].options[].value": {"type":"string","text":"文字","required":false},
+    "signupFields.fields[].placeholder": {"type":["string","null"],"text":"文字 (空あり)","required":false},
+    "signupFields.fields[].required": {"type":"boolean","text":"真偽","required":false},
+    "signupFields.fields[].sharedWith": {"type":["array","null"],"text":"文字の並び (空あり)","required":false},
+    "signupFields.fields[].value": {"type":"any","text":"形の決まらない値","required":false},
+    "signupFields.fields[].visibleTo": {"type":["array","null"],"text":"文字の並び (空あり)","required":false},
+    "signupFields.fields[].visibleWhen": {"type":"object","text":"組","required":false},
+    "view.declared": {"type":"boolean","text":"真偽","required":true},
+    "view.recommended": {"type":"array","text":"並び","required":true},
+    "view.recommended[].decision": {"type":["string","null"],"enum":["granted","denied",null],"text":"`granted` `denied` (空あり)","required":true},
+    "view.recommended[].isNew": {"type":"boolean","text":"真偽","required":true},
+    "view.recommended[].key": {"type":"string","text":"文字","required":true},
+    "view.recommended[].level": {"type":"string","enum":["required","recommended"],"text":"`required` `recommended`","required":true},
+    "view.recommended[].privacyDependent": {"type":"boolean","text":"真偽","required":true},
+    "view.recommended[].purpose": {"type":"string","text":"文字","required":true},
+    "view.recommended[].sharedBeyondSelf": {"type":"boolean","text":"真偽","required":true},
+    "view.recommended[].visibleTo[].audience": {"type":"string","text":"文字","required":true},
+    "view.recommended[].visibleTo[].services": {"type":"array","text":"文字の並び","required":false},
+    "view.recommended[].visibleTo[].source": {"type":"string","enum":["service","cernere"],"text":"`service` `cernere`","required":true},
+    "view.required[].decision": {"type":["string","null"],"enum":["granted","denied",null],"text":"`granted` `denied` (空あり)","required":true},
+    "view.required[].isNew": {"type":"boolean","text":"真偽","required":true},
+    "view.required[].key": {"type":"string","text":"文字","required":true},
+    "view.required[].level": {"type":"string","enum":["required","recommended"],"text":"`required` `recommended`","required":true},
+    "view.required[].privacyDependent": {"type":"boolean","text":"真偽","required":true},
+    "view.required[].purpose": {"type":"string","text":"文字","required":true},
+    "view.required[].sharedBeyondSelf": {"type":"boolean","text":"真偽","required":true},
+    "view.required[].visibleTo[].audience": {"type":"string","text":"文字","required":true},
+    "view.required[].visibleTo[].services": {"type":"array","text":"文字の並び","required":false},
+    "view.required[].visibleTo[].source": {"type":"string","enum":["service","cernere"],"text":"`service` `cernere`","required":true}
+   },
+   "empty": ["渡す物はありません。","読める人: このサービス","入れる物はありません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "subjectKind, subjectKey (and recommended) are required": "サービスが選ばれていません。",
+    "Service not found or inactive": "このサービスは見つからないか、止まっています。"
+   },
+   "parts": ["permission-choice","permission-fields","permission-view"]
+  },
+  {
+   "op": "permissions.granted",
+   "level": "read",
+   "about": "推奨の権限のうち、いま許している物の名前",
+   "route": "WS /auth consent.granted",
+   "planned": {"route":"WS /auth consent.granted","why":"`consent.get` は権限ごとに印を付けて返す。選ぶ欄の初めの値には、許した物だけの並びが要る。これが無いまま選ばせると、触っていない権限まで断ってしまう。"},
+   "input": {"subjectKind":{"type":"string","enum":["project","oidc_client"],"required":true,"from":["{$props.kind}"]},"subjectKey":{"type":"string","maxLength":128,"required":true,"from":["{$props.key}"]}},
+   "output": {"granted":{"type":"array","text":"文字の並び","required":true},"ready":{"type":"boolean","text":"真偽","required":true}},
+   "empty": [],
+   "errors": {"This account is waiting for approval. Request access from Cernere.":"管理者の許可を待っています。「利用の許可」で申請してください。","Service not found or inactive":"このサービスは見つからないか、止まっています。"},
+   "note": "`ready` は、いつも `true`。読めるまで選ぶ欄を出さないために使う。`consent.get` に欄を足す形でもよい。",
+   "parts": ["permission-choice"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "permissions.decide",
+   "level": "human",
+   "about": "推奨の権限のうち、許す物を決める。渡さなかった推奨は断った事になる。止めていたサービスは、また使えるようになる",
+   "route": "WS /auth consent.decide",
+   "input": {
+    "recommended": {"type":"array","items":{"type":"string","maxLength":160},"required":true,"from":["入力欄「許す物」"]},
+    "subjectKind": {"type":"string","enum":["project","oidc_client"],"required":true,"from":["{$props.kind}"]},
+    "subjectKey": {"type":"string","maxLength":128,"required":true,"from":["{$props.key}"]}
+   },
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "subjectKind, subjectKey (and recommended) are required": "サービスが選ばれていません。",
+    "Service not found or inactive": "このサービスは見つからないか、止まっています。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`consent.decide` の証明)。 本物の口は `fields` (サービスで使う情報) も受ける。項目の名前がサービスごとに違い、宣言の form では作れないので、ここでは渡さない。断った権限が預けたデータのまとまりなら、そのデータも消える。",
+   "parts": ["permission-choice"]
+  },
+  {
+   "op": "permissions.revoke",
+   "level": "human",
+   "about": "サービスの利用を止める。渡す情報を全部止める",
+   "route": "WS /auth consent.revoke",
+   "input": {"subjectKind":{"type":"string","enum":["project","oidc_client"],"required":true,"from":["{$props.kind}"]},"subjectKey":{"type":"string","maxLength":128,"required":true,"from":["{$props.key}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "subjectKind, subjectKey (and recommended) are required": "サービスが選ばれていません。",
+    "Service not found or inactive": "このサービスは見つからないか、止まっています。",
+    "No consent to revoke for this service": "このサービスには、まだ何も許していません。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`consent.revoke` の証明)。",
+   "parts": ["permission-choice"]
+  },
+  {
+   "op": "signup.set-field",
+   "level": "write",
+   "about": "サービスで使う情報を 1 つだけ保存する",
+   "route": "WS /auth signup_fields.set_field",
+   "planned": {"route":"WS /auth signup_fields.set_field","why":"今の口 (`signup_fields.save`、`consent.decide`) は、項目の名前がサービスごとに違う組で受ける。宣言の form は、名前の決まった欄しか作れない。"},
+   "input": {
+    "value": {"type":["string","null"],"maxLength":2000,"required":true,"from":["入力欄「{$props.field.label}」","入力欄「{$props.field.label} (数字)」"]},
+    "projectKey": {"type":"string","maxLength":128,"required":true,"from":["{$props.service}"]},
+    "column": {"type":"string","maxLength":128,"required":true,"from":["{$props.field.column}"]}
+   },
+   "confirm": false,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "This service does not ask for sign-up fields": "このサービスは、入力を求めていません。",
+    "signup_field_invalid": "入れた値が、この項目に合いません。"
+   },
+   "note": "真偽は `true` `false`、数は数字の文字で受ける。`null` は消す。必須を空にしたら断る。",
+   "parts": ["signup-field"]
+  }
+ ],
+ "links": ["#data-stop","#permissions"]
+}

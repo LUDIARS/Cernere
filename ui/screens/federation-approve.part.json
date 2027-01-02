@@ -1,0 +1,42 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "federation-approve",
+  "title": "加わる端末を確かめて、迎える所",
+  "own": true,
+  "props": {"id": {"type": "text"}},
+  "reads": {"req": {"op": "federation.request", "input": {"requestId": "{$props.id}"}}},
+  "body": [
+    {"type": "text", "value": "新しい端末で読まれるのを待っています。", "when": {"path": "$reads.req.state", "is": "open"}},
+    {"type": "text", "value": "迎えました。相手の端末で終わると、一覧に出ます。", "tone": "good", "when": {"path": "$reads.req.state", "in": ["approved", "completed"]}},
+    {"type": "text", "value": "番号が続けて違ったので、止めました。QR を出し直してください。", "tone": "bad", "when": {"path": "$reads.req.state", "is": "locked"}},
+    {
+      "type": "section",
+      "title": "「{$reads.req.device|or:別の端末}」が加わろうとしています",
+      "body": [
+        {"type": "text", "value": "前からある別のアカウントです。このアカウントで使っていたサービスのデータは、連携へは移りません。", "tone": "warn", "when": {"path": "$reads.req.kind", "is": "existing_account"}},
+        {
+          "type": "list",
+          "when": {"path": "$reads.req.joinerServices", "empty": false},
+          "from": "$reads.req.joinerServices",
+          "key": "key",
+          "title": "{name}",
+          "lines": ["相手が使っているサービス"]
+        },
+        {
+          "type": "form",
+          "fields": [{"name": "code", "label": "新しい端末に出ている 4 桁の番号", "input": "text", "required": true, "max": 4}],
+          "submit": {
+            "label": "連携に迎える",
+            "op": "federation.approve",
+            "input": {"requestId": "{$props.id}"},
+            "look": "main",
+            "confirm": "「{$reads.req.device|or:別の端末}」を、このアカウントの連携に迎えます。サービスから、同じ利用者として見えるようになります。",
+            "done": "迎えました。"
+          }
+        }
+      ],
+      "when": {"path": "$reads.req.state", "is": "claimed"}
+    }
+  ]
+}

@@ -1,0 +1,89 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "member-list",
+  "title": "組織の人の一覧",
+  "about": "だれの役割を動かせるかは、答えに無い。動かせない時は、行った後に断りの文が出る。",
+  "own": true,
+  "props": {"id": {"type": "text"}},
+  "reads": {
+    "members": {"op": "members.list", "input": {"organizationId": "{$props.id}"}},
+    "presence": {"op": "organizations.presence", "input": {"organizationId": "{$props.id}"}},
+    "me": {"op": "me.get"}
+  },
+  "words": {"role": {"owner": "オーナー", "admin": "管理者", "maintainer": "メンテナ", "leader": "リーダー", "member": "メンバー"}},
+  "body": [
+    {
+      "type": "list",
+      "from": "$reads.members",
+      "key": "userId",
+      "sort": [{"by": "role", "order": ["owner", "admin", "maintainer", "leader", "member"]}],
+      "empty": "この組織には、だれもいません。",
+      "title": "{displayName??login??userId}",
+      "badges": [{"value": "{role|words:role}", "tone": "accent"}, {"value": "自分", "when": {"path": "userId", "is": "{$reads.me.id}"}}],
+      "lines": [{"value": "{login}", "when": {"path": "login", "empty": false}}, "{joinedAt|date} から"],
+      "body": [
+        {
+          "type": "list",
+          "from": "$reads.presence",
+          "key": "userId",
+          "where": [{"path": "userId", "is": "{$up.userId}"}, {"path": "online", "is": true}],
+          "empty": "いまはつないでいません。",
+          "title": "いまつないでいます"
+        },
+        {
+          "type": "fold",
+          "title": "役割を変える・外す",
+          "body": [
+            {
+              "type": "form",
+              "fields": [
+                {
+                  "name": "role",
+                  "label": "役割",
+                  "input": "select",
+                  "required": true,
+                  "options": [
+                    {"value": "owner", "label": "オーナー"},
+                    {"value": "admin", "label": "管理者"},
+                    {"value": "maintainer", "label": "メンテナ"},
+                    {"value": "leader", "label": "リーダー"},
+                    {"value": "member", "label": "メンバー"}
+                  ],
+                  "value": "{role}"
+                }
+              ],
+              "submit": {
+                "label": "役割を変える",
+                "op": "members.set-role",
+                "input": {"organizationId": "{$props.id}", "userId": "{userId}"},
+                "confirm": "{displayName??login??userId} さんの役割を変えます。できる事が、選んだ役割の物に変わります。",
+                "done": "役割を変えました。"
+              }
+            },
+            {
+              "type": "action",
+              "label": "組織から外す",
+              "op": "members.remove",
+              "input": {"organizationId": "{$props.id}", "userId": "{userId}"},
+              "look": "danger",
+              "confirm": "{displayName??login??userId} さんを、この組織から外します。この組織での顔認証の同意も取り消されます。",
+              "done": "外しました。"
+            }
+          ],
+          "when": {"path": "userId", "not": "{$reads.me.id}"}
+        },
+        {
+          "type": "action",
+          "when": {"path": "userId", "is": "{$reads.me.id}"},
+          "label": "この組織から抜ける",
+          "op": "members.remove",
+          "input": {"organizationId": "{$props.id}", "userId": "{userId}"},
+          "look": "danger",
+          "confirm": "自分が、この組織から抜けます。また入るには、リーダー以上の人に頼む事になります。",
+          "done": "抜けました。"
+        }
+      ]
+    }
+  ]
+}

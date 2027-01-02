@@ -1,0 +1,54 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "hub-admin",
+  "title": "管理",
+  "about": "管理者だけが使う画面です。ほかの人が開くと、中身は読めません。",
+  "body": [
+    {
+      "type": "section",
+      "title": "人",
+      "body": [
+        {
+          "type": "grid",
+          "columns": 3,
+          "body": [
+            {"type": "section", "body": [{"type": "link", "label": "利用者の審査", "go": "reviews"}, {"type": "text", "value": "申請を確かめて、許すか断る", "tone": "soft"}]},
+            {"type": "section", "body": [{"type": "link", "label": "アカウントの回復", "go": "account-recovery"}, {"type": "text", "value": "入れなくなった人に、リンクを渡す", "tone": "soft"}]},
+            {"type": "section", "body": [{"type": "link", "label": "GLab の在籍と GitHub", "go": "glab"}, {"type": "text", "value": "入会と卒業を記録する", "tone": "soft"}]}
+          ]
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "title": "つながるサービス",
+      "body": [
+        {
+          "type": "grid",
+          "columns": 3,
+          "body": [
+            {"type": "section", "body": [{"type": "link", "label": "サービスの登録", "go": "services"}, {"type": "text", "value": "鍵を出し、戻り先と共有を決める", "tone": "soft"}]},
+            {"type": "section", "body": [{"type": "link", "label": "OIDC クライアント", "go": "oidc-clients"}, {"type": "text", "value": "外のサービスのログインを登録する", "tone": "soft"}]},
+            {"type": "section", "body": [{"type": "link", "label": "Cloudflare の企業認証", "go": "enterprise"}, {"type": "text", "value": "企業のアプリの入口を守る", "tone": "soft"}]}
+          ]
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "title": "場所と道具",
+      "body": [
+        {
+          "type": "grid",
+          "columns": 3,
+          "body": [
+            {"type": "section", "body": [{"type": "link", "label": "会場の受付の機械", "go": "kiosks"}, {"type": "text", "value": "信じる機械を見て、止める", "tone": "soft"}]},
+            {"type": "section", "body": [{"type": "link", "label": "拠点の認証", "go": "workloads"}, {"type": "text", "value": "拠点どうしでしてよい事を許す", "tone": "soft"}]},
+            {"type": "section", "body": [{"type": "link", "label": "Discord Bot", "go": "discord-bot"}, {"type": "text", "value": "Discord からの登録を設定する", "tone": "soft"}]}
+          ]
+        }
+      ]
+    }
+  ]
+}

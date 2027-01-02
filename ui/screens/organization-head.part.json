@@ -1,0 +1,19 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "organization-head",
+  "title": "組織の名前と説明",
+  "props": {"id": {"type": "text"}},
+  "reads": {"org": {"op": "organizations.get", "input": {"organizationId": "{$props.id}"}}},
+  "body": [
+    {
+      "type": "detail",
+      "rows": [
+        {"label": "名前", "value": "{$reads.org.name}"},
+        {"label": "短い名前", "value": "{$reads.org.slug}"},
+        {"label": "説明", "value": "{$reads.org.description}"},
+        {"label": "作った日", "value": "{$reads.org.createdAt|date}"}
+      ]
+    }
+  ]
+}

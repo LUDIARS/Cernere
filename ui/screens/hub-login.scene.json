@@ -1,0 +1,56 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "hub-login",
+  "title": "端末とログイン",
+  "about": "ログインに使う物と、アカウントを守る設定です。",
+  "body": [
+    {
+      "type": "section",
+      "title": "いつも使う",
+      "body": [
+        {
+          "type": "grid",
+          "columns": 3,
+          "body": [
+            {"type": "section", "body": [{"type": "link", "label": "パスキーと端末", "go": "devices"}, {"type": "text", "value": "入れる端末を見て、要らない物を外す", "tone": "soft"}]},
+            {"type": "section", "body": [{"type": "link", "label": "別の端末を追加する", "go": "device-add"}, {"type": "text", "value": "QR で、別の端末からも入れるようにする", "tone": "soft"}]},
+            {"type": "section", "body": [{"type": "link", "label": "リカバリー QR", "go": "recovery-qr"}, {"type": "text", "value": "端末を全部なくした時に備える", "tone": "soft"}]}
+          ]
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "title": "気付くため",
+      "body": [
+        {
+          "type": "grid",
+          "columns": 3,
+          "body": [
+            {"type": "section", "body": [{"type": "link", "label": "ログイン通知", "go": "login-alerts"}, {"type": "text", "value": "覚えの無いログインを、DM で知る", "tone": "soft"}]},
+            {"type": "section", "body": [{"type": "link", "label": "最近の出来事", "go": "security-events"}, {"type": "text", "value": "パスキーの追加などの記録を見る", "tone": "soft"}]},
+            {
+              "type": "section",
+              "body": [{"type": "link", "label": "外のアカウントとの連携", "go": "linked-accounts"}, {"type": "text", "value": "GitHub、Google、Discord とつなぐ", "tone": "soft"}]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "title": "まとめる・始める",
+      "body": [
+        {
+          "type": "grid",
+          "columns": 3,
+          "body": [
+            {"type": "section", "body": [{"type": "link", "label": "アカウントの連携", "go": "federation"}, {"type": "text", "value": "端末ごとのアカウントを束ねる", "tone": "soft"}]},
+            {"type": "section", "body": [{"type": "link", "label": "はじめの設定", "go": "onboarding"}, {"type": "text", "value": "名前とリカバリー QR を決める", "tone": "soft"}]}
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "oidc-client-new",
+  "title": "OIDC クライアントを登録する",
+  "about": "登録すると、つなぐための鍵が 1 回だけ出ます。",
+  "own": true,
+  "needs": [{"part": "oidc-register", "why": "外のサービスが、Cernere でログインできるようにします。"}],
+  "body": [{"type": "link", "label": "一覧へ戻る", "go": "oidc-clients"}, {"type": "part", "part": "oidc-register"}]
+}

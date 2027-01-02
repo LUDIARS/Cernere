@@ -1,0 +1,19 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "login-history",
+  "title": "ログイン履歴",
+  "about": "パスキーでログインするたびに残ります。ログインしたままで開き直した時は残りません。",
+  "needs": [{"part": "event-list", "why": "いつ、どの端末から入ったかを見て、覚えの無いログインに気付きます。"}],
+  "state": {"before": ""},
+  "body": [
+    {"type": "text", "value": "覚えの無いログインがあれば、「パスキーと端末」で端末をログアウトさせ、覚えの無いパスキーを消してください。", "tone": "soft"},
+    {"type": "link", "label": "パスキーと端末", "go": "devices"},
+    {
+      "type": "part",
+      "part": "event-list",
+      "with": {"only": "login", "before": "{$state.before}"},
+      "on": {"older": {"go": "login-history", "with": {"before": "{$event.before}"}}}
+    }
+  ]
+}

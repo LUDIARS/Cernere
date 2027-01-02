@@ -1,0 +1,38 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "enterprise",
+ "title": "Cloudflare の企業認証",
+ "about": "Cernere で本人を確かめ、Cloudflare Access で企業のアプリの入口を守ります。",
+ "address": "#enterprise",
+ "menu": false,
+ "own": false,
+ "state": {},
+ "needs": [{"part":"enterprise-list","why":"どのサービスを Cloudflare とつないでいるかを見ます。"}],
+ "parts": ["enterprise-list"],
+ "reads": [
+  {
+   "op": "enterprise.list",
+   "level": "read",
+   "about": "Cloudflare とつなぐ設定の全部と、選べる物",
+   "route": "WS /auth enterprise.list",
+   "input": {},
+   "output": {
+    "connections[].isActive": {"type":"boolean","text":"真偽","required":true},
+    "connections[].projectKey": {"type":"string","text":"文字","required":true},
+    "connections[].teamDomain": {"type":"string","text":"文字","required":true},
+    "connections[].updatedAt": {"type":"string","text":"ISO 8601 の時刻","required":true}
+   },
+   "empty": ["つないだサービスはまだありません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "System admin required": "管理者だけが使えます。",
+    "Enterprise configuration could not be saved or loaded. Reload and check the selected registrations.": "企業のつなぎ方を読み書きできませんでした。読み直して、選んだ物を確かめてください。"
+   },
+   "parts": ["enterprise-list"]
+  }
+ ],
+ "acts": [],
+ "links": ["#enterprise-connection","#enterprise-new","#hub-admin","#oidc-clients"]
+}

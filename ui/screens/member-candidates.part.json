@@ -1,0 +1,49 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "member-candidates",
+  "title": "見つかった人を、役割を決めて組織に入れる所",
+  "about": "もう入っている人も出る。10 人まで。",
+  "own": true,
+  "props": {"id": {"type": "text"}, "query": {"type": "text"}},
+  "reads": {"found": {"op": "users.search", "input": {"query": "{$props.query}"}}},
+  "body": [
+    {
+      "type": "list",
+      "from": "$reads.found",
+      "key": "id",
+      "empty": "当たる人はいません。",
+      "title": "{displayName??login}",
+      "lines": ["{login}"],
+      "body": [
+        {
+          "type": "form",
+          "fields": [
+            {
+              "name": "role",
+              "label": "役割",
+              "input": "select",
+              "required": true,
+              "options": [
+                {"value": "owner", "label": "オーナー"},
+                {"value": "admin", "label": "管理者"},
+                {"value": "maintainer", "label": "メンテナ"},
+                {"value": "leader", "label": "リーダー"},
+                {"value": "member", "label": "メンバー"}
+              ],
+              "value": "member"
+            }
+          ],
+          "submit": {
+            "label": "組織に入れる",
+            "op": "members.add",
+            "input": {"organizationId": "{$props.id}", "userId": "{id}"},
+            "look": "main",
+            "confirm": "{displayName??login} さんを、この組織に入れます。",
+            "done": "入れました。"
+          }
+        }
+      ]
+    }
+  ]
+}

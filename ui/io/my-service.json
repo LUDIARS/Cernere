@@ -1,0 +1,39 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "my-service",
+ "title": "サービスに登録したデータ",
+ "about": "Cernere を通して登録した分です。直す時は、そのサービスの画面か「サービスの権限」を使います。",
+ "address": "#my-service",
+ "menu": false,
+ "own": false,
+ "state": {"key":""},
+ "needs": [{"part":"my-service-values","why":"何が登録されているかを、項目ごとに読みます。"}],
+ "parts": ["my-service-values"],
+ "reads": [
+  {
+   "op": "data.values",
+   "level": "read",
+   "about": "1 つのサービスに登録した、自分のデータ",
+   "route": "WS /auth managed_project.my_data_list",
+   "planned": {"route":"WS /auth managed_project.my_data_list","why":"今の口は、項目を名前の組で返す。宣言の一覧が回せるのは並びだけなので、並びで返す口が要る。今は画面の側で並べ直している (`managed_project.my_data`、`screen_account.cpp`)。"},
+   "input": {"projectKey":{"type":"string","required":true,"from":["{$props.key}"]}},
+   "output": {
+    "projectName": {"type":"string","text":"文字","required":true},
+    "values[].column": {"type":"string","text":"文字","required":true},
+    "values[].label": {"type":"string","text":"文字","required":true},
+    "values[].value": {"type":["string","null"],"text":"文字 (空あり)","required":true}
+   },
+   "empty": ["データは入っていません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Project not found": "このサービスは見つかりません。",
+    "This account is locked.": "このアカウントは止められています。運用している人に連絡してください。",
+    "This account left its federation while the federation still uses its number. Rejoin or close the federation.": "連携から抜けたアカウントの番号を、連携がまだ使っています。もう一度連携するか、連携を終えてください。"
+   },
+   "note": "`value` は、真偽や組も人が読める文字にして返す。`label` は定義の説明で、無ければ項目の名前。",
+   "parts": ["my-service-values"]
+  }
+ ],
+ "acts": [],
+ "links": ["#data-stop","#my-data","#permissions"]
+}

@@ -1,0 +1,368 @@
+{
+  "organizations.list": {
+    "level": "read",
+    "about": "自分が入っている組織と、自分の役割",
+    "output": [
+      {
+        "id": "text",
+        "name": "text",
+        "slug": "text",
+        "description": "text",
+        "createdBy": "text",
+        "createdAt": "iso",
+        "updatedAt": "iso",
+        "myRole": "=owner|admin|maintainer|leader|member"
+      }
+    ],
+    "errors": ["This account is waiting for approval. Request access from Cernere.", "Rate limit exceeded. Please try again later.", "Command failed"],
+    "route": "WS /auth organization.list",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"organization\", \"list\""
+  },
+  "organizations.get": {
+    "level": "read",
+    "about": "1 つの組織",
+    "input": {"organizationId": "text"},
+    "output": {"id": "text", "name": "text", "slug": "text", "description": "text", "createdBy": "text", "createdAt": "iso", "updatedAt": "iso"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "organizationId is required",
+      "Organization not found"
+    ],
+    "route": "WS /auth organization.get",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"get\", \"presence\"",
+    "note": "自分に何ができるか (人を動かせるか、設定を直せるか) は返らない。"
+  },
+  "organizations.presence": {
+    "level": "read",
+    "about": "組織の人が、いまつないでいるか",
+    "input": {"organizationId": "text"},
+    "output": [{"userId": "text", "online": "flag"}],
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "organizationId is required",
+      "Organization not found",
+      "Organization presence is not available in this server build"
+    ],
+    "route": "WS /auth organization.presence",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"get\", \"presence\""
+  },
+  "organizations.create": {
+    "level": "human",
+    "about": "組織を作る。作った人がオーナーになる",
+    "input": {"name": "text", "slug": "text", "description?": "text"},
+    "output": {"id": "text", "name": "text", "slug": "text", "description": "text", "createdBy": "text", "createdAt": "iso"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "System admin required",
+      "name is required",
+      "slug is required",
+      "Organization slug already exists"
+    ],
+    "route": "WS /auth organization.create",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"organization\", \"create\""
+  },
+  "organizations.update": {
+    "level": "write",
+    "about": "組織の名前と説明を直す",
+    "input": {"organizationId": "text", "name": "text", "description?": "text"},
+    "output": {"ok": "flag"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "System admin required",
+      "organizationId is required",
+      "name is required",
+      "Organization not found"
+    ],
+    "route": "WS /auth organization.update",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"organization\", \"update\""
+  },
+  "organizations.delete": {
+    "level": "human",
+    "about": "組織を消す。人の所属も消え、元に戻せない",
+    "input": {"organizationId": "text"},
+    "output": {"ok": "flag"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "System admin required",
+      "organizationId is required",
+      "Organization not found"
+    ],
+    "route": "WS /auth organization.delete",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"organization\", \"delete\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`organization.delete` の証明)。 その組織を施設にした、顔認証の同意も取り消される。"
+  },
+  "members.list": {
+    "level": "read",
+    "about": "組織の人",
+    "input": {"organizationId": "text"},
+    "output": [{"userId": "text", "role": "=owner|admin|maintainer|leader|member", "joinedAt": "iso", "login": "text?", "displayName": "text?", "avatarUrl": "text?"}],
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "organizationId is required",
+      "Organization not found"
+    ],
+    "route": "WS /auth member.list",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"member\", \"list\""
+  },
+  "members.add": {
+    "level": "human",
+    "about": "人を組織に入れる",
+    "input": {"organizationId": "text", "userId": "text", "role?": "=owner|admin|maintainer|leader|member"},
+    "output": {"ok": "flag"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "organizationId is required",
+      "userId is required",
+      "Insufficient organization permissions",
+      "Cannot assign a role above your own"
+    ],
+    "route": "WS /auth member.add",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"member\", \"add\"",
+    "note": "もう入っている人を入れると、訳の分からない断り (`Command failed`) になる。"
+  },
+  "members.set-role": {
+    "level": "human",
+    "about": "組織の中の役割を変える",
+    "input": {"organizationId": "text", "userId": "text", "role": "=owner|admin|maintainer|leader|member"},
+    "output": {"ok": "flag"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "organizationId is required",
+      "userId is required",
+      "role is required",
+      "Member not found",
+      "Insufficient organization permissions",
+      "Cannot assign a role above your own",
+      "Cannot change a member ranked above you"
+    ],
+    "route": "WS /auth member.update_role",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"member\", \"update_role\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`member.update_role` の証明)。"
+  },
+  "members.remove": {
+    "level": "human",
+    "about": "人を組織から外す。自分を渡すと、自分が抜ける",
+    "input": {"organizationId": "text", "userId": "text"},
+    "output": {"ok": "flag"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "Action authentication required",
+      "Action proof is missing, expired, or already used",
+      "Action proof is invalid",
+      "Action proof does not match this operation",
+      "organizationId is required",
+      "userId is required",
+      "Member not found",
+      "Insufficient organization permissions",
+      "Cannot remove a member ranked above you"
+    ],
+    "route": "WS /auth member.remove",
+    "at": "native/src/app/commands_project.cpp",
+    "find": "\"member\", \"remove\"",
+    "note": "行う前に、この端末のパスキーで確かめる (`member.remove` の証明)。 その組織での顔認証の同意も取り消される。"
+  },
+  "users.search": {
+    "level": "read",
+    "about": "名前かログイン ID の一部で人を探す。10 人まで",
+    "input": {"query": "text"},
+    "output": [{"id": "text", "login": "text", "displayName": "text", "avatarUrl": "text?"}],
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "query is required",
+      "Query must be at least 2 characters"
+    ],
+    "route": "WS /auth user.search",
+    "at": "native/src/app/commands_self.cpp",
+    "find": "\"user\", \"search\""
+  },
+  "glab.list": {
+    "level": "read",
+    "about": "GLab の人の在籍と、GitHub に反映できているか",
+    "output": {
+      "organizationId": "text",
+      "githubConfigured": "flag",
+      "members": [
+        {
+          "userId": "text",
+          "displayName": "text",
+          "orgRole": "text",
+          "githubLinked": "flag",
+          "status": "=student|alumni?",
+          "joinedAt": "iso?",
+          "alumniAt": "iso?",
+          "githubSyncedAt": "iso?",
+          "githubSyncError": "text?"
+        }
+      ]
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "GLab membership is not configured",
+      "GLab leader or above is required"
+    ],
+    "route": "WS /auth glab_membership.list",
+    "at": "native/src/app/glab.cpp",
+    "find": "\"glab_membership\", \"list\""
+  },
+  "glab.join": {
+    "level": "human",
+    "about": "入会を記録して、GitHub の在校生のチームに入れる",
+    "input": {"userId": "text"},
+    "output": {"status": "=student|alumni", "github": {"kind": "=synced|skipped|failed", "login?": "text", "reason?": "text", "error?": "text"}},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "GLab membership is not configured",
+      "GLab leader or above is required",
+      "userId is required",
+      "You cannot change your own GLab status",
+      "Not a member of the GLab organization",
+      "Already recorded as a GLab member"
+    ],
+    "route": "WS /auth glab_membership.join",
+    "at": "native/src/app/glab.cpp",
+    "find": "\"join\", \"graduate\", \"restore_student\""
+  },
+  "glab.graduate": {
+    "level": "human",
+    "about": "OB にして、GitHub のチームを替える",
+    "input": {"userId": "text"},
+    "output": {"status": "=student|alumni", "github": {"kind": "=synced|skipped|failed", "login?": "text", "reason?": "text", "error?": "text"}},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "GLab membership is not configured",
+      "GLab leader or above is required",
+      "userId is required",
+      "You cannot change your own GLab status",
+      "Not a member of the GLab organization",
+      "Record the GLab join first",
+      "Already an alumnus"
+    ],
+    "route": "WS /auth glab_membership.graduate",
+    "at": "native/src/app/glab.cpp",
+    "find": "\"join\", \"graduate\", \"restore_student\""
+  },
+  "glab.restore": {
+    "level": "human",
+    "about": "OB にしたのを、在校生に戻す",
+    "input": {"userId": "text"},
+    "output": {"status": "=student|alumni", "github": {"kind": "=synced|skipped|failed", "login?": "text", "reason?": "text", "error?": "text"}},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "GLab membership is not configured",
+      "GLab leader or above is required",
+      "userId is required",
+      "You cannot change your own GLab status",
+      "Not a member of the GLab organization",
+      "Only an alumnus can be restored"
+    ],
+    "route": "WS /auth glab_membership.restore_student",
+    "at": "native/src/app/glab.cpp",
+    "find": "\"join\", \"graduate\", \"restore_student\""
+  },
+  "glab.sync": {
+    "level": "human",
+    "about": "1 人の在籍を、GitHub のチームに反映し直す",
+    "input": {"userId": "text"},
+    "output": {"github": {"kind": "=synced|skipped|failed", "login?": "text", "reason?": "text", "error?": "text"}},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "GLab membership is not configured",
+      "GLab leader or above is required",
+      "userId is required",
+      "No GLab membership record"
+    ],
+    "route": "WS /auth glab_membership.sync",
+    "at": "native/src/app/glab.cpp",
+    "find": "\"glab_membership\", \"sync\""
+  },
+  "glab.reconcile": {
+    "level": "write",
+    "about": "記録と GitHub のチームを見比べる。何も変えない",
+    "output": {
+      "discrepancies": [
+        {
+          "kind": "=alumni_in_student_team|student_missing|alumni_missing|student_in_alumni_team|unknown_member|unlinked",
+          "userId": "text?",
+          "displayName": "text?",
+          "githubLogin": "text?"
+        }
+      ]
+    },
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "GLab membership is not configured",
+      "GLab leader or above is required",
+      "GitHub is not configured"
+    ],
+    "route": "WS /auth glab_membership.reconcile",
+    "at": "native/src/app/glab.cpp",
+    "find": "\"glab_membership\", \"reconcile\"",
+    "note": "読むだけだが、人の数だけ GitHub に聞くので、押した時だけ動くように `write` にした。"
+  },
+  "glab.apply-settings": {
+    "level": "human",
+    "about": "GitHub の組織で、公開のリポを作れないようにする",
+    "output": {"ok": "flag"},
+    "errors": [
+      "This account is waiting for approval. Request access from Cernere.",
+      "Rate limit exceeded. Please try again later.",
+      "Command failed",
+      "GLab membership is not configured",
+      "GLab leader or above is required",
+      "System admin required",
+      "GitHub is not configured"
+    ],
+    "route": "WS /auth glab_membership.apply_org_settings",
+    "at": "native/src/app/glab.cpp",
+    "find": "\"glab_membership\", \"apply_org_settings\""
+  }
+}

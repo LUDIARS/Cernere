@@ -1,0 +1,12 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "permissions",
+  "title": "サービスの権限",
+  "about": "初めてログインした時に確かめた、サービスへ渡す物です。",
+  "needs": [{"part": "permission-list", "why": "どのサービスに渡しているかを見て、直すサービスを選びます。"}],
+  "body": [
+    {"type": "row", "body": [{"type": "link", "label": "サービスの権限", "go": "permissions"}, {"type": "link", "label": "データの停止", "go": "data-stop"}]},
+    {"type": "part", "part": "permission-list", "on": {"open": {"go": "permission", "with": {"kind": "{$event.kind}", "key": "{$event.key}"}}}}
+  ]
+}

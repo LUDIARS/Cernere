@@ -1,0 +1,179 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "my-data",
+ "title": "自分のデータ",
+ "about": "Cernere に登録されている、自分の名前とデータです。",
+ "address": "#my-data",
+ "menu": true,
+ "own": true,
+ "state": {},
+ "needs": [
+  {"part":"profile-name","why":"つながるサービスに出る名前を決めます。"},
+  {"part":"profile-form","why":"自分の紹介を直します。"},
+  {"part":"profile-public","why":"ほかの人に見せる項目を決めます。"},
+  {"part":"my-service-list","why":"どのサービスに自分のデータがあるかを確かめます。"},
+  {"part":"face-list","why":"どの施設に顔認証を許しているかを見て、取り消します。"}
+ ],
+ "parts": ["account-basic","face-list","my-service-list","profile-form","profile-name","profile-public"],
+ "reads": [
+  {
+   "op": "me.get",
+   "level": "read",
+   "about": "ログインしている人の名前、役割、外のアカウントとの連携",
+   "route": "GET /api/auth/me",
+   "input": {},
+   "output": {"name":{"type":"string","text":"文字","required":true},"role":{"type":"string","text":"文字","required":true}},
+   "empty": [],
+   "errors": {
+    "Unauthorized: No token provided": "ログインが要ります。",
+    "Internal server error": "Cernere の中で失敗しました。少し待ってから、もう一度試してください。",
+    "Invalid or expired token": "ログインの期限が切れました。もう一度ログインしてください。",
+    "Unauthorized: User not found": "アカウントが見つかりません。"
+   },
+   "note": "`email` は欄だけが残り、C++ 版ではいつも空。",
+   "parts": ["account-basic","profile-name"]
+  },
+  {
+   "op": "profile.get",
+   "level": "read",
+   "about": "自分のプロフィール",
+   "route": "WS /auth profile.get",
+   "input": {},
+   "output": {
+    "bio": {"type":"string","text":"文字","required":true},
+    "expertise": {"type":"array","text":"文字の並び","required":true},
+    "hobbies": {"type":"array","text":"文字の並び","required":true},
+    "privacy.bio": {"type":"boolean","text":"真偽","required":false},
+    "privacy.expertise": {"type":"boolean","text":"真偽","required":false},
+    "privacy.hobbies": {"type":"boolean","text":"真偽","required":false},
+    "privacy.roleTitle": {"type":"boolean","text":"真偽","required":false},
+    "roleTitle": {"type":"string","text":"文字","required":true}
+   },
+   "empty": [],
+   "errors": {"Rate limit exceeded. Please try again later.":"短い間に続けて行ったので、止めています。少し待ってください。","Command failed":"処理できませんでした。少し待ってから、もう一度試してください。"},
+   "parts": ["profile-form","profile-public"]
+  },
+  {
+   "op": "data.services",
+   "level": "read",
+   "about": "自分のデータの欄を持つサービスと、入っている項目の数",
+   "route": "WS /auth managed_project.overview",
+   "input": {},
+   "output": {
+    "[].description": {"type":"string","text":"文字","required":true},
+    "[].filledColumns": {"type":"integer","text":"整数","required":true},
+    "[].inUse": {"type":"boolean","text":"真偽","required":true},
+    "[].key": {"type":"string","text":"文字","required":true},
+    "[].name": {"type":"string","text":"文字","required":true},
+    "[].totalColumns": {"type":"integer","text":"整数","required":true}
+   },
+   "empty": ["データを登録しているサービスはまだありません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "This account is locked.": "このアカウントは止められています。運用している人に連絡してください。",
+    "This account left its federation while the federation still uses its number. Rejoin or close the federation.": "連携から抜けたアカウントの番号を、連携がまだ使っています。もう一度連携するか、連携を終えてください。"
+   },
+   "parts": ["my-service-list"]
+  },
+  {
+   "op": "faces.list",
+   "level": "read",
+   "about": "顔認証に同意した施設",
+   "route": "GET /api/identity/face-consent/status",
+   "input": {},
+   "output": {
+    "items[].at": {"type":"string","text":"ISO 8601 の時刻","required":true},
+    "items[].facilityId": {"type":"string","text":"文字","required":true},
+    "items[].reconsentRequired": {"type":"boolean","text":"真偽","required":true}
+   },
+   "empty": ["顔認証の同意はありません。"],
+   "errors": {"Unauthorized: missing bearer token":"ログインが要ります。","Internal server error":"Cernere の中で失敗しました。少し待ってから、もう一度試してください。","Invalid face consent request":"施設が正しく選ばれていません。読み直してください。"},
+   "note": "施設の名前は返らない。",
+   "parts": ["face-list"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "profile.set-name",
+   "level": "write",
+   "about": "表示名を変える",
+   "route": "WS /auth profile.set_display_name",
+   "input": {"displayName":{"type":"string","maxLength":80,"required":true,"from":["入力欄「表示名」"]}},
+   "confirm": false,
+   "output": {},
+   "errors": {"Rate limit exceeded. Please try again later.":"短い間に続けて行ったので、止めています。少し待ってください。","Command failed":"処理できませんでした。少し待ってから、もう一度試してください。","displayName must be 1-80 characters":"表示名は 1 から 80 文字にしてください。"},
+   "parts": ["profile-name"]
+  },
+  {
+   "op": "profile.update",
+   "level": "write",
+   "about": "役割、自己紹介、得意分野、趣味を直す。渡した項目だけが変わる",
+   "route": "WS /auth profile.update",
+   "input": {"roleTitle":{"type":"string","required":false,"from":["入力欄「役割」"]},"bio":{"type":"string","required":false,"from":["入力欄「自己紹介」"]}},
+   "confirm": false,
+   "output": {},
+   "errors": {
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "roleTitle and bio must be strings": "役割か自己紹介の形が違います。",
+    "expertise and hobbies must be arrays of strings": "得意分野と趣味の形が違います。"
+   },
+   "parts": ["profile-form"]
+  },
+  {
+   "op": "profile.set-words",
+   "level": "write",
+   "about": "得意分野と趣味を、区切った文字で保存する",
+   "route": "WS /auth profile.update_words",
+   "planned": {"route":"WS /auth profile.update_words","why":"宣言の入力欄が送れるのは文字だけである。今の口は組か並びで受け、画面の側で作り直している (`profile.update` の `expertise` と `hobbies`)。"},
+   "input": {"expertise":{"type":["string","null"],"maxLength":1000,"required":true,"from":["入力欄「得意分野」"]},"hobbies":{"type":["string","null"],"maxLength":1000,"required":true,"from":["入力欄「趣味」"]}},
+   "confirm": false,
+   "output": {},
+   "errors": {},
+   "note": "「,」か「、」で区切り、前後の空白を落とす。空なら全部消す。",
+   "parts": ["profile-form"]
+  },
+  {
+   "op": "profile.set-public",
+   "level": "write",
+   "about": "プロフィールの項目ごとに、ほかの人に見せるかを決める。4 つ全部を渡す",
+   "route": "WS /auth profile.update_privacy",
+   "input": {
+    "privacy": {
+     "type": "object",
+     "properties": {"bio":{"type":"boolean"},"roleTitle":{"type":"boolean"},"expertise":{"type":"boolean"},"hobbies":{"type":"boolean"}},
+     "required": true,
+     "from": [
+      "{\"roleTitle\":false,\"bio\":\"{$reads.profile.privacy.bio}\",\"expertise\":\"{$reads.profile.privacy.expertise}\",\"hobbies\":\"{$reads.profile.privacy.hobbies}\"}",
+      "{\"roleTitle\":true,\"bio\":\"{$reads.profile.privacy.bio}\",\"expertise\":\"{$reads.profile.privacy.expertise}\",\"hobbies\":\"{$reads.profile.privacy.hobbies}\"}",
+      "{\"roleTitle\":\"{$reads.profile.privacy.roleTitle}\",\"bio\":false,\"expertise\":\"{$reads.profile.privacy.expertise}\",\"hobbies\":\"{$reads.profile.privacy.hobbies}\"}",
+      "{\"roleTitle\":\"{$reads.profile.privacy.roleTitle}\",\"bio\":true,\"expertise\":\"{$reads.profile.privacy.expertise}\",\"hobbies\":\"{$reads.profile.privacy.hobbies}\"}",
+      "{\"roleTitle\":\"{$reads.profile.privacy.roleTitle}\",\"bio\":\"{$reads.profile.privacy.bio}\",\"expertise\":false,\"hobbies\":\"{$reads.profile.privacy.hobbies}\"}",
+      "{\"roleTitle\":\"{$reads.profile.privacy.roleTitle}\",\"bio\":\"{$reads.profile.privacy.bio}\",\"expertise\":true,\"hobbies\":\"{$reads.profile.privacy.hobbies}\"}",
+      "{\"roleTitle\":\"{$reads.profile.privacy.roleTitle}\",\"bio\":\"{$reads.profile.privacy.bio}\",\"expertise\":\"{$reads.profile.privacy.expertise}\",\"hobbies\":false}",
+      "{\"roleTitle\":\"{$reads.profile.privacy.roleTitle}\",\"bio\":\"{$reads.profile.privacy.bio}\",\"expertise\":\"{$reads.profile.privacy.expertise}\",\"hobbies\":true}"
+     ]
+    }
+   },
+   "confirm": false,
+   "output": {},
+   "errors": {"Rate limit exceeded. Please try again later.":"短い間に続けて行ったので、止めています。少し待ってください。","Command failed":"処理できませんでした。少し待ってから、もう一度試してください。","privacy object is required":"見せる項目の形が違います。"},
+   "note": "渡した組で丸ごと置き換わる。",
+   "parts": ["profile-public"]
+  },
+  {
+   "op": "faces.revoke",
+   "level": "human",
+   "about": "施設での顔認証の同意を取り消す。施設の端末にある顔のデータも消える",
+   "route": "DELETE /api/identity/face-consent?facilityId=",
+   "input": {"facilityId":{"type":"string","required":true,"from":["{facilityId}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {"Unauthorized: missing bearer token":"ログインが要ります。","Internal server error":"Cernere の中で失敗しました。少し待ってから、もう一度試してください。","Invalid face consent request":"施設が正しく選ばれていません。読み直してください。"},
+   "parts": ["face-list"]
+  }
+ ],
+ "links": ["#account-delete","#data-stop","#my-service"]
+}

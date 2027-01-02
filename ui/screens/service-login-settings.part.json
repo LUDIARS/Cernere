@@ -1,0 +1,44 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "service-login-settings",
+  "title": "ログインの戻り先を決める所",
+  "own": true,
+  "props": {"key": {"type": "text"}},
+  "reads": {"one": {"op": "services.get", "input": {"key": "{$props.key}"}}},
+  "body": [
+    {"type": "text", "value": "いまの戻り先: {$reads.one.schemaDefinition.composite_origins|join|or:まだありません}"},
+    {"type": "text", "value": "いまの宛先: {$reads.one.schemaDefinition.hub_url|or:まだありません}"},
+    {
+      "type": "form",
+      "fields": [
+        {
+          "name": "origins",
+          "label": "ログインの後に戻ってよいアドレス",
+          "input": "textarea",
+          "max": 4000,
+          "value": "{$reads.one.schemaDefinition.composite_origins|join:,}",
+          "blank": null,
+          "hint": "https:// と名前だけ。1 行に 1 つか「,」で区切ります。ここに無い所へは戻しません。"
+        },
+        {
+          "name": "hubUrl",
+          "label": "サービスに渡すトークンの宛先",
+          "input": "text",
+          "max": 300,
+          "value": "{$reads.one.schemaDefinition.hub_url}",
+          "blank": null,
+          "hint": "サービスが確かめる値と同じにします。空にしても、前の値は消えません。例: https://example.com"
+        }
+      ],
+      "submit": {
+        "label": "保存する",
+        "op": "services.set-login",
+        "input": {"key": "{$props.key}"},
+        "look": "main",
+        "confirm": "「{$reads.one.name}」のログインの戻り先を、次の物にします。\n{$input.origins|or:なし (ログインできなくなります)}",
+        "done": "保存しました。"
+      }
+    }
+  ]
+}

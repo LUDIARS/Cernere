@@ -1,0 +1,25 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "federation-invite",
+  "title": "新しい端末で読む QR を出す所",
+  "own": true,
+  "emits": {"made": ["id"]},
+  "body": [
+    {"type": "text", "value": "新しい端末には、端末用のアカウントができて、この連携に加わります。QR は 10 分で使えなくなります。", "tone": "soft"},
+    {
+      "type": "action",
+      "label": "QR を出す",
+      "op": "federation.invite",
+      "look": "main",
+      "confirm": "読んだ端末が、このアカウントの連携に加われる QR を出します。まわりにほかの人がいないか、確かめてください。",
+      "done": "QR を出しました。新しい端末で読んでください。",
+      "show": [{"type": "custom", "draw": "qr", "with": {"text": "{$result.joinUrl}"}}],
+      "emit": {"event": "made", "with": {"id": "{$result.requestId}"}}
+    },
+    {
+      "type": "row",
+      "body": [{"type": "text", "value": "新しい端末が出した QR を読む時は、カメラを使うので、今の画面で行います。", "tone": "soft"}, {"type": "link", "label": "今の画面を開く", "screen": "/settings/federation"}]
+    }
+  ]
+}

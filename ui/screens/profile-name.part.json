@@ -1,0 +1,14 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "profile-name",
+  "title": "表示名を直す所",
+  "reads": {"me": {"op": "me.get"}},
+  "body": [
+    {
+      "type": "form",
+      "fields": [{"name": "displayName", "label": "表示名", "input": "text", "required": true, "max": 80, "value": "{$reads.me.name}", "hint": "Cernere とつながるサービスに出る名前です。"}],
+      "submit": {"label": "名前を保存する", "op": "profile.set-name", "look": "main", "done": "表示名を保存しました。"}
+    }
+  ]
+}

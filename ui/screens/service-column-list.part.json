@@ -1,0 +1,19 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "service-column-list",
+  "title": "サービスが持つ、利用者のデータの項目",
+  "props": {"key": {"type": "text"}},
+  "reads": {"all": {"op": "services.columns", "input": {"key": "{$props.key}"}}},
+  "body": [
+    {
+      "type": "table",
+      "from": "$reads.all.columns",
+      "key": "name",
+      "where": {"path": "deleted", "is": false},
+      "sort": [{"by": "module"}, {"by": "name"}],
+      "empty": "利用者のデータの項目はありません。",
+      "columns": [{"label": "項目", "value": "{name}"}, {"label": "説明", "value": "{description}"}, {"label": "まとまり", "value": "{module}"}, {"label": "形", "value": "{type}"}]
+    }
+  ]
+}

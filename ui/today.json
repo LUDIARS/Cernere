@@ -1,0 +1,125 @@
+{
+  "screens": [
+    {
+      "title": "自分のデータ",
+      "route": "/",
+      "file": "native/src/app/screen_account.cpp",
+      "scenes": ["my-data", "my-service", "account-delete"],
+      "note": "React の画面では /profile。メールアドレスの欄は落とした。C++ 版は、メールを持たないと決めてある (native/PORTING.md)。"
+    },
+    {
+      "title": "サービスの権限",
+      "route": "/data-optout",
+      "file": "native/src/app/screen_account.cpp",
+      "scenes": ["permissions", "permission", "data-stop"],
+      "note": "一覧、1 つのサービス、データの提供を止める所に分けた。"
+    },
+    {
+      "title": "端末とログイン",
+      "route": "/devices",
+      "file": "native/src/app/screen_account.cpp",
+      "scenes": ["hub-login", "devices", "device-add", "recovery-qr", "linked-accounts", "login-alerts", "security-events"],
+      "note": "1 枚に並んでいた物を、する事ごとに分けた。追加の認証は、様子を見るだけにした。登録は秘密の値を出すため。メールで送る物は C++ 版に無い。知らせる先の Google も C++ 版に無いので、出していない。この端末のパスキーを足す事と、追加の認証の登録は、今の画面へ送る。"
+    },
+    {"title": "ログイン履歴", "route": "/login-history", "file": "native/src/app/screen_account.cpp", "scenes": ["login-history"]},
+    {"title": "利用の許可", "route": "/access", "file": "native/src/app/screen_account.cpp", "scenes": ["access"]},
+    {"title": "はじめの設定", "route": "/onboarding", "file": "native/src/app/screen_account.cpp", "scenes": ["onboarding"], "note": "入力する値が無い時にサービスへ自動で戻る動きは、画面の土台が受け持つ。"},
+    {
+      "title": "組織",
+      "route": "/organizations",
+      "file": "native/src/app/screen_organizations.cpp",
+      "scenes": ["organizations", "organization", "organization-add-member", "glab"],
+      "note": "GLab の在籍は、別の画面にした。役割によって押せない物を隠す動きは落とした。できる事が答えに無いため。行った後に断りの文が出る。"
+    },
+    {
+      "title": "サービスのトークン",
+      "route": "/admin/services",
+      "file": "native/src/app/screen_admin.cpp",
+      "scenes": ["services", "service", "service-login", "service-sharing", "service-definition", "service-new"],
+      "note": "定義の置き換え、戻り先、共有、JSON での登録は、JSON の文を受ける口がまだ無いので「まだ無い操作」にした。"
+    },
+    {"title": "利用者の審査", "route": "/admin/access", "file": "native/src/app/screen_admin.cpp", "scenes": ["reviews", "account-recovery"]},
+    {
+      "title": "データを登録しているサービス",
+      "route": "/ (React の画面)",
+      "file": "frontend/src/pages/services/RegisteredServicesPage.tsx",
+      "scenes": ["my-data", "my-service"],
+      "note": "C++ の画面と同じく、自分のデータの中に入れた。"
+    },
+    {"title": "アカウントの回復", "route": "/account-recovery (React の画面)", "file": "frontend/src/pages/admin/AccountRecoveryPage.tsx", "scenes": ["account-recovery"]},
+    {
+      "title": "OIDC クライアント",
+      "route": "/oidc-clients (React の画面)",
+      "file": "frontend/src/pages/admin/OidcClientsPage.tsx",
+      "scenes": ["oidc-clients", "oidc-client", "oidc-client-new"],
+      "note": "戻り先は、登録の時に 3 つまで、直す時に 5 つまで。欄で並びを作れないため。6 つ以上ある物は今の画面へ送る。"
+    },
+    {
+      "title": "Cloudflare 企業認証",
+      "route": "/enterprise (React の画面)",
+      "file": "frontend/src/pages/admin/EnterpriseConnectionsPage.tsx",
+      "scenes": ["enterprise", "enterprise-connection", "enterprise-new"]
+    },
+    {
+      "title": "現地確認 kiosk",
+      "route": "/onsite-kiosks (React の画面)",
+      "file": "frontend/src/pages/admin/OnsiteKiosksPage.tsx",
+      "scenes": ["kiosks"],
+      "note": "登録と鍵の入れ替えは、鍵の文を貼る欄が要るので、今の画面へ送る。"
+    },
+    {
+      "title": "拠点認証",
+      "route": "/admin/workloads (React の画面)",
+      "file": "frontend/src/pages/admin/WorkloadAuthorityPage.tsx",
+      "scenes": ["workloads"],
+      "note": "拠点の登録は、鍵の文を貼り、秘密の値を受け取るので、今の画面へ送る。"
+    },
+    {
+      "title": "Discord Bot",
+      "route": "/admin/discord-bot (React の画面)",
+      "file": "frontend/src/pages/admin/DiscordBotPage.tsx",
+      "scenes": ["discord-bot"],
+      "note": "Bot のトークンと公開の鍵は、今の画面へ送る。組織は、自分が入っている物から選ぶ。"
+    },
+    {
+      "title": "アカウントの連携",
+      "route": "/settings/federation (React の画面)",
+      "file": "frontend/src/pages/settings/FederationPage.tsx",
+      "scenes": ["federation", "federation-add"]
+    },
+    {
+      "title": "会場チェックイン",
+      "route": "/checkin (React の画面)",
+      "file": "frontend/src/pages/CheckinPage.tsx",
+      "without": "会場の中の機械に、見ている端末から直に話しかけて出席を確かめる。会場の網に居る事が証拠なので、Cernere の口に置き換えられない。"
+    },
+    {"title": "ログイン", "route": "/login", "file": "native/src/app/screen_doors.cpp", "without": "ログインの画面。宣言の外 (FORMAT_SCREEN.md の 8)。"},
+    {
+      "title": "ログイン (他のサービスから開く)",
+      "route": "/composite/login、/composite/callback",
+      "file": "native/src/app/screen_doors.cpp",
+      "without": "ログインの画面。宣言の外 (FORMAT_SCREEN.md の 8)。"
+    },
+    {"title": "はじめる", "route": "/start", "file": "native/src/app/screen_doors.cpp", "without": "パスキーを作って登録する画面。宣言の外。"},
+    {"title": "アカウントの復旧", "route": "/recover、/recover/qr", "file": "native/src/app/screen_doors.cpp", "without": "ログインの前に開き、パスキーを作り直す画面。宣言の外。"},
+    {"title": "端末の追加", "route": "/device-register", "file": "native/src/app/screen_doors.cpp", "without": "新しい端末でパスキーを作る画面。宣言の外。"},
+    {
+      "title": "パスキーでのログインが終わらなかった時",
+      "route": "/continue (React の画面)",
+      "file": "frontend/src/pages/continue/ContinueMenuPage.tsx",
+      "without": "ログインの画面。宣言の外 (FORMAT_SCREEN.md の 8)。"
+    },
+    {"title": "パスキーの登録", "route": "/passkeys/register (React の画面)", "file": "frontend/src/pages/PasskeyEnrollmentPage.tsx", "without": "パスキーを作る画面。宣言の外。"},
+    {
+      "title": "端末を追加する",
+      "route": "/federate/join、/federate/approve (React の画面)",
+      "file": "frontend/src/pages/federate/ApprovePage.tsx",
+      "without": "ログインの前に、ほかの端末の承認を待つ画面。宣言の外。ログインした後の承認は「アカウントの連携」にもある。"
+    },
+    {"title": "サービスの権限の確認", "route": "/consent", "file": "native/src/app/screen_consent.cpp", "without": "同意の画面。宣言の外。"},
+    {"title": "アクセスの許可", "route": "/oidc/consent", "file": "native/src/app/screen_consent.cpp", "without": "同意の画面。宣言の外。"},
+    {"title": "Concordia の初回設定", "route": "/settings/concordia-approval", "file": "native/src/app/screen_admin.cpp", "without": "本人の許しをパスキーで証明する画面。宣言の外。"},
+    {"title": "サービスをつなぐ", "route": "/connect", "file": "native/src/app/screen_connect.cpp", "without": "サービスがつながる事を、管理者がパスキーで許す画面。宣言の外。"},
+    {"title": "Cernere の文書サイト", "route": "GitHub Pages", "file": "site/index.html", "without": "公開している動かない文書のページ。操作が無い。"}
+  ]
+}

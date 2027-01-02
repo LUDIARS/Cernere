@@ -1,0 +1,36 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "glab-github",
+  "title": "GitHub と見比べ、組織の設定を反映する所",
+  "own": true,
+  "words": {
+    "mismatch": {
+      "alumni_in_student_team": "OB なのに、在校生のチームにいます",
+      "student_missing": "在校生なのに、在校生のチームにいません",
+      "alumni_missing": "OB なのに、OB のチームにいません",
+      "student_in_alumni_team": "在校生なのに、OB のチームにいます",
+      "unknown_member": "チームにいますが、Cernere の記録にありません",
+      "unlinked": "記録はありますが、GitHub とつないでいません"
+    }
+  },
+  "body": [
+    {
+      "type": "action",
+      "label": "GitHub と見比べる",
+      "op": "glab.reconcile",
+      "done": "見比べました。",
+      "show": [
+        {
+          "type": "list",
+          "from": "$result.discrepancies",
+          "key": "kind",
+          "empty": "食い違いはありません。",
+          "title": "{displayName??githubLogin|or:名前の分からない人}",
+          "lines": ["{kind|words:mismatch}", {"value": "GitHub の名前 {githubLogin}", "when": {"path": "githubLogin", "empty": false}}]
+        }
+      ]
+    },
+    {"type": "action", "label": "GitHub の組織を、非公開のリポだけにする", "op": "glab.apply-settings", "confirm": "GitHub の組織の設定を変え、人が公開のリポを作れないようにします。", "done": "設定を反映しました。"}
+  ]
+}

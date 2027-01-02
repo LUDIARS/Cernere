@@ -1,0 +1,51 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "event-list",
+  "title": "アカウントに起きた事の一覧",
+  "about": "1 回に 50 件。続きは、最後の 1 件の番号から読む。",
+  "props": {"only": {"type": "text", "default": "", "about": "login なら、ログインだけを出す"}, "before": {"type": "text", "default": ""}},
+  "emits": {"older": ["before"]},
+  "reads": {"found": {"op": "events.list", "input": {"only": "{$props.only}", "before": "{$props.before}"}}},
+  "words": {
+    "event": {
+      "session.new": "新しいログイン",
+      "passkey.pairing_requested": "別の端末からの、パスキーを足す頼み",
+      "passkey.added": "パスキーの追加",
+      "passkey.removed": "パスキーの削除",
+      "recovery.requested": "リカバリー QR の使用 (回復の始まり)",
+      "recovery.cancelled": "回復の取り消し",
+      "recovery.completed": "リカバリー QR による回復の終わり",
+      "recovery.code_reissued": "リカバリー QR の作り直し",
+      "recovery.operator": "管理者による回復",
+      "session.revoke_all": "すべての端末からのログアウト",
+      "alert_target.added": "通知の宛先の追加",
+      "alert_target.removed": "通知の宛先の削除",
+      "federation.joined": "アカウントの連携への参加",
+      "federation.left": "アカウントの連携からの離脱",
+      "federation.primary_changed": "連携の主の切り替え",
+      "access.approved": "利用の許可",
+      "access.rejected": "利用の申請が断られた",
+      "access.locked": "アカウントの停止",
+      "access.unlocked": "アカウントの停止の解除",
+      "access.requests_pending": "審査を待つ申請の知らせ"
+    }
+  },
+  "body": [
+    {
+      "type": "list",
+      "from": "$reads.found.events",
+      "key": "id",
+      "empty": "記録はありません。",
+      "title": "{kind|words:event}",
+      "badges": [{"value": "重い知らせ", "tone": "bad", "when": {"path": "severity", "is": "critical"}}],
+      "lines": [
+        "{createdAt|datetime}",
+        {"value": "端末: {detail.device}", "when": {"path": "detail.device", "empty": false}},
+        {"value": "IP アドレス: {ip|or:記録なし}", "when": {"path": "kind", "in": ["session.new", "recovery.completed"]}}
+      ]
+    },
+    {"type": "link", "when": {"path": "$reads.found.more", "is": true}, "label": "前の記録を見る", "emit": {"event": "older", "with": {"before": "{$reads.found.events.49.id}"}}},
+    {"type": "link", "when": {"path": "$props.before", "empty": false}, "label": "最新に戻る", "emit": {"event": "older", "with": {"before": ""}}}
+  ]
+}

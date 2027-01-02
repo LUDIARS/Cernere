@@ -1,0 +1,128 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "devices",
+ "title": "パスキーと端末",
+ "address": "#devices",
+ "menu": false,
+ "own": true,
+ "state": {},
+ "needs": [{"part":"passkey-list","why":"どのパスキーで入れるかを確かめ、覚えの無い物を消します。"},{"part":"device-list","why":"なくした端末や、覚えの無い端末をログアウトさせます。"}],
+ "parts": ["device-list","mfa-state","passkey-list"],
+ "reads": [
+  {
+   "op": "passkeys.list",
+   "level": "read",
+   "about": "自分のパスキー。新しい順",
+   "route": "POST /api/auth/passkey/list",
+   "input": {},
+   "output": {
+    "items[].backedUp": {"type":"boolean","text":"真偽","required":true},
+    "items[].createdAt": {"type":["string","null"],"text":"ISO 8601 の時刻 (空あり)","required":true},
+    "items[].deviceType": {"type":"string","enum":["singleDevice","multiDevice"],"text":"`singleDevice` `multiDevice`","required":true},
+    "items[].id": {"type":"string","text":"文字","required":true},
+    "items[].lastUsedAt": {"type":["string","null"],"text":"ISO 8601 の時刻 (空あり)","required":true},
+    "items[].nickname": {"type":["string","null"],"text":"文字 (空あり)","required":true}
+   },
+   "empty": ["パスキーはまだありません。"],
+   "errors": {"Unauthorized: missing bearer token":"ログインが要ります。","Internal server error":"Cernere の中で失敗しました。少し待ってから、もう一度試してください。"},
+   "parts": ["passkey-list"]
+  },
+  {
+   "op": "devices.list",
+   "level": "read",
+   "about": "ログインを保っている端末",
+   "route": "WS /auth device_session.list",
+   "input": {},
+   "output": {
+    "currentDeviceId": {"type":"string","text":"文字","required":false},
+    "devices[].clientKind": {"type":"string","text":"文字","required":true},
+    "devices[].createdAt": {"type":"string","text":"ISO 8601 の時刻","required":true},
+    "devices[].deviceId": {"type":"string","text":"文字","required":true},
+    "devices[].expiresAt": {"type":"string","text":"ISO 8601 の時刻","required":true},
+    "devices[].lastUsedAt": {"type":"string","text":"ISO 8601 の時刻","required":true},
+    "enabled": {"type":"boolean","text":"真偽","required":true}
+   },
+   "empty": ["ログインを保っている端末はありません。"],
+   "errors": {"Rate limit exceeded. Please try again later.":"短い間に続けて行ったので、止めています。少し待ってください。","Command failed":"処理できませんでした。少し待ってから、もう一度試してください。"},
+   "note": "`currentDeviceId` は、開いている WebSocket から調べる。画面の口から呼ぶ時は、今の C++ の画面と同じに、ログインの印 (`deviceId`) から入れる。",
+   "parts": ["device-list"]
+  },
+  {
+   "op": "mfa.status",
+   "level": "read",
+   "about": "追加の認証を登録しているか",
+   "route": "GET /api/auth/mfa/status",
+   "input": {},
+   "output": {"totpAvailable":{"type":"boolean","text":"真偽","required":true},"totpEnabled":{"type":"boolean","text":"真偽","required":true}},
+   "empty": [],
+   "errors": {"User authentication required":"ログインが要ります。","User no longer exists":"アカウントが見つかりません。","Internal server error":"Cernere の中で失敗しました。少し待ってから、もう一度試してください。"},
+   "note": "登録は秘密の鍵と QR を見せるので、宣言に入れない。",
+   "parts": ["mfa-state"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "passkeys.delete",
+   "level": "human",
+   "about": "パスキーを消す。そのパスキーで入った端末のログインも切れる",
+   "route": "POST /api/auth/passkey/delete",
+   "input": {"id":{"type":"string","required":true,"from":["{id}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "Unauthorized: missing bearer token": "ログインが要ります。",
+    "Internal server error": "Cernere の中で失敗しました。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "id is required": "選ばれていません。読み直してください。",
+    "Passkey not found": "このパスキーは、もうありません。",
+    "The final passkey cannot be deleted": "最後の 1 つのパスキーは消せません。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`passkey.delete` の証明)。",
+   "parts": ["passkey-list"]
+  },
+  {
+   "op": "devices.revoke",
+   "level": "human",
+   "about": "端末のログインを切る。パスキーは消えない",
+   "route": "WS /auth device_session.revoke",
+   "input": {"deviceId":{"type":"string","required":true,"from":["{deviceId}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "deviceId is required": "端末が選ばれていません。",
+    "Invalid device selection": "端末が正しく選ばれていません。読み直してください。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`device_session.revoke` の証明)。",
+   "parts": ["device-list"]
+  },
+  {
+   "op": "devices.revoke-all",
+   "level": "human",
+   "about": "この端末を含む全部の端末のログインを切る",
+   "route": "WS /auth device_session.revoke_all",
+   "input": {},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`device_session.revoke_all` の証明)。",
+   "parts": ["device-list"]
+  }
+ ],
+ "links": ["#device-add","#hub-login","#login-history","/devices"]
+}

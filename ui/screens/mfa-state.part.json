@@ -1,0 +1,12 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "mfa-state",
+  "title": "追加の認証の様子",
+  "reads": {"mfa": {"op": "mfa.status"}},
+  "body": [
+    {"type": "detail", "rows": [{"label": "認証アプリ", "value": [{"when": {"path": "$reads.mfa.totpEnabled", "is": true}, "value": "登録しています"}, "登録していません"]}]},
+    {"type": "text", "value": "この Cernere では、認証アプリを新しく登録できません。", "tone": "soft", "when": {"path": "$reads.mfa.totpAvailable", "is": false}},
+    {"type": "row", "body": [{"type": "text", "value": "登録と解除には、秘密の鍵や QR を使うので、今の画面で行います。", "tone": "soft"}, {"type": "link", "label": "今の画面を開く", "screen": "/devices"}]}
+  ]
+}

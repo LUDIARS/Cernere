@@ -1,0 +1,9 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "account-basic",
+  "title": "ログインしている人の名前と役割",
+  "reads": {"me": {"op": "me.get"}},
+  "words": {"systemRole": {"admin": "管理者", "general": "一般"}},
+  "body": [{"type": "detail", "rows": [{"label": "名前", "value": "{$reads.me.name|or:まだ決めていません}"}, {"label": "Cernere での役割", "value": "{$reads.me.role|words:systemRole}"}]}]
+}

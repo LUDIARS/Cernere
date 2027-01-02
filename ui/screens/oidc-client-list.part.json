@@ -1,0 +1,25 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "oidc-client-list",
+  "title": "OIDC クライアントの一覧",
+  "emits": {"open": ["id"]},
+  "reads": {"clients": {"op": "oidc.list"}},
+  "body": [
+    {
+      "type": "list",
+      "from": "$reads.clients",
+      "key": "clientId",
+      "sort": [{"by": "name"}],
+      "empty": "登録した物はまだありません。",
+      "title": "{name}",
+      "badges": [
+        {"value": "使えます", "tone": "good", "when": {"path": "isActive", "is": true}},
+        {"value": "止めています", "tone": "bad", "when": {"path": "isActive", "is": false}},
+        {"value": "MCP 専用", "tone": "accent", "when": {"path": "mcpOnly", "is": true}}
+      ],
+      "lines": ["{clientId}", "渡す物: {scopes|join}", "最後に使った日 {lastUsedAt|datetime|or:まだ}"],
+      "body": [{"type": "link", "label": "中身を見る・直す", "emit": {"event": "open", "with": {"id": "{clientId}"}}}]
+    }
+  ]
+}

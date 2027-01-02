@@ -1,0 +1,12 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "linked-accounts",
+  "title": "外のアカウントとの連携",
+  "own": true,
+  "needs": [{"part": "linked-account-list", "why": "どのアカウントとつないでいるかを見て、つなぐか外します。"}],
+  "body": [
+    {"type": "row", "body": [{"type": "link", "label": "端末とログイン", "go": "hub-login"}, {"type": "link", "label": "ログイン通知", "go": "login-alerts"}]},
+    {"type": "part", "part": "linked-account-list"}
+  ]
+}

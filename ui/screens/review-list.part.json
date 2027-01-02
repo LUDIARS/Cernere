@@ -1,0 +1,102 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "review-list",
+  "title": "利用の許可を決める人の一覧",
+  "own": true,
+  "emits": {"recover": ["id"]},
+  "reads": {"people": {"op": "access.list", "input": {"status": "{$state.status}"}}, "me": {"op": "me.get"}},
+  "state": {"status": "requests"},
+  "words": {
+    "status": {"pending": "許可待ち", "active": "許可した", "locked": "止めた"},
+    "statusTone": {"pending": "warn", "active": "good", "locked": "bad"},
+    "origin": {"venue": "会場で登録", "discord_vob": "Discord から登録", "outside_venue": "会場の外から登録"}
+  },
+  "body": [
+    {
+      "type": "filter",
+      "state": "status",
+      "label": "見る物",
+      "as": "buttons",
+      "options": [
+        {"value": "requests", "label": "審査待ち"},
+        {"value": "pending", "label": "許可待ち (申請していない人も)"},
+        {"value": "active", "label": "許可した人"},
+        {"value": "locked", "label": "止めた人"}
+      ]
+    },
+    {
+      "type": "list",
+      "from": "$reads.people.items",
+      "key": "userId",
+      "empty": "当たる人はいません。",
+      "title": "{displayName|or:名前の無い人}",
+      "badges": [
+        {"value": "{status|words:status}", "tone": "{status|words:statusTone}"},
+        {"value": "{registrationOrigin|words:origin}", "tone": "soft", "when": [{"path": "registrationOrigin", "empty": false}, {"path": "exception", "is": false}]},
+        {"value": "会場の外から登録", "tone": "bad", "when": {"path": "exception", "is": true}}
+      ],
+      "lines": [
+        "{userId}",
+        "登録 {createdAt|datetime}",
+        {"value": "「{request.purpose}」", "tone": "plain", "when": {"path": "request", "empty": false}},
+        {"value": "申請 {request.createdAt|datetime}", "when": {"path": "request", "empty": false}},
+        {
+          "value": "Discord のサーバーに入ってから日が浅いので、確かめが要ります ({vob.guildJoinedAt|date} に参加、{vob.approvalWindowDays} 日まで)",
+          "tone": "warn",
+          "when": {"path": "vob.requiresApproval", "is": true}
+        },
+        {"value": "断るのが元の決まりです。", "tone": "warn", "when": {"path": "defaultDecision", "is": "reject"}}
+      ],
+      "body": [
+        {
+          "type": "row",
+          "when": {"path": "userId", "not": "{$reads.me.id}"},
+          "body": [
+            {
+              "type": "action",
+              "when": {"path": "status", "is": "pending"},
+              "label": "許可する",
+              "op": "access.decide",
+              "input": {"userId": "{userId}", "decision": "approve", "expectedRevision": "{revision}", "reasonCode": "verified_out_of_band"},
+              "look": "main",
+              "confirm": "{displayName|or:名前の無い人} さん ({userId}) に、Cernere とつながるサービスを使う事を許します。本人だと、別の連絡手段で確かめましたか。",
+              "done": "許可しました。"
+            },
+            {
+              "type": "action",
+              "when": {"path": "status", "is": "pending"},
+              "label": "断る",
+              "op": "access.decide",
+              "input": {"userId": "{userId}", "decision": "reject", "expectedRevision": "{revision}", "reasonCode": "not_verified"},
+              "look": "danger",
+              "confirm": "{displayName|or:名前の無い人} さん ({userId}) の利用を断り、アカウントを止めます。",
+              "done": "断りました。"
+            },
+            {
+              "type": "action",
+              "when": {"path": "status", "is": "active"},
+              "label": "止める",
+              "op": "access.decide",
+              "input": {"userId": "{userId}", "decision": "lock", "expectedRevision": "{revision}", "reasonCode": "admin_lock"},
+              "look": "danger",
+              "confirm": "{displayName|or:名前の無い人} さん ({userId}) のアカウントを止めます。全部の端末がログアウトし、サービスにも入れなくなります。",
+              "done": "止めました。"
+            },
+            {
+              "type": "action",
+              "when": {"path": "status", "is": "locked"},
+              "label": "止めたのを解く",
+              "op": "access.decide",
+              "input": {"userId": "{userId}", "decision": "unlock", "expectedRevision": "{revision}", "reasonCode": "admin_unlock"},
+              "confirm": "{displayName|or:名前の無い人} さん ({userId}) のアカウントを、また使えるようにします。",
+              "done": "使えるようにしました。"
+            },
+            {"type": "link", "when": {"path": "status", "is": "active"}, "label": "回復リンクを出す", "emit": {"event": "recover", "with": {"id": "{userId}"}}}
+          ]
+        },
+        {"type": "text", "value": "自分の許可は、自分では決められません。", "tone": "soft", "when": {"path": "userId", "is": "{$reads.me.id}"}}
+      ]
+    }
+  ]
+}

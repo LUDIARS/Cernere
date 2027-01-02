@@ -1,0 +1,12 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "access",
+  "title": "利用の許可",
+  "own": true,
+  "needs": [{"part": "access-request", "why": "Cernere とつながるサービスを使う許可を、管理者に頼みます。"}],
+  "body": [
+    {"type": "part", "part": "access-request"},
+    {"type": "row", "body": [{"type": "link", "label": "自分のデータ", "go": "my-data"}, {"type": "link", "label": "端末とログイン", "go": "hub-login"}]}
+  ]
+}

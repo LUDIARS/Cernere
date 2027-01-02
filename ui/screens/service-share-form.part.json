@@ -1,0 +1,41 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "service-share-form",
+  "title": "データを読ませる相手を足す所",
+  "own": true,
+  "props": {"key": {"type": "text"}},
+  "reads": {"services": {"op": "services.list"}, "all": {"op": "services.columns", "input": {"key": "{$props.key}"}}},
+  "body": [
+    {
+      "type": "form",
+      "fields": [
+        {"name": "target", "label": "相手のサービス", "input": "select", "required": true, "optionsFrom": {"from": "$reads.services", "value": "{key}", "label": "{name}"}},
+        {
+          "name": "access",
+          "label": "できる事",
+          "input": "select",
+          "required": true,
+          "options": [{"value": "read", "label": "読むだけ"}, {"value": "readwrite", "label": "読み書き"}],
+          "value": "read"
+        },
+        {
+          "name": "columns",
+          "label": "読ませる項目",
+          "input": "checks",
+          "required": true,
+          "optionsFrom": {"from": "$reads.all.columns", "value": "{name}", "label": "{description??name} ({module})"}
+        },
+        {"name": "description", "label": "目的", "input": "text", "max": 300, "blank": null}
+      ],
+      "submit": {
+        "label": "読ませる",
+        "op": "services.set-share",
+        "input": {"key": "{$props.key}"},
+        "look": "main",
+        "confirm": "「{$input.target}」に、次の項目を読ませます。同じ相手の前の決まりは置き換わります。\n{$input.columns|join}",
+        "done": "保存しました。"
+      }
+    }
+  ]
+}

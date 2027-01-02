@@ -1,0 +1,21 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "my-service-list",
+  "title": "自分のデータを登録しているサービスの一覧",
+  "emits": {"open": ["key"]},
+  "reads": {"services": {"op": "data.services"}},
+  "body": [
+    {
+      "type": "list",
+      "from": "$reads.services",
+      "key": "key",
+      "where": {"path": "inUse", "is": true},
+      "sort": [{"by": "name"}],
+      "empty": "データを登録しているサービスはまだありません。",
+      "title": "{name}",
+      "lines": [{"value": "{description}", "when": {"path": "description", "empty": false}}, "{totalColumns} 項目のうち {filledColumns} 項目が入っています"],
+      "body": [{"type": "link", "label": "登録したデータを見る", "emit": {"event": "open", "with": {"key": "{key}"}}}]
+    }
+  ]
+}

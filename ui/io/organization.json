@@ -1,0 +1,199 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "organization",
+ "title": "組織 1 つ",
+ "address": "#organization",
+ "menu": false,
+ "own": true,
+ "state": {"id":""},
+ "needs": [{"part":"organization-head","why":"どの組織を見ているかを確かめます。"},{"part":"member-list","why":"だれが、どの役割で入っているかを見て、直します。"},{"part":"organization-edit","why":"名前を直すか、組織を消します。"}],
+ "parts": ["member-list","organization-edit","organization-head"],
+ "reads": [
+  {
+   "op": "organizations.get",
+   "level": "read",
+   "about": "1 つの組織",
+   "route": "WS /auth organization.get",
+   "input": {"organizationId":{"type":"string","required":true,"from":["{$props.id}"]}},
+   "output": {
+    "createdAt": {"type":"string","text":"ISO 8601 の時刻","required":true},
+    "description": {"type":"string","text":"文字","required":true},
+    "name": {"type":"string","text":"文字","required":true},
+    "slug": {"type":"string","text":"文字","required":true}
+   },
+   "empty": [],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "organizationId is required": "組織が選ばれていません。",
+    "Organization not found": "この組織は見つかりません。"
+   },
+   "note": "自分に何ができるか (人を動かせるか、設定を直せるか) は返らない。",
+   "parts": ["organization-edit","organization-head"]
+  },
+  {
+   "op": "members.list",
+   "level": "read",
+   "about": "組織の人",
+   "route": "WS /auth member.list",
+   "input": {"organizationId":{"type":"string","required":true,"from":["{$props.id}"]}},
+   "output": {
+    "[].displayName": {"type":["string","null"],"text":"文字 (空あり)","required":true},
+    "[].joinedAt": {"type":"string","text":"ISO 8601 の時刻","required":true},
+    "[].login": {"type":["string","null"],"text":"文字 (空あり)","required":true},
+    "[].role": {"type":"string","enum":["owner","admin","maintainer","leader","member"],"text":"`owner` `admin` `maintainer` `leader` `member`","required":true},
+    "[].userId": {"type":"string","text":"文字","required":true}
+   },
+   "empty": ["この組織には、だれもいません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "organizationId is required": "組織が選ばれていません。",
+    "Organization not found": "この組織は見つかりません。"
+   },
+   "parts": ["member-list"]
+  },
+  {
+   "op": "organizations.presence",
+   "level": "read",
+   "about": "組織の人が、いまつないでいるか",
+   "route": "WS /auth organization.presence",
+   "input": {"organizationId":{"type":"string","required":true,"from":["{$props.id}"]}},
+   "output": {"[].online":{"type":"boolean","text":"真偽","required":true},"[].userId":{"type":"string","text":"文字","required":true}},
+   "empty": ["いまはつないでいません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "organizationId is required": "組織が選ばれていません。",
+    "Organization not found": "この組織は見つかりません。",
+    "Organization presence is not available in this server build": "この Cernere では、つないでいるかを調べられません。"
+   },
+   "parts": ["member-list"]
+  },
+  {
+   "op": "me.get",
+   "level": "read",
+   "about": "ログインしている人の名前、役割、外のアカウントとの連携",
+   "route": "GET /api/auth/me",
+   "input": {},
+   "output": {"id":{"type":"string","text":"文字","required":true}},
+   "empty": [],
+   "errors": {
+    "Unauthorized: No token provided": "ログインが要ります。",
+    "Internal server error": "Cernere の中で失敗しました。少し待ってから、もう一度試してください。",
+    "Invalid or expired token": "ログインの期限が切れました。もう一度ログインしてください。",
+    "Unauthorized: User not found": "アカウントが見つかりません。"
+   },
+   "note": "`email` は欄だけが残り、C++ 版ではいつも空。",
+   "parts": ["member-list"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "members.set-role",
+   "level": "human",
+   "about": "組織の中の役割を変える",
+   "route": "WS /auth member.update_role",
+   "input": {
+    "role": {"type":"string","enum":["owner","admin","maintainer","leader","member"],"required":true,"from":["入力欄「役割」"]},
+    "organizationId": {"type":"string","required":true,"from":["{$props.id}"]},
+    "userId": {"type":"string","required":true,"from":["{userId}"]}
+   },
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "organizationId is required": "組織が選ばれていません。",
+    "userId is required": "人が選ばれていません。",
+    "role is required": "役割を選んでください。",
+    "Member not found": "この人は、もう組織にいません。",
+    "Insufficient organization permissions": "この組織の人や役割を動かす権限がありません。",
+    "Cannot assign a role above your own": "自分より上の役割は付けられません。",
+    "Cannot change a member ranked above you": "自分より上の役割の人は変えられません。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`member.update_role` の証明)。",
+   "parts": ["member-list"]
+  },
+  {
+   "op": "members.remove",
+   "level": "human",
+   "about": "人を組織から外す。自分を渡すと、自分が抜ける",
+   "route": "WS /auth member.remove",
+   "input": {"organizationId":{"type":"string","required":true,"from":["{$props.id}"]},"userId":{"type":"string","required":true,"from":["{userId}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "organizationId is required": "組織が選ばれていません。",
+    "userId is required": "人が選ばれていません。",
+    "Member not found": "この人は、もう組織にいません。",
+    "Insufficient organization permissions": "この組織の人や役割を動かす権限がありません。",
+    "Cannot remove a member ranked above you": "自分より上の役割の人は外せません。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`member.remove` の証明)。 その組織での顔認証の同意も取り消される。",
+   "parts": ["member-list"]
+  },
+  {
+   "op": "organizations.update",
+   "level": "write",
+   "about": "組織の名前と説明を直す",
+   "route": "WS /auth organization.update",
+   "input": {
+    "name": {"type":"string","required":true,"from":["入力欄「名前」"]},
+    "description": {"type":"string","required":false,"from":["入力欄「説明」"]},
+    "organizationId": {"type":"string","required":true,"from":["{$props.id}"]}
+   },
+   "confirm": false,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "System admin required": "管理者だけが使えます。",
+    "organizationId is required": "組織が選ばれていません。",
+    "name is required": "名前を入れてください。",
+    "Organization not found": "この組織は見つかりません。"
+   },
+   "parts": ["organization-edit"]
+  },
+  {
+   "op": "organizations.delete",
+   "level": "human",
+   "about": "組織を消す。人の所属も消え、元に戻せない",
+   "route": "WS /auth organization.delete",
+   "input": {"organizationId":{"type":"string","required":true,"from":["{$props.id}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "System admin required": "管理者だけが使えます。",
+    "organizationId is required": "組織が選ばれていません。",
+    "Organization not found": "この組織は見つかりません。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`organization.delete` の証明)。 その組織を施設にした、顔認証の同意も取り消される。",
+   "parts": ["organization-edit"]
+  }
+ ],
+ "links": ["#organization-add-member","#organizations"]
+}

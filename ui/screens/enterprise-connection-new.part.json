@@ -1,0 +1,53 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "enterprise-connection-new",
+  "title": "企業のつなぎ方を足す所",
+  "own": true,
+  "emits": {"made": ["key"]},
+  "reads": {"all": {"op": "enterprise.list"}},
+  "body": [
+    {
+      "type": "form",
+      "fields": [
+        {
+          "name": "projectKey",
+          "label": "サービス",
+          "input": "select",
+          "required": true,
+          "optionsFrom": {"from": "$reads.all.projects", "value": "{key}", "label": "{name} ({key})"}
+        },
+        {
+          "name": "organizationId",
+          "label": "組織",
+          "input": "select",
+          "required": true,
+          "optionsFrom": {"from": "$reads.all.organizations", "value": "{id}", "label": "{name}"}
+        },
+        {"name": "teamDomain", "label": "Cloudflare の Team domain", "input": "text", "required": true, "max": 253, "hint": "例: example.cloudflareaccess.com"},
+        {"name": "audience", "label": "Application の AUD", "input": "text", "required": true, "max": 64, "hint": "Cloudflare に出ている 64 文字の番号です。"},
+        {
+          "name": "oidcClientId",
+          "label": "専用の OIDC クライアント",
+          "input": "select",
+          "required": true,
+          "optionsFrom": {"from": "$reads.all.clients", "value": "{clientId}", "label": "{name}"},
+          "hint": "戻り先が「https://(Team domain)/cdn-cgi/access/callback」の 1 つだけの物を選びます。"
+        },
+        {"name": "requireMfa", "label": "追加の認証を必ず求める", "input": "checkbox", "value": true, "blank": false},
+        {"name": "maxAuthenticationAge", "label": "もう一度確かめるまでの長さ (秒、60 から 86400)", "input": "number", "required": true, "value": "3600"},
+        {"name": "maxSessionSeconds", "label": "企業のログインが続く長さ (秒、60 から 86400)", "input": "number", "required": true, "value": "3600"},
+        {"name": "isActive", "label": "つなぎを使えるようにする", "input": "checkbox", "blank": false}
+      ],
+      "submit": {
+        "label": "つなぐ",
+        "op": "enterprise.save-connection",
+        "input": {"expectedRevision": null},
+        "look": "main",
+        "confirm": "「{$input.projectKey}」を {$input.teamDomain} とつなぎます。",
+        "done": "つなぎました。",
+        "emit": {"event": "made", "with": {"key": "{$result.projectKey}"}}
+      }
+    }
+  ]
+}

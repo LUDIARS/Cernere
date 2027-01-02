@@ -1,0 +1,163 @@
+{
+ "format": "cernere-ui-io/1",
+ "scene": "service",
+ "title": "サービス 1 つ",
+ "address": "#service",
+ "menu": false,
+ "own": true,
+ "state": {"key":""},
+ "needs": [{"part":"service-view","why":"登録の中身と、つながり具合を確かめます。"},{"part":"service-key","why":"鍵がもれた時に作り直し、使わないサービスを止めます。"},{"part":"service-column-list","why":"どんな利用者のデータを持つかを見ます。"}],
+ "parts": ["service-column-list","service-key","service-open","service-view"],
+ "reads": [
+  {
+   "op": "services.get",
+   "level": "read",
+   "about": "1 つのサービスの登録と定義",
+   "route": "WS /auth managed_project.get",
+   "input": {"key":{"type":"string","required":true,"from":["{$props.key}"]}},
+   "output": {
+    "clientId": {"type":"string","text":"文字","required":true},
+    "createdAt": {"type":"string","text":"ISO 8601 の時刻","required":true},
+    "description": {"type":"string","text":"文字","required":true},
+    "isActive": {"type":"boolean","text":"真偽","required":true},
+    "key": {"type":"string","text":"文字","required":true},
+    "name": {"type":"string","text":"文字","required":true},
+    "updatedAt": {"type":"string","text":"ISO 8601 の時刻","required":true}
+   },
+   "empty": [],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "key is required": "サービスが選ばれていません。",
+    "Project not found": "このサービスは見つかりません。"
+   },
+   "note": "`schemaDefinition` には、ここに書いていない項目 (権限の宣言など) も入る。",
+   "parts": ["service-key","service-view"]
+  },
+  {
+   "op": "services.connections",
+   "level": "read",
+   "about": "サービスのつながり具合",
+   "route": "WS /auth managed_project.connections",
+   "input": {"projectKey":{"type":"string","required":true,"from":["{$props.key}"]}},
+   "output": {
+    "connectionCount": {"type":"integer","text":"整数","required":true},
+    "connections[].connectedAt": {"type":"string","text":"ISO 8601 の時刻","required":true},
+    "connections[].connectionId": {"type":"string","text":"文字","required":true},
+    "lastConnectedAt": {"type":["string","null"],"text":"ISO 8601 の時刻 (空あり)","required":true}
+   },
+   "empty": ["いまはつながっていません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "projectKey is required": "サービスが選ばれていません。",
+    "Project not found": "このサービスは見つかりません。"
+   },
+   "parts": ["service-view"]
+  },
+  {
+   "op": "services.list",
+   "level": "read",
+   "about": "登録したサービスの全部。止めた物も出る",
+   "route": "WS /auth managed_project.list",
+   "input": {},
+   "output": {"[].frontendUrl":{"type":["string","null"],"text":"文字 (空あり)","required":true},"[].isActive":{"type":"boolean","text":"真偽","required":true},"[].key":{"type":"string","text":"文字","required":true}},
+   "empty": ["開けません。"],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。"
+   },
+   "parts": ["service-open"]
+  },
+  {
+   "op": "services.open-url",
+   "level": "read",
+   "about": "サービスを開く道。登録した戻り先に合うかも確かめる",
+   "route": "WS /auth managed_project.open_url",
+   "input": {"projectKey":{"type":"string","required":true,"from":["{$props.key}"]}},
+   "output": {"url":{"type":"string","text":"文字","required":true}},
+   "empty": [],
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "projectKey is required": "サービスが選ばれていません。",
+    "Project not found": "このサービスは見つかりません。",
+    "Project is inactive": "このサービスは止まっています。",
+    "Project has no frontend_url configured": "このサービスには、開くアドレスが登録してありません。",
+    "Invalid Composite destination": "登録してある戻り先と、サービスのアドレスが合いません。"
+   },
+   "parts": ["service-open"]
+  },
+  {
+   "op": "services.columns",
+   "level": "read",
+   "about": "サービスが持つ、利用者のデータの項目",
+   "route": "WS /auth managed_project.columns",
+   "planned": {"route":"WS /auth managed_project.columns","why":"今の口は、項目を名前の組で返す。宣言の一覧が回せるのは並びだけなので、並びで返す口が要る。今は画面の側で並べ直している (`managed_project.get` の `schemaDefinition.user_data.columns`)。"},
+   "input": {"key":{"type":"string","required":true,"from":["{$props.key}"]}},
+   "output": {
+    "columns[].deleted": {"type":"boolean","text":"真偽","required":true},
+    "columns[].description": {"type":["string","null"],"text":"文字 (空あり)","required":true},
+    "columns[].module": {"type":"string","text":"文字","required":true},
+    "columns[].name": {"type":"string","text":"文字","required":true},
+    "columns[].type": {"type":"string","text":"文字","required":true}
+   },
+   "empty": ["利用者のデータの項目はありません。"],
+   "errors": {"This account is waiting for approval. Request access from Cernere.":"管理者の許可を待っています。「利用の許可」で申請してください。","Project not found":"このサービスは見つかりません。"},
+   "parts": ["service-column-list"]
+  }
+ ],
+ "acts": [
+  {
+   "op": "services.rotate-key",
+   "level": "human",
+   "about": "サービスの鍵を作り直す。前の鍵はすぐ使えなくなる",
+   "route": "WS /auth managed_project.rotate_secret",
+   "input": {"key":{"type":"string","required":true,"from":["{$props.key}"]}},
+   "confirm": true,
+   "output": {"clientId":{"type":"string","text":"文字","required":true},"clientSecret":{"type":"string","text":"文字","required":true}},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "System admin required": "管理者だけが使えます。",
+    "key is required": "サービスが選ばれていません。",
+    "Project not found": "このサービスは見つかりません。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`managed_project.rotate_secret` の証明)。 `clientSecret` は、この答えでしか見られない。",
+   "parts": ["service-key"]
+  },
+  {
+   "op": "services.stop",
+   "level": "human",
+   "about": "サービスを止める。表とデータは残る",
+   "route": "WS /auth managed_project.delete",
+   "input": {"key":{"type":"string","required":true,"from":["{$props.key}"]}},
+   "confirm": true,
+   "output": {},
+   "errors": {
+    "This account is waiting for approval. Request access from Cernere.": "管理者の許可を待っています。「利用の許可」で申請してください。",
+    "Rate limit exceeded. Please try again later.": "短い間に続けて行ったので、止めています。少し待ってください。",
+    "Command failed": "処理できませんでした。少し待ってから、もう一度試してください。",
+    "Action authentication required": "この端末のパスキーで、本人だと確かめてください。",
+    "Action proof is missing, expired, or already used": "パスキーでの確かめの期限が切れました。もう一度やり直してください。",
+    "Action proof is invalid": "パスキーでの確かめが正しくありません。もう一度やり直してください。",
+    "Action proof does not match this operation": "確かめた内容と、行おうとした事が違います。もう一度やり直してください。",
+    "System admin required": "管理者だけが使えます。",
+    "key is required": "サービスが選ばれていません。",
+    "Project not found": "このサービスは見つかりません。"
+   },
+   "note": "行う前に、この端末のパスキーで確かめる (`managed_project.delete` の証明)。",
+   "parts": ["service-key"]
+  }
+ ],
+ "links": ["#service","#service-definition","#service-login","#service-sharing","#services"]
+}

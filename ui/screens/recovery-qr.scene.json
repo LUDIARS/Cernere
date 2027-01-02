@@ -1,0 +1,10 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "recovery-qr",
+  "title": "リカバリー QR",
+  "about": "端末を全部なくした時に備えます。",
+  "own": true,
+  "needs": [{"part": "recovery-pending", "why": "覚えの無い回復に気付いて、止めます。"}, {"part": "recovery-code-issue", "why": "端末をなくす前に、取り戻すための QR を作ります。"}],
+  "body": [{"type": "link", "label": "端末とログイン", "go": "hub-login"}, {"type": "part", "part": "recovery-pending"}, {"type": "part", "part": "recovery-code-issue"}]
+}

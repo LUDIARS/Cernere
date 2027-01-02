@@ -1,0 +1,20 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "service-open",
+  "title": "サービスを開く所",
+  "about": "開く道が登録してあり、戻り先にも合う時だけ、開けるようにする。",
+  "props": {"key": {"type": "text"}},
+  "reads": {"list": {"op": "services.list"}, "open": {"op": "services.open-url", "input": {"projectKey": "{$props.key}"}}},
+  "body": [
+    {
+      "type": "list",
+      "from": "$reads.list",
+      "key": "key",
+      "where": [{"path": "key", "is": "{$props.key}"}, {"path": "isActive", "is": true}, {"path": "frontendUrl", "empty": false}],
+      "empty": "開けません。",
+      "title": "サービスの画面",
+      "body": [{"type": "link", "label": "開く", "to": "{$reads.open.url}"}]
+    }
+  ]
+}

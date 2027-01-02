@@ -1,0 +1,20 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "enterprise-list",
+  "title": "Cloudflare とつないだサービスの一覧",
+  "emits": {"open": ["key"]},
+  "reads": {"all": {"op": "enterprise.list"}},
+  "body": [
+    {
+      "type": "list",
+      "from": "$reads.all.connections",
+      "key": "projectKey",
+      "empty": "つないだサービスはまだありません。",
+      "title": "{projectKey}",
+      "badges": [{"value": "使えます", "tone": "good", "when": {"path": "isActive", "is": true}}, {"value": "使っていません", "tone": "soft", "when": {"path": "isActive", "is": false}}],
+      "lines": ["{teamDomain}", "直した日 {updatedAt|datetime}"],
+      "body": [{"type": "link", "label": "設定と人を見る", "emit": {"event": "open", "with": {"key": "{projectKey}"}}}]
+    }
+  ]
+}

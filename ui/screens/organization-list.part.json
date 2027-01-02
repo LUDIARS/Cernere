@@ -1,0 +1,22 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "organization-list",
+  "title": "自分が入っている組織の一覧",
+  "emits": {"open": ["id"]},
+  "reads": {"mine": {"op": "organizations.list"}},
+  "words": {"role": {"owner": "オーナー", "admin": "管理者", "maintainer": "メンテナ", "leader": "リーダー", "member": "メンバー"}},
+  "body": [
+    {
+      "type": "list",
+      "from": "$reads.mine",
+      "key": "id",
+      "sort": [{"by": "name"}],
+      "empty": "入っている組織はまだありません。",
+      "title": "{name}",
+      "badges": [{"value": "{myRole|words:role}", "tone": "accent"}],
+      "lines": ["{slug}", {"value": "{description}", "when": {"path": "description", "empty": false}}],
+      "body": [{"type": "link", "label": "組織を見る", "emit": {"event": "open", "with": {"id": "{id}"}}}]
+    }
+  ]
+}

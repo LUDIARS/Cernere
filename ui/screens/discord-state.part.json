@@ -1,0 +1,28 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "part",
+  "name": "discord-state",
+  "title": "Discord Bot の様子",
+  "reads": {"bot": {"op": "discord.get"}},
+  "body": [
+    {"type": "text", "value": "動いています。", "tone": "good", "when": {"path": "$reads.bot.ready", "is": true}},
+    {"type": "text", "value": "動いていません。設定が足りないか、止めています。", "tone": "warn", "when": {"path": "$reads.bot.ready", "is": false}},
+    {
+      "type": "detail",
+      "rows": [
+        {"label": "Discord に登録するアドレス (Interactions Endpoint URL)", "value": "{$reads.bot.interactionsEndpointUrl}"},
+        {"label": "公開の鍵", "value": [{"when": {"path": "$reads.bot.publicKeyHex", "empty": false}, "value": "入れてあります"}, "まだありません"]},
+        {
+          "label": "Bot のトークン",
+          "value": [
+            {"when": {"path": "$reads.bot.botTokenUnreadable", "is": true}, "value": "読めません。入れ直してください"},
+            {"when": {"path": "$reads.bot.hasBotToken", "is": true}, "value": "入れてあります"},
+            "まだありません"
+          ]
+        },
+        {"label": "直した日", "value": "{$reads.bot.updatedAt|datetime|or:なし}"}
+      ]
+    },
+    {"type": "row", "body": [{"type": "text", "value": "公開の鍵とトークンは、今の画面で入れます。", "tone": "soft"}, {"type": "link", "label": "今の画面を開く", "screen": "/admin/discord-bot"}]}
+  ]
+}

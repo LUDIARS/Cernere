@@ -1,0 +1,12 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "services",
+  "title": "サービスの登録",
+  "about": "Cernere につながるサービスです。管理者だけが使えます。",
+  "needs": [{"part": "service-list", "why": "どのサービスがつながっているかを見て、直すサービスを選びます。"}],
+  "body": [
+    {"type": "row", "body": [{"type": "link", "label": "管理", "go": "hub-admin"}, {"type": "link", "label": "サービスを登録する", "go": "service-new"}]},
+    {"type": "part", "part": "service-list", "on": {"open": {"go": "service", "with": {"key": "{$event.key}"}}}}
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "format": "ludiars-ui/1",
+  "kind": "scene",
+  "name": "organization",
+  "title": "組織 1 つ",
+  "own": true,
+  "needs": [
+    {"part": "organization-head", "why": "どの組織を見ているかを確かめます。"},
+    {"part": "member-list", "why": "だれが、どの役割で入っているかを見て、直します。"},
+    {"part": "organization-edit", "why": "名前を直すか、組織を消します。"}
+  ],
+  "state": {"id": ""},
+  "body": [
+    {"type": "link", "label": "組織の一覧へ戻る", "go": "organizations"},
+    {"type": "text", "value": "一覧から選んでください。", "tone": "soft", "when": {"path": "$state.id", "empty": true}},
+    {"type": "part", "when": {"path": "$state.id", "empty": false}, "part": "organization-head", "with": {"id": "{$state.id}"}},
+    {
+      "type": "section",
+      "title": "メンバー",
+      "body": [
+        {"type": "part", "part": "member-list", "with": {"id": "{$state.id}"}},
+        {"type": "link", "label": "人を入れる", "go": "organization-add-member", "with": {"id": "{$state.id}"}}
+      ],
+      "when": {"path": "$state.id", "empty": false}
+    },
+    {"type": "part", "when": {"path": "$state.id", "empty": false}, "part": "organization-edit", "with": {"id": "{$state.id}"}, "on": {"gone": {"go": "organizations"}}}
+  ]
+}
