@@ -2,7 +2,6 @@
 #pragma once
 
 #include <boost/beast/websocket.hpp>
-#include <fstream>
 
 #include "app/service_connect.hpp"
 #include "core/openssl_bytes.hpp"
@@ -36,9 +35,6 @@ inline void prepare(World& w) {
 	w.config.rp_id = "id.example.test";
 	w.config.webauthn_origins = {frontend};
 	w.config.connect_owner = app::Config::ConnectOwner{frontend, admin, registration, host};
-	std::ifstream schema(std::filesystem::path(CR_TEST_DATA_DIR).parent_path() / "delegation_schema.sql");
-	if (!schema) throw std::runtime_error("Missing lab schema");
-	w.db.exec_script(std::string(std::istreambuf_iterator<char>(schema), {}));
 	if (!personal) {
 		w.db.query("INSERT INTO organizations(id,name,slug,created_by) VALUES($1,'Lab','lab',$2)", {tenant, admin});
 		w.db.query("INSERT INTO organization_members(organization_id,user_id,role) VALUES($1,$2,'owner')", {tenant, admin});
@@ -52,7 +48,32 @@ inline void prepare(World& w) {
 		           "VALUES($1,$2,$2,$3,$4,$5::jsonb)",
 		           {name == "sender" ? project : name, name, "client-" + name, core::bcrypt::hash(secret, 4), data.dump()});
 	}
-	authority = std::make_unique<Authority>(w.db, *w.sessions, w.config, policy());
+	const auto trusted = policy();
+	const Json settings{{"v","cc.business.v2"}, {"service",trusted.sender}, {"peerKey",trusted.sender_key},
+	                    {"recipient",trusted.audience}, {"recipientKey",trusted.receiver_key}, {"site",trusted.site},
+	                    {"runner",trusted.runner}, {"provider",trusted.provider}, {"model",trusted.model},
+	                    {"revision",trusted.consent_version}, {"maxMicros",trusted.budget_micros}, {"maxUses",trusted.max_uses},
+	                    {"profile",trusted.profile}, {"project",trusted.project}, {"contract",trusted.contract},
+	                    {"dataClass",trusted.data_class}, {"currency",trusted.currency}, {"resource",trusted.resource},
+	                    {"actor",trusted.actor}, {"senderId",trusted.sender_id},
+	                    {"operations", {{"nexus:connect",{{"operation",101},{"version",1}}},
+	                                    {"nexus:read",{{"operation",102},{"version",1}}},
+	                                    {"nexus:delegate",{{"operation",103},{"version",1}}}}}};
+	const auto configured = [&](const std::optional<std::string>& raw) {
+		return wire::delegation::configured([&](const std::string& name) {
+			return name == "CERNERE_DELEGATION_POLICY" ? raw : std::nullopt;
+		}, w.db, *w.sessions, w.config);
+	};
+	LAPILLI_CHECK(!configured(std::nullopt));
+	auto invalid = settings;
+	invalid["maxUses"] = 1.5;
+	for (const auto& bad : {std::string{}, invalid.dump(), "{\"revision\":7," + settings.dump().substr(1),
+	                        "{\"extra\":1," + settings.dump().substr(1)}) {
+		bool denied = false;
+		try { (void)configured(bad); } catch (const core::ConfigError&) { denied = true; }
+		LAPILLI_CHECK(denied);
+	}
+	authority = configured(settings.dump());
 	authority->register_owner_commands(*w.dispatcher);
 	authority->register_project_commands(w.project_dispatcher);
 	stage().db = std::make_unique<Breakable>(w.db);
@@ -200,7 +221,10 @@ struct Browser {
 		return read().at("payload").at("code").get<std::string>();
 	}
 	std::string consent(const Authority::Peer& peer, const std::string& scope = "nexus:delegate") {
-		auto preview = send("preview", {{"connectionId", peer.id()}, {"scope", scope}});
+		return consent(peer.id(), scope);
+	}
+	std::string consent(const std::string& connection, const std::string& scope) {
+		auto preview = send("preview", {{"connectionId", connection}, {"scope", scope}});
 		if (!preview.contains("payload")) throw std::runtime_error("Preview denied");
 		auto terms = preview.at("payload");
 		LAPILLI_CHECK(terms.at("terms").at("tenantId") == tenant && terms.at("terms").at("scope") == scope);

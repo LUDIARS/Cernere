@@ -28,7 +28,7 @@ LAPILLI_TEST("WebAuthn consent, actual Ct peers, durable one-use operations and 
 	register_key(project, stage().keys.at("sender"));
 	register_key("beta", stage().keys.at("beta"));
 	allow(project, "beta");
-	auto running = stage().open({.look=100ms, .hold=300ms, .silence=90000ms, .stale=2000ms});
+	auto running = stage().open({.look=100ms, .hold=300ms, .silence=90000ms, .stale=2000ms}, &a);
 	Service sender("sender", stage().keys.at("sender"), true);
 	Service receiver("beta", stage().keys.at("beta"), true);
 	LAPILLI_CHECK(sender.open_session() == "ok" && receiver.open_session() == "ok");
@@ -64,6 +64,32 @@ LAPILLI_TEST("WebAuthn consent, actual Ct peers, durable one-use operations and 
 	auto verify = [&](const Json& grant) {
 		return Json{{"v",v},{"grantRef",grant.at("grantRef")},{"binding",binding},{"intent",intent}};
 	};
+	// Use the shipping service-link.command endpoint, with no in-process Peer handoff.
+	const auto transport = [&](Service& endpoint, const std::string& action, const Json& body) {
+		auto answer = endpoint.ask("cernere", 0x0504, endpoint.last.at("token").as_string(),
+		    Fields::object({{"module","delegation"},{"action",action},{"payload",body.dump()}}));
+		return answer.body ? Json::parse(answer.body->at("result").as_string()) : Json();
+	};
+	const Json hello_body{{"v", v}};
+	LAPILLI_CHECK(transport(receiver, "channel", hello_body).is_null());
+	LAPILLI_CHECK(transport(sender, "channel", {{"v", v}, {"connectionId", from.id()}}).is_null());
+	const auto address = transport(sender, "channel", hello_body);
+	LAPILLI_CHECK(address == transport(sender, "channel", hello_body) && address.at("connectionId") != from.id());
+	const auto direct = browser.consent(address.at("connectionId").get<std::string>(), "nexus:delegate");
+	const Json direct_ticket{{"v",v},{"consentId",direct}};
+	LAPILLI_CHECK(transport(sender, "ticket", {{"v",v},{"consentId",id}}).is_null());
+	LAPILLI_CHECK(transport(sender, "ticket", direct_ticket).contains("ticket"));
+	const auto original = binding;
+	binding = address;
+	binding["generation"] = 1;
+	intent["requestId"] = "runtime";
+	const auto once = verify(owner.ask("grant",request_grant(direct)));
+	LAPILLI_CHECK(owner.ask("grant_verify",once).contains("proof"));
+	LAPILLI_CHECK(owner.ask("grant_verify",once).is_null());
+	LAPILLI_CHECK(browser.send("revoke", {{"grantId",direct}}).at("payload").at("revoked") == true);
+	LAPILLI_CHECK(transport(sender, "ticket", direct_ticket).is_null());
+	binding = original;
+	intent["requestId"] = "request-1";
 	for (const auto* key : {"scope","operation","version","resource","limitMicros"}) {
 		auto changed = request_grant(id);
 		changed["intent"][key] = key == std::string("limitMicros") ? Json(101) : Json("other");
@@ -117,7 +143,7 @@ LAPILLI_TEST("WebAuthn consent, actual Ct peers, durable one-use operations and 
 	LAPILLI_CHECK(info.at("consent").at("actor") == "actor" && info.at("consent").at("service") == "sender");
 	LAPILLI_CHECK(owner.ask("grant_verify",exchange).is_null());
 	LAPILLI_CHECK(owner.ask("grant",request_grant(id)) == grant);
-	LAPILLI_CHECK(w.db.query("SELECT 1 FROM cr_operation_proof WHERE consumed_at IS NOT NULL").size() == 1);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM cr_operation_proof WHERE consumed_at IS NOT NULL AND request_id<>'runtime'").size() == 1);
 	Authority restarted(w.db, *w.sessions, w.config, policy());
 	LAPILLI_CHECK(status([&] { restarted.caller(from,id); }) == 401);
 
@@ -208,6 +234,6 @@ LAPILLI_TEST("WebAuthn consent, actual Ct peers, durable one-use operations and 
 	LAPILLI_CHECK(wait_until([&] { return !fresh.live(); }));
 	LAPILLI_CHECK(!active.authorize(celeritas::SubjectUse::Execute));
 	LAPILLI_CHECK(owner.ask("grant_verify",last).is_null());
-	LAPILLI_CHECK(w.db.query("SELECT 1 FROM cr_operation_proof WHERE consumed_at IS NOT NULL").size() == 2);
+	LAPILLI_CHECK(w.db.query("SELECT 1 FROM cr_operation_proof WHERE consumed_at IS NOT NULL AND request_id<>'runtime'").size() == 2);
 }
 } // namespace cr::test

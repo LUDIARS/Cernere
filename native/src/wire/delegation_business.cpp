@@ -1,5 +1,5 @@
 // Domain: service-link
-// @spec cc.business.v2 (isolated adapter)
+// @spec Cr 業務委託 / cc.business.v2
 #include "wire/delegation_internal.hpp"
 
 namespace cr::app::connect {

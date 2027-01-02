@@ -1,5 +1,5 @@
 // Domain: service-link
-// @spec Cr 業務認可の候補 (外部操作番号は未割当)
+// @spec Cr 業務委託
 #pragma once
 
 #include <celeritas/operation.hpp>
@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "app/dispatch.hpp"
+#include "core/env.hpp"
 #include "app/project_dispatch.hpp"
 
 namespace cr::wire::delegation {
@@ -49,6 +50,9 @@ public:
 	Authority& operator=(const Authority&) = delete;
 	void register_owner_commands(app::Dispatcher& dispatcher);
 	Peer authenticate(const celeritas::Credentials& credentials);
+	// Only the authenticated inbound service command may reach this adapter.
+	Json transport(const Peer& peer, const std::string& action, const std::string& payload);
+	bool sender(const std::string& name) const { return policy_.sender == name; }
 	void register_project_commands(app::ProjectDispatcher& dispatcher);
 	std::string ticket(const Peer& sender, const std::string& grant_id);
 	void prepare_resume(const Peer& sender, const std::string& grant_id, const std::string& ticket);
@@ -77,5 +81,9 @@ private:
 	struct Pending { std::string connection, digest; Clock::time_point until; };
 	std::map<std::string, Pending> pending_;
 };
+
+// Absent policy leaves all handlers unregistered. Invalid configuration aborts startup.
+std::unique_ptr<Authority> configured(const core::EnvSource& env, io::Database& db,
+                                       app::SessionStore& sessions, const app::Config& config);
 
 } // namespace cr::wire::delegation

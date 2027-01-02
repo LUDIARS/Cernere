@@ -1,10 +1,10 @@
-# Cr 業務委託の隔離契約案
+# Cr 業務委託
 
 Cr #232 の operator:identity は本人照会だけに使う。この文書は Cc の
-`cc.business.v2` 提案を Cr の隔離実装に対応付けたもの。Cc 側の対象は
+`cc.business.v2` 契約と Cr の常駐サーバの対応を示すもの。Cc 側の対象は
 `c77fdbe5ff776a7a44774d8c09395d79c7df10f7`。通知された契約 SHA-256 は
 `e6cf06d8a588f5d83f7364160c4021f92f988753518a7c6e1da1d93fc430215d`。
-原文とのバイト照合と、双方の実装を接続した相互運用試験は未了。
+契約原文のバイト照合と、常駐サーバの接続口を使った双方の実装の再検収は未了。
 
 ## 初回だけ行うこと
 
@@ -37,7 +37,7 @@ Cr の信頼済み設定で発行元、登録済み Cc のホスト、本人 UUI
 既存の module_request/response の payload に以下のフィールドだけを許す。
 v は全て cc.business.v2。JSON の重複、型変換、未知フィールドは拒否する。
 整数は 0..9007199254740991。At は UTC Unix 秒、iat/exp は UTC ISO 8601。
-1単位は同意した ISO 4217 通貨の 10^-6。試験の通貨許可は JPY/USD/EUR に限定。
+1単位は同意した ISO 4217 通貨の 10^-6。通貨許可は JPY/USD/EUR に限定。
 
 |action|要求|成功|
 |---|---|---|
@@ -66,7 +66,7 @@ v は全て cc.business.v2。JSON の重複、型変換、未知フィールド�
   consent は consentId,revision,issuer,userId,tenantKind,tenantId,membershipRole,
   projectKey,recipient,actor,service,peerKey,route,scopes,dataClass,currency,maxMicros,
   maxUses,expiresAt。route は site,runner,provider,profile,model,project,contract。
-  実結合前の仮割当ては aud=recipient=受領サービス名、actor=許可された使用主体の登録 ID、
+  割当ては aud=recipient=受領サービス名、actor=許可された使用主体の登録 ID、
   service=送信サービス名、peerKey=Ct が照合した送信者 SPKI SHA-256。
   この対応、scope ごとの操作番号と版、送信者証明の参照、通貨は Cc と実結合で照合が必要。
 - grant_revoke は現在の本人確認を要求する。登録・同意は削除せず失効印を残す。
@@ -81,7 +81,7 @@ ticket を発行し、最長300秒、元の同意期限以内に切る。DB に�
 1件だけ保持する。旧接続停止後に同じサービス鍵で認証された新接続が prepare_resume
 で券を示す。15秒以内に grant_rebind が同じ新接続と世代増分を提示した場合だけ、
 券の消費と接続変更を同じ取引で確定する。新しい券は新接続で改めて取得する。
-この事前確認はテスト内の Ct 受信ハンドルで実行し、未合意の公開操作は割り当てない。
+この事前確認には下記の mTLS サービス接続を使う。SFPC の新規操作番号は割り当てない。
 Cr 再起動後は受信参照がないため再同意を要する。古い証明・券・参照は復活させない。
 
 Cr は本人・承認の上限・同意・世代・取消・操作参照の消費を管理する。
@@ -91,9 +91,52 @@ Cc で実行直前に現行の Ct 接続・認可を確認し、Cr 不通時や�
 Cr の応答後の取消伝達、実行前の最終照会、Ct と別のプロジェクト WS の対応付け、
 接続証明・再接続券のハンドオフ方法は実結合の受入事項。
 
-## 検証範囲
+## 常駐サーバと設定
 
-CMake の BUILD_TESTING と CR_DELEGATION_LAB=ON の隔離試験に限定する。
-live_delegation_tests は使い捨ての PostgreSQL と Redis、合成の鍵を必要とする。
-tests/delegation_schema.sql は試験専用で、実環境の migration ではない。
-通常版には発行・消費ハンドラを登録しない。実環境への有効化は未承認。
+通常の cernere-server に組み込む。信頼された運用者だけが設定する
+`CERNERE_DELEGATION_POLICY` が未設定なら、業務用のハンドラは登録しない。
+空・不正な設定、本人固定設定の欠落、mTLS 待受けの欠落、台帳の未適用時は
+`--check` と起動が失敗する。例外には設定値を含めない。本人固定は
+`CERNERE_CONNECT_CONCORDIA_PIN`、発行鍵は既存の PASETO 鍵を使う。
+鍵の自動作成や相手が申告した鍵の採用は行わない。
+
+設定は以下の全21項目だけを持つ厳格な JSON オブジェクト。上限8192バイト。
+操作番号は対象サービスの正式な契約に合わせて運用者が事前に固定する。
+操作や対象の範囲変更時には新たな本人同意が必要になる。
+
+- v は cc.business.v2。service、peerKey は送信サービスと SPKI SHA-256、
+  recipient、recipientKey は受信サービスと SPKI SHA-256。指紋は小文字16進64桁。
+- actor、senderId、site、runner、provider、model、profile、project、contract、
+  dataClass、resource は固定文字列。サービス名と同様に各1..128文字、英数字と _ . - のみ。
+- revision は1..2147483647、currency は JPY、USD、EUR のいずれか。
+  maxMicros は0..9007199254740991、maxUses は1..1000000。各数値は整数。
+- operations は許可する scope をキーとし、それぞれ operation と version の2項目を持つ。
+  いずれも1..65535の整数。空の対応表や同一操作・版の重複割当ては拒否。
+
+## Celeritas の受信側との接続
+
+既存の service-link.command（0x0504、版1）の module=delegation に限定する。
+送信元は登録済みの service。接続の相手鍵、サービス資格と世代を確認し、
+受信側だけが持つ接続の参照を使う。ローカル IPC、別サービス、任意の接続番号での
+代用はできない。payload は JSON 文字列で、応答は既存どおり result に入る。
+以下の v は必ず cc.business.v2。本人の operatorToken はこの経路に渡さない。
+
+|action|payload の全項目|result の項目|
+|---|---|---|
+|channel|v|connectionId, senderId|
+|ticket|v, consentId|ticket|
+|prepare_resume|v, consentId, ticket|connectionId, senderId|
+
+channel を同じ接続で15秒より短い間隔で呼ぶ。接続番号の変化や応答途絶時は
+実行を停止する。ticket は同意した接続だけで取得できる。新接続で
+prepare_resume が成功した後も、別の業務用 /ws/project で grant_rebind が必要。
+channel の応答だけで本人の権限は得られない。送信者や送信先の秘密をログへ出さない。
+
+## 台帳と検証範囲
+
+PostgreSQL の移行092に続く新規移行093は cr_delegation と cr_operation_proof を
+同時に作成する。既存行の更新や削除は行わない。同名の台帳があれば衝突を解消するまで
+適用を止める。092だけの配備と分け、093の本番適用と有効化には個別の承認が必要。
+通常の CTest で live_delegation_tests と live_delegation_personal_tests を実行する。
+使い捨て PostgreSQL と Redis、合成の本人・鍵を使い、業務用接続での承認と消費、
+別の接続での拒否、取消、再接続を確かめる。実利用者の操作は代行しない。

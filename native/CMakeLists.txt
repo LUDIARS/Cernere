@@ -229,12 +229,18 @@ cr_target(cr_outbound)
 
 # サービス間の接続の受け口。
 add_library(cr_wire STATIC
+  src/wire/delegation.cpp
+  src/wire/delegation_owner.cpp
+  src/wire/delegation_link.cpp
+  src/wire/delegation_business.cpp
+  src/wire/delegation_host.cpp
   src/wire/service_book.cpp
   src/wire/service_commands.cpp
   src/wire/service_link.cpp
   src/wire/subject_ledger.cpp)
-target_link_libraries(cr_wire PUBLIC cr_app portus::portus PRIVATE Celeritas::celeritas)
+target_link_libraries(cr_wire PUBLIC cr_app portus::portus Celeritas::celeritas)
 cr_target(cr_wire)
+add_library(cr_delegation ALIAS cr_wire)
 
 add_executable(cernere-server src/app/server_main.cpp)
 target_link_libraries(cernere-server PRIVATE cr_outbound cr_wire cernere_screen_files)
@@ -278,15 +284,7 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
     add_test(NAME cernere.${name}_tests COMMAND ${name}_tests)
   endforeach()
   # 実際の Redis / Postgres を使うテスト。CR_TEST_REDIS_URL / CR_TEST_DATABASE_URL が無ければ skip (77)。
-  option(CR_DELEGATION_LAB "Isolated delegation contract and test endpoints" OFF)
-  if(CR_DELEGATION_LAB)
-    set_property(SOURCE src/app/passkey.cpp src/app/service_connect.cpp src/app/ws_project_session.cpp APPEND PROPERTY COMPILE_DEFINITIONS CR_DELEGATION_LAB=1)
-    add_library(cr_delegation STATIC src/wire/delegation.cpp src/wire/delegation_owner.cpp src/wire/delegation_link.cpp src/wire/delegation_business.cpp)
-    target_link_libraries(cr_delegation PUBLIC cr_wire Celeritas::celeritas)
-    cr_target(cr_delegation)
-    set(delegation_live live_delegation)
-  endif()
-  foreach(name ${delegation_live} live_redis live_pg live_ws live_http live_browser live_oidc live_external live_glab live_glab_chain live_notify_vob live_operator live_site_data live_parity live_workload live_service_link live_service_command live_service_subject live_service_connect)
+  foreach(name live_delegation live_redis live_pg live_ws live_http live_browser live_oidc live_external live_glab live_glab_chain live_notify_vob live_operator live_site_data live_parity live_workload live_service_link live_service_command live_service_subject live_service_connect)
     add_executable(${name}_tests tests/${name}_tests.cpp)
     target_link_libraries(${name}_tests PRIVATE cr_app Lapilli::test_main)
     target_compile_definitions(${name}_tests PRIVATE CR_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
@@ -296,12 +294,10 @@ if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
     set_tests_properties(cernere.${name}_tests PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK cernere_live
       ENVIRONMENT "CR_MIGRATIONS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../migrations")
   endforeach()
-  if(CR_DELEGATION_LAB)
-    target_link_libraries(live_delegation_tests PRIVATE cr_delegation)
-    add_test(NAME cernere.live_delegation_personal_tests COMMAND live_delegation_tests)
-    set_tests_properties(cernere.live_delegation_personal_tests PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK cernere_live
-      ENVIRONMENT "CR_MIGRATIONS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../migrations;CR_TEST_DELEGATION_PERSONAL=1")
-  endif()
+  target_link_libraries(live_delegation_tests PRIVATE cr_wire)
+  add_test(NAME cernere.live_delegation_personal_tests COMMAND live_delegation_tests)
+  set_tests_properties(cernere.live_delegation_personal_tests PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK cernere_live
+    ENVIRONMENT "CR_MIGRATIONS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../migrations;CR_TEST_DELEGATION_PERSONAL=1")
   target_link_libraries(live_browser_tests PRIVATE cernere_screen_files)
   target_link_libraries(live_service_connect_tests PRIVATE cernere_screen_files)
   foreach(name live_http live_ws app_external)

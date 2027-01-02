@@ -389,7 +389,6 @@ Json operator_session(ProjectCommandContext& ctx, const Json& p, bool logout = f
 
 } // namespace
 
-#ifdef CR_DELEGATION_LAB
 // Internal only. The grant ledger retains a digest, never the operator token.
 // The same #232 checks hold their locks until the caller's transaction ends.
 Json checked_business_operator(io::Database& tx, ProjectCommandContext& ctx, const std::string& digest) {
@@ -404,7 +403,6 @@ Json checked_business_operator(io::Database& tx, ProjectCommandContext& ctx, con
 	if (ctx.redis.get(key) != raw) throw changed();
 	return view(record);
 }
-#endif
 
 const Kind* find_kind(std::string_view name) {
 	const auto found = std::ranges::find(kinds, name, &Kind::name);

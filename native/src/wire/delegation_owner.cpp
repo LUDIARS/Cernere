@@ -1,5 +1,5 @@
 // Domain: service-link
-// @spec Cr 業務認可の候補
+// @spec Cr 業務委託
 #include "wire/delegation_internal.hpp"
 
 #include "app/service_connect.hpp"

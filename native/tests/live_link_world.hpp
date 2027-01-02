@@ -86,10 +86,11 @@ struct Stage {
 		Running& operator=(const Running&) = delete;
 		~Running();
 	};
-	[[nodiscard]] Running open(wire::LinkLimits limits = {.look = 20ms, .hold = 300ms, .silence = 2000ms, .stale = 500ms}) {
+	[[nodiscard]] Running open(wire::LinkLimits limits = {.look = 20ms, .hold = 300ms, .silence = 2000ms, .stale = 500ms},
+	                           wire::delegation::Authority* authority = nullptr) {
 		link.reset();
 		link = std::make_unique<wire::ServiceLink>(app::AuthDeps{*db, *world().sessions, world().config, &world().projects, &world().registry, &world().external},
-		                                           world().project_dispatcher, limits, local_name("cernere"));
+		                                           world().project_dispatcher, limits, local_name("cernere"), authority);
 		return {};
 	}
 };
