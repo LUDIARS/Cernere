@@ -24,6 +24,8 @@ namespace cr::app {
 
 using Json = lapilli::json::Json;
 
+struct ProjectClaims;
+
 struct ProjectCommandContext {
 	const std::string& project_key;
 	io::Database& db;
@@ -31,6 +33,7 @@ struct ProjectCommandContext {
 	ProjectRegistry& projects;
 	io::Redis& redis;
 	External* external = nullptr;
+	const ProjectClaims* verified_project = nullptr; // operator.* は接続の資格を同じ DB スナップショットで再確認する。
 };
 
 using ProjectHandler = std::function<Json(ProjectCommandContext& ctx, const Json& payload)>;
