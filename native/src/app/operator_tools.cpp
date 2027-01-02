@@ -126,8 +126,7 @@ Outcome project_credentials(const std::vector<std::string>& arguments, const cor
 			rotate_project_secret(stores.db, input, deliver);
 		} else {
 			io::Redis redis(io::parse_redis_url(stores.env("REDIS_URL").value(), std::nullopt));
-			Config config;
-			config.is_development = read_is_development(stores.env);
+			const auto config = load_project_registration_config(stores.env);
 			SchemaChange change;
 			change.create = change.trusted_operator = true;
 			change.deliver = deliver;

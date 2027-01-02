@@ -106,6 +106,27 @@ std::optional<Registration> find_registration(io::Database& db, const std::strin
 	return Registration{key, *row[0], *row[1], *row[4], *row[5], row[2] == "t", core::require_integer<std::int64_t>(*row[3])};
 }
 
+// Credential changes require an independently provisioned Cr owner and destination.
+Json registration_owner(const Config& config, const std::string& user, const std::string& host) {
+	const auto& pin = config.connect_owner;
+	if (!pin || pin->issuer != config.oidc_issuer || pin->user != user || pin->host != host)
+		throw AppError(403, "Registration requires the designated Concordia owner");
+	return Json{{"issuer", pin->issuer}, {"userId", pin->user}, {"tenant", pin->tenant}, {"host", pin->host}};
+}
+
+void require_owner_account(io::Database& tx, const std::string& user) {
+	const auto rows = tx.query(
+	    "SELECT 1 FROM users u WHERE u.id=$1 AND u.role='admin' AND u.access_status='active' AND NOT EXISTS "
+	    "(SELECT 1 FROM account_federation_members m JOIN account_federations f ON f.id=m.federation_id "
+	    "WHERE m.user_id=u.id AND f.primary_user_id<>u.id) FOR SHARE OF u", {user});
+	if (rows.empty()) throw AppError(403, "Registration requires the designated Concordia owner");
+}
+
+void require_pinned_registration(const std::optional<Registration>& found, const Config::ConnectOwner& pin) {
+	if (found && (found->connected_host != pin.host || found->tenant != pin.tenant))
+		throw AppError(403, "Registration does not match the configured Concordia owner target");
+}
+
 /** 生きている登録が、別の使い方で先に取られた鍵ではないこと。 */
 void require_same_host(const Registration& found, const std::string& host) {
 	if (found.active && found.connected_host != host) throw AppError(409, "The project key for this service is used by another registration", "service_connect_taken");
@@ -169,7 +190,7 @@ Json binding(io::Database& db, const Config& config, const Json& record, const s
 	if (!issuer || issuer->protocol != "https:" || issuer->origin() != config.oidc_issuer || !kind ||
 	    !is_connectable(config, host) || project_key(*kind, host) != text(record, "projectKey")) throw changed();
 	const auto user = text(record, "userId");
-	const std::string tenant = found ? found->tenant : "personal";
+	const std::string tenant = found ? found->tenant : config.connect_owner ? config.connect_owner->tenant : std::string{};
 	Json out{{"issuer", config.oidc_issuer}, {"scope", "operator:identity"}, {"tenantKind", "personal"},
 	         {"tenantId", user}, {"membershipRole", nullptr}, {"credentialGeneration", found ? found->generation : -1},
 	         {"registration", found ? lapilli::crypto::sha256_hex(found->client_id + "/" + found->revision) : ""}};
@@ -221,6 +242,7 @@ Json describe(CommandContext& ctx, const Json& p) {
 Json issue_code(CommandContext& ctx, const Json& p, const std::string& purpose) {
 	const auto asked = read_asked(ctx, p);
 	if (!is_pkce_s256_challenge(std::string_view(asked.challenge))) throw AppError(400, "codeChallenge must be a PKCE S256 challenge");
+	const auto owner = purpose == "login" ? Json(nullptr) : registration_owner(ctx.config, ctx.user_id, asked.host);
 	Json source = Json::object(), record;
 	bind_source(ctx, source);
 	snapshot(ctx.db, [&](io::Database& tx) {
@@ -232,6 +254,11 @@ Json issue_code(CommandContext& ctx, const Json& p, const std::string& purpose) 
 		if (purpose == "link" && registered) throw AppError(409, "This service is already connected", "service_connect_exists");
 		if (purpose == "relink" && !registered) throw AppError(409, "This service is not connected yet", "service_connect_missing");
 		if (purpose == "login" && (!registered || found->client_id != text(p, "clientId"))) throw AppError(409, "This service is not connected", "service_connect_missing");
+		if (!owner.is_null()) {
+			require_pinned_registration(found, *ctx.config.connect_owner);
+			require_owner_account(tx, ctx.user_id);
+			record["registrationOwner"] = owner;
+		}
 		record["purpose"] = purpose;
 		record["service"] = asked.kind.name;
 		record["host"] = asked.host;
@@ -267,18 +294,32 @@ Json give_credentials(io::Database& tx, AuthDeps& deps, const Json& record) {
 	const auto key = text(record, "projectKey"), host = text(record, "host"), user = text(record, "userId");
 	const Kind* kind = find_kind(text(record, "service"));
 	if (kind == nullptr) throw AppError(400, "Unknown service");
+	const auto owner = registration_owner(deps.config, user, host);
+	if (!record.contains("registrationOwner") || record.at("registrationOwner") != owner) throw changed();
 	if (text(record, "purpose") == "link") tx.exec_script("LOCK TABLE managed_projects IN SHARE ROW EXCLUSIVE MODE");
 	const auto found = find_registration(tx, key, true);
 	if (found) require_same_host(*found, host);
 	if ((found && found->active) != (text(record, "purpose") == "relink")) throw AppError(409, "Registration changed");
+	require_pinned_registration(found, *deps.config.connect_owner);
+	require_owner_account(tx, user);
 	require_binding(record, binding(tx, deps.config, record, found));
+	check_time(record, true);
+	// Claim the DB reservation only after the genuine owner and project snapshot have been verified.
+	const auto& pin = *deps.config.connect_owner;
+	const io::PgParams reservation{key, pin.issuer, user, pin.tenant, host};
+	tx.query("INSERT INTO concordia_registration_reservation(project_key,issuer,owner_id,tenant,host) "
+	         "VALUES($1,$2,$3,$4,$5) ON CONFLICT(singleton) DO NOTHING", reservation);
+	if (tx.query("SELECT 1 FROM concordia_registration_reservation WHERE project_key=$1 AND issuer=$2 "
+	             "AND owner_id=$3 AND tenant=$4 AND host=$5 FOR SHARE", reservation).empty())
+		throw AppError(403, "Concordia reservation does not match the configured owner target");
+	check_time(record, true);
 	Json issued;
 	if (!found || !found->active) {
 		const Json definition{{"project", {{"key", key}, {"name", std::string(kind->title) + " (" + host + ")"}, {"description", "ログインのときに自動でつないだサービス"}}},
 		                      {"endpoint", {{"url", "https://" + host}}},
-		                      {"connected_host", host}, {"operator_tenant", found ? found->tenant : "personal"}};
+		                      {"connected_host", host}, {"operator_tenant", deps.config.connect_owner->tenant}};
 		// 同じときに別の要求が先に登録していれば、ここで 409 になる。
-		issued = update_schema(tx, deps.sessions.redis(), deps.config, key, definition, {.admin = user, .create = true});
+		issued = update_schema(tx, deps.sessions.redis(), deps.config, key, definition, {.admin = user, .create = true, .service_connect = true});
 	} else if (text(record, "purpose") != "relink") {
 		throw AppError(409, "This service is already connected", "service_connect_exists");
 	}
@@ -449,6 +490,7 @@ HttpReply redeem(AuthDeps& deps, const Json& body, const AuthRequestCtx& ctx) {
 			// 続けてログインも済ませる。同じ人、同じ PKCE の番号を、その登録のためだけに出す。
 			Json next = record;
 			next["purpose"] = "login";
+			next.erase("registrationOwner");
 			const auto found = find_registration(tx, text(record, "projectKey"));
 			if (!found || !found->active || found->client_id != text(given, "clientId") || found->connected_host != text(record, "host")) throw changed();
 			next["binding"] = binding(tx, deps.config, next, found);

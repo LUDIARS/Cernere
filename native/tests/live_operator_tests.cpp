@@ -6,6 +6,7 @@
 
 #include "app/operator_tools.hpp"
 #include "app/preflight.hpp"
+#include "app/service_connect.hpp"
 #include "io/migrate.hpp"
 #include "core/bcrypt.hpp"
 #include "core/integer.hpp"
@@ -23,7 +24,10 @@ namespace {
 
 const std::string vault = "http://127.0.0.1:23456/api/v1/vault";
 
+std::optional<std::string> connect_pin;
 std::optional<std::string> env(const std::string& name) {
+	if (name == "CERNERE_CONNECT_CONCORDIA_PIN") return connect_pin;
+	if (name == "FRONTEND_URL" || name == "CERNERE_OIDC_ISSUER") return "https://id.example.test";
 	if (name == "DATABASE_URL") return test::env_or_empty("CR_TEST_DATABASE_URL");
 	if (name == "REDIS_URL") return test::env_or_empty("CR_TEST_REDIS_URL");
 	if (name == "EXCUBITOR_PORT") return "23456";
@@ -60,7 +64,7 @@ std::vector<io::PgValue> project(const std::string& key) {
 std::string register_project(const Json& definition) {
 	const auto file = std::filesystem::temp_directory_path() / ("cernere-definition-" + app::random_uuid() + ".json");
 	std::ofstream(file) << lapilli::json::stringify(definition);
-	const auto result = run({"register-project", "--file", lapilli::fs::to_utf8(file), "--service", "ops"});
+	const auto result = run({"register-project", "--file", lapilli::fs::to_utf8(file), "--service", "ops", "--env-prefix", "OPS"});
 	std::filesystem::remove(file);
 	return result;
 }
@@ -131,6 +135,45 @@ LAPILLI_TEST("register-project と rotate-project-secret は、秘密を Vault �
 	LAPILLI_CHECK(world().network.sent().empty());
 	const auto again = project("ops");
 	LAPILLI_CHECK(again.at(1) == row.at(1) && again.at(2) == "true" && again.at(3) == "Again");
+}
+
+LAPILLI_TEST("register-project respects the reserved Concordia target") {
+	const auto key = app::connect::project_key(*app::connect::find_kind("concordia"), "cc.example.test");
+	const Json reserved{{"project", {{"key", key}, {"name", "Fixture"}}}};
+	const auto pin = Json{{"issuer", "https://id.example.test"}, {"host", "cc.example.test"},
+	                      {"userId", admin}, {"tenantKind", "personal"}, {"tenantId", admin}}.dump();
+	const auto guarded = [&](const Json& payload) {
+		connect_pin = pin;
+		const auto result = register_project(payload);
+		connect_pin.reset();
+		return result;
+	};
+	vault_answers();
+	LAPILLI_CHECK_EQ(guarded(reserved), std::string("failed: Service connection must use the registration flow"));
+	LAPILLI_CHECK(project(key).empty() && world().network.sent().empty());
+	LAPILLI_CHECK_EQ(register_project(reserved), std::string("failed: Service connection must use the registration flow"));
+	LAPILLI_CHECK(project(key).empty() && world().network.sent().empty());
+	// Model a previously connected service whose owner-authorized reservation already exists.
+	world().db.transaction([&](io::Database& tx) {
+		tx.query("INSERT INTO concordia_registration_reservation(project_key,issuer,owner_id,tenant,host) "
+		         "VALUES($1,'https://id.example.test',$2,'personal','cc.example.test')", {key, admin});
+		tx.query("INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition,is_active) "
+		         "VALUES($1,'fixture_cc','Fixture','fixture-cc','fixture-digest',"
+		         "'{\"connected_host\":\"cc.example.test\",\"operator_tenant\":\"personal\"}'::jsonb,false)", {key});
+	});
+	const auto connected = project(key);
+	LAPILLI_CHECK_EQ(guarded(reserved), std::string("failed: Service connection must use the registration flow"));
+	LAPILLI_CHECK_EQ(register_project(reserved), std::string("failed: Service connection must use the registration flow"));
+	LAPILLI_CHECK(project(key) == connected && world().network.sent().empty());
+	connect_pin = pin;
+	const auto rotated = run({"rotate-project-secret", "--project", key, "--service", "ops", "--env-prefix", "OPS"});
+	connect_pin.reset();
+	LAPILLI_CHECK_EQ(rotated, std::string("Project credentials saved to Excubitor Vault and Cernere DB"));
+	const auto after_rotation = project(key);
+	LAPILLI_CHECK(after_rotation.at(0) == connected.at(0) && after_rotation.at(1) != connected.at(1));
+	LAPILLI_CHECK(after_rotation.at(2) == connected.at(2) && after_rotation.at(4) == connected.at(4));
+	const Json ordinary{{"project", {{"key", "ordinary-pinned-site"}, {"name", "Fixture"}}}};
+	LAPILLI_CHECK_EQ(guarded(ordinary), std::string("Project credentials saved to Excubitor Vault and Cernere DB"));
 }
 
 LAPILLI_TEST("grant-data-sharing は、相手ごとの許可だけを足すか置き換える") {

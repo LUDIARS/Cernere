@@ -14,7 +14,11 @@ namespace cr::test {
 static const RequireEnv needed{"CR_TEST_DATABASE_URL", "CR_TEST_REDIS_URL", "CR_MIGRATIONS_DIR"};
 
 World& world() {
-	static World made([](World& w) { w.config.connect_domain = "example.test"; w.config.oidc_issuer = frontend; });
+	static World made([](World& w) {
+		w.config.connect_domain = "example.test";
+		w.config.oidc_issuer = frontend;
+		w.config.connect_owner = app::Config::ConnectOwner{frontend, admin, "personal", "cc.example.test"};
+	});
 	return made;
 }
 
@@ -27,25 +31,25 @@ const std::string key = app::connect::project_key(*app::connect::find_kind("conc
 
 Json payload(const std::string& at = host, const std::string& client_id = {}) { return Json{{"service", "concordia"}, {"host", at}, {"codeChallenge", challenge}, {"clientId", client_id}}; }
 // 合成の本人確認記録を使う。WebAuthn の検証自体は live_http と core_webauthn で行う。
-std::string fixture_access(std::int64_t lifetime = 900) {
+std::string fixture_access(std::int64_t lifetime = 900, const std::string& person = admin) {
 	auto& w = world();
 	const auto now = core::now_ms() / 1000;
-	auto claims = app::verify_user_token(w.db, w.config, w.token_for(admin), now);
+	auto claims = app::verify_user_token(w.db, w.config, w.token_for(person), now);
 	claims["authentication"] = Json{{"authTime", now - 10}, {"authTimeMs", (now - 10) * 1000},
 	                                {"revision", claims.at("mfaRevision")}, {"amr", Json::array({"pop", "mfa"})}};
 	return core::jwt::sign_hs256(claims, w.config.jwt_secret, now, lifetime);
 }
 
-std::string code_for(const std::string& action, const Json& asked, const std::string& proof = {}, std::int64_t lifetime = 900) {
+std::string code_for(const std::string& action, const Json& asked, const std::string& proof = {}, std::int64_t lifetime = 900, const std::string& person = admin) {
 	auto& w = world();
-	const auto id = "session-" + admin;
-	w.sessions->put_session(id, admin, core::now_ms() + 600'000, fixture_access(lifetime));
+	const auto id = "session-" + person;
+	w.sessions->put_session(id, person, core::now_ms() + 600'000, fixture_access(lifetime, person));
 	app::UserFullState state;
-	state.user_id = admin;
+	state.user_id = person;
 	state.session_id = id;
 	w.sessions->set_user_state(state);
-	const auto evidence = proof.empty() ? "" : app::issue_action_proof(w.redis, {admin, "ws:" + id, "service_connect." + action, proof}).at("proof").get<std::string>();
-	return w.dispatcher->dispatch(admin, id, "service_connect", action, asked, evidence).at("code").get<std::string>();
+	const auto evidence = proof.empty() ? "" : app::issue_action_proof(w.redis, {person, "ws:" + id, "service_connect." + action, proof}).at("proof").get<std::string>();
+	return w.dispatcher->dispatch(person, id, "service_connect", action, asked, evidence).at("code").get<std::string>();
 }
 
 Reply redeem(const std::string& code, const std::string& with = verifier, const std::string& at = host) {
@@ -99,6 +103,7 @@ std::string registrations() { return *world().db.query("SELECT count(*) FROM man
 void start_over() {
 	world().db.query("DELETE FROM project_definition_history WHERE project_key LIKE 'concordia-%'");
 	world().db.query("DELETE FROM managed_projects WHERE key LIKE 'concordia-%'");
+	world().db.query("DELETE FROM concordia_registration_reservation");
 }
 /** つないで、鍵とログインの番号を受け取る。 */
 Json connected() {
@@ -229,8 +234,13 @@ LAPILLI_TEST("service connect: connecting again replaces the key, needs the pass
 	LAPILLI_CHECK_EQ(registrations(), std::string("1"));
 	// 同じ鍵の名前を、別の使い方で先に登録していれば、奪わない。
 	start_over();
-	w.command(admin, "managed_project", "register", Json{{"project", {{"key", key}, {"name", "Something else"}}}});
-	LAPILLI_CHECK(refusal([&] { w.command(admin, "service_connect", "link", payload()); }).starts_with("409"));
+	const Json generic{{"project", {{"key", key}, {"name", "Something else"}}}};
+	LAPILLI_CHECK(refusal([&] { w.command(admin, "managed_project", "register", generic); }).starts_with("403"));
+	const auto pin = w.config.connect_owner;
+	w.config.connect_owner.reset();
+	LAPILLI_CHECK(refusal([&] { w.command(admin, "managed_project", "register", generic); }).starts_with("403"));
+	w.config.connect_owner = pin;
+	LAPILLI_CHECK(registrations() == "0");
 	LAPILLI_CHECK(refusal([&] { w.command(admin, "service_connect", "relink", payload(), host); }).starts_with("409"));
 }
 
@@ -259,7 +269,10 @@ LAPILLI_TEST("operator session: it ends as soon as the person, the registration 
 	w.command(admin, "managed_project", "register", Json{{"project", {{"key", "concordia-other"}, {"name", "Other"}}}});
 	LAPILLI_CHECK(refusal([&] { as_service("login", Json{{"code", given.at("loginCode")}, {"codeVerifier", verifier}}, "concordia-other"); }).starts_with("401"));
 	token = operator_token();
-	w.command(admin, "managed_project", "register", Json{{"project", {{"key", "concordia-other"}, {"name", "Other"}}}, {"connected_host", "other.example.test"}});
+	LAPILLI_CHECK(refusal([&] {
+		w.command(admin, "managed_project", "register", Json{{"project", {{"key", "concordia-other"}, {"name", "Other"}}}, {"connected_host", "other.example.test"}});
+	}).starts_with("403"));
+	w.command(admin, "managed_project", "register", Json{{"project", {{"key", "concordia-other"}, {"name", "Other"}}}});
 	LAPILLI_CHECK(refusal([&] { as_service("verify", Json{{"operatorToken", token}}, "concordia-other"); }).starts_with("401"));
 	// 手で登録したサービスは、自分でつながったことにできない。
 	w.db.query("UPDATE managed_projects SET schema_definition = schema_definition - 'connected_host' WHERE key = 'concordia-other'");
@@ -281,7 +294,7 @@ LAPILLI_TEST("service connect screen: who sees it, what it shows, and where it s
 		socket.connect({asio::ip::make_address("127.0.0.1"), port});
 		http::request<http::string_body> sent{verb, target, 11};
 		sent.set(http::field::host, "id.example.test");
-		if (!person.empty()) sent.set(http::field::authorization, "Bearer " + (person == admin ? fixture_access() : w.token_for(person)));
+		if (!person.empty()) sent.set(http::field::authorization, "Bearer " + fixture_access(900, person));
 		sent.set(http::field::content_type, "application/x-www-form-urlencoded");
 		sent.body() = form;
 		if (verb == http::verb::post) sent.prepare_payload();
@@ -298,6 +311,8 @@ LAPILLI_TEST("service connect screen: who sees it, what it shows, and where it s
 	LAPILLI_CHECK_EQ(ask(http::verb::post, "/screen/connect" + at(host)).result_int(), 401u);
 	const auto general = ask(http::verb::post, "/screen/connect" + at(host), alice, "do=link");
 	LAPILLI_CHECK(general.result_int() == 403 && general.body().contains("管理者だけが使えます。") && !general.body().contains("value=\"link\""));
+	const auto another_admin = ask(http::verb::post, "/screen/connect" + at(host), fixture_admin(), "do=link");
+	LAPILLI_CHECK(another_admin.result_int() == 403 && !another_admin.body().contains("scc_") && registrations() == "0");
 	for (const auto& broken : {at("cc.evil.test"), at("id.example.test"), std::string("?service=other&host=") + host, "?service=concordia&host=" + host + "&state=short&code_challenge=" + challenge, at(host).substr(0, at(host).size() - 1)}) {
 		const auto answer = ask(http::verb::post, "/screen/connect" + broken, admin, "do=deny");
 		LAPILLI_CHECK(answer.result_int() == 400 && !answer.body().contains("\"go\""));
@@ -540,6 +555,105 @@ LAPILLI_TEST("operator atomic: expiry while a relink waits for the registration 
 		std::this_thread::sleep_for(std::chrono::seconds(2));
 	});
 	LAPILLI_CHECK(pending.get().status == 401 && generation() == "0" && sign_in(service) == 200);
+}
+
+LAPILLI_TEST("service connect owner pin: only the chosen active administrator can create and replay cannot rotate") {
+	auto& w = world();
+	start_over();
+	const auto pin = *w.config.connect_owner;
+	const auto other = fixture_admin();
+	LAPILLI_CHECK(refusal([&] { code_for("link", payload(), {}, 900, other); }).starts_with("403"));
+	LAPILLI_CHECK(refusal([&] { code_for("link", payload("other.example.test")); }).starts_with("403"));
+	w.config.connect_owner.reset();
+	LAPILLI_CHECK(refusal([&] { code_for("link", payload()); }).starts_with("403"));
+	w.config.connect_owner = pin;
+
+	// Credentials issued under an earlier isolated policy cannot compete after a policy change.
+	w.config.connect_owner->user = other;
+	const auto obsolete = code_for("link", payload(), {}, 900, other);
+	w.config.connect_owner = pin;
+	const auto current = code_for("link", payload());
+	std::barrier gate(2);
+	auto denied = std::async(std::launch::async, [&] { gate.arrive_and_wait(); return redeem(obsolete); });
+	gate.arrive_and_wait();
+	const auto approved = redeem(current);
+	const auto rejected = denied.get();
+	LAPILLI_CHECK(rejected.status == 403 && !rejected.body.contains("clientSecret") && !rejected.body.contains("loginCode"));
+	LAPILLI_CHECK(approved.status == 200 && registrations() == "1" && generation() == "0");
+	LAPILLI_CHECK(redeem(current).status == 401 && redeem(obsolete).status == 401 && generation() == "0");
+	LAPILLI_CHECK(sign_in(approved.body) == 200);
+	LAPILLI_CHECK(refusal([&] { code_for("relink", payload(), host, 900, other); }).starts_with("403"));
+	// A service operator retains the existing identity-only login when it has the service credential and is eligible.
+	const auto client = approved.body.at("clientId").get<std::string>();
+	const auto normal = as_service("login", Json{{"code", code_for("login", payload(host, client), {}, 900, other)}, {"codeVerifier", verifier}});
+	LAPILLI_CHECK(normal.at("session").at("userId") == other && normal.at("session").at("scope") == "operator:identity");
+}
+
+LAPILLI_TEST("service connect owner pin: old numbers and existing mismatched registrations cannot change credentials") {
+	auto& w = world();
+	start_over();
+	const auto late = code_for("link", payload());
+	const auto redis_key = "service-connect:" + lapilli::crypto::sha256_hex(late);
+	auto legacy = Json::parse(*w.redis.get(redis_key));
+	legacy.erase("registrationOwner"); // Isolated fixture for an already-issued 486fe0f number.
+	w.redis.set_ex(redis_key, legacy.dump(), 60);
+	LAPILLI_CHECK(redeem(late).status == 401 && registrations() == "0");
+
+	const auto service = connected();
+	const auto expected = generation();
+	const auto pending = code_for("relink", payload(), host);
+	w.db.query("UPDATE managed_projects SET schema_definition=schema_definition-'operator_tenant' WHERE key=$1", {key});
+	LAPILLI_CHECK(redeem(pending).status == 403 && generation() == expected && sign_in(service) == 200);
+	LAPILLI_CHECK(refusal([&] { code_for("relink", payload(), host); }).starts_with("403"));
+	const auto definition = Json{{"key", key}, {"connected_host", host}, {"operator_tenant", "personal"}};
+	LAPILLI_CHECK(refusal([&] { w.command(admin, "managed_project", "update_schema", definition, key); }).starts_with("403"));
+}
+
+LAPILLI_TEST("service connect owner pin: an unread relink response cannot rotate a second time") {
+	auto& w = world();
+	const auto previous = connected();
+	const auto code = code_for("relink", payload(), host);
+	{
+		asio::io_context io;
+		tcp::socket socket(io);
+		socket.connect({asio::ip::make_address("127.0.0.1"), w.port});
+		http::request<http::string_body> request{http::verb::post, "/api/auth/service-connect/redeem", 11};
+		request.set(http::field::host, "127.0.0.1");
+		request.set(http::field::content_type, "application/json");
+		request.body() = Json{{"code", code}, {"codeVerifier", verifier}, {"host", host}}.dump();
+		request.prepare_payload();
+		w.redis.command({"DEL", "ratelimit:service-connect:127.0.0.1"});
+		http::write(socket, request);
+		// Observe only the committed database generation. The client never reads the response.
+		for (int attempt = 0; attempt < 300 && generation() == "0"; ++attempt)
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	LAPILLI_CHECK(generation() == "1" && sign_in(previous) == 401);
+	LAPILLI_CHECK(redeem(code).status == 401 && generation() == "1");
+	const auto recovery = redeem(code_for("relink", payload(), host));
+	LAPILLI_CHECK(recovery.status == 200 && generation() == "2" && sign_in(recovery.body) == 200);
+}
+
+LAPILLI_TEST("service connect owner pin: an organization tenant needs current membership and a matching issuer") {
+	auto& w = world();
+	start_over();
+	const auto pin = *w.config.connect_owner;
+	const auto org = w.command(admin, "organization", "create", Json{{"name", "Fixture"}, {"slug", app::random_uuid()}}).at("id").get<std::string>();
+	w.config.connect_owner->tenant = app::random_uuid();
+	LAPILLI_CHECK(refusal([&] { code_for("link", payload()); }).starts_with("401") && registrations() == "0");
+	w.config.connect_owner->tenant = org;
+	const auto stale = code_for("link", payload());
+	w.config.oidc_issuer = "https://different.example.test";
+	LAPILLI_CHECK(redeem(stale).status == 403 && registrations() == "0");
+	w.config.oidc_issuer = pin.issuer;
+	const auto service = redeem(code_for("link", payload()));
+	w.config.connect_owner = pin;
+	LAPILLI_CHECK(service.status == 200);
+	OperatorSocket socket(service.body);
+	const auto login = socket.ask("login", Json{{"code", service.body.at("loginCode")}, {"codeVerifier", verifier}});
+	const auto facts = login.at("session");
+	LAPILLI_CHECK(facts.at("tenantKind") == "organization" && facts.at("tenantId") == org && facts.at("membershipRole") == "owner");
+	LAPILLI_CHECK(facts.at("issuer") == pin.issuer && facts.at("userId") == pin.user && facts.at("scope") == "operator:identity");
 }
 
 LAPILLI_TEST("service connect: without a domain it is off") {

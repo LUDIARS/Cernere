@@ -87,6 +87,9 @@ struct Config {
 	std::string public_url = "http://localhost:8080";
 	/** ログインのときに自動でつなぐサービスの親ドメイン (CERNERE_CONNECT_DOMAIN。既定は FRONTEND_URL の 1 つ上)。空なら、つながない。 */
 	std::string connect_domain;
+	// The operator approves one issuer, existing person, tenant and Concordia hostname.
+	struct ConnectOwner { std::string issuer, user, tenant, host; };
+	std::optional<ConnectOwner> connect_owner;
 	/** OIDC の iss と discovery の基準 (既定は public_url)。 */
 	std::string oidc_issuer = "http://localhost:8080";
 	/** CERNERE_OIDC_* の鍵。秘密鍵が無ければ DB の鍵を使う (app/oidc_keys)。 */
@@ -120,6 +123,7 @@ struct Config {
 
 /** 環境変数から読む。足りない・不正なら core::ConfigError (起動を拒否する)。 */
 Config load_config(const core::EnvSource& env);
+Config load_project_registration_config(const core::EnvSource& env);
 
 /** REDIS_DB (redis-db.ts): 未設定・空なら nullopt、0〜15 以外は ConfigError。 */
 std::optional<int> read_redis_db(const core::EnvSource& env);

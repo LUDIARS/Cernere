@@ -20,6 +20,7 @@ struct SchemaChange {
 	bool create = false;         // 登録。無効にした project なら、資格情報を変えずに有効へ戻す
 	bool trusted_operator = false; // サーバの上の運用の道具。管理者として扱い、記録の利用者は空になる
 	DeliverCredentials deliver{};
+	bool service_connect = false; // Only the validated service_connect transaction may set connected_host.
 };
 Json update_schema(io::Database &, io::Redis &, const Config &, const std::string &key, Json payload, const SchemaChange &change = {});
 /** 秘密を作り直す。平文は戻り値と deliver にだけ出す。 */

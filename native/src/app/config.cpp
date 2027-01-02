@@ -121,6 +121,57 @@ bool read_is_development(const core::EnvSource& env) {
 	return e.empty() || e == "development" || e == "dev";
 }
 
+static void read_connect_origins(Config& c, const core::EnvSource& env) {
+	c.listen_port = static_cast<int>(core::env_int(env, "LISTEN_PORT", 8080, 1, 65535));
+	c.frontend_url = core::env_string(env, "FRONTEND_URL", std::string("http://localhost:5173"));
+}
+
+static void load_connect_settings(Config& c, const core::EnvSource& env) {
+	c.public_url = without_trailing_slash(
+	    core::env_string(env, "CERNERE_PUBLIC_URL", "http://localhost:" + std::to_string(c.listen_port)));
+	c.connect_domain = core::env_string(env, "CERNERE_CONNECT_DOMAIN", connect::default_domain(c.frontend_url));
+	if (!c.connect_domain.empty() && (!connect::is_domain(c.connect_domain) || !c.frontend_url.starts_with("https://"))) {
+		throw core::ConfigError("CERNERE_CONNECT_DOMAIN must be a lowercase domain name, and FRONTEND_URL must be https");
+	}
+	c.oidc_issuer = without_trailing_slash(core::env_string(env, "CERNERE_OIDC_ISSUER", c.public_url));
+	if (const auto pin = env("CERNERE_CONNECT_CONCORDIA_PIN")) {
+		lapilli::json::Json fields;
+		try {
+			fields = lapilli::json::parse_strict(*pin, {{1024, 32, 3}});
+		} catch (const lapilli::json::JsonError&) {
+			throw core::ConfigError("Invalid CERNERE_CONNECT_CONCORDIA_PIN");
+		}
+		const auto read = [&](const char* key) {
+			if (!fields.is_object()) return std::string{};
+			const auto value = fields.find(key);
+			return value != fields.end() && value->is_string() ? value->get<std::string>() : std::string{};
+		};
+		const auto issuer = read("issuer"), host = read("host"), user = read("userId");
+		const auto kind = read("tenantKind"), tenant = read("tenantId");
+		const auto origin = lapilli::url::parse(issuer);
+		const auto canonical_uuid = [](const std::string& v) {
+			return is_input_uuid(v) && v != "00000000-0000-0000-0000-000000000000" &&
+			       v != "ffffffff-ffff-ffff-ffff-ffffffffffff" && v == lapilli::text::ascii_lower(v);
+		};
+		const bool tenant_valid = (kind == "personal" && tenant == user) || (kind == "organization" && canonical_uuid(tenant));
+		if (fields.size() != 5 || !canonical_uuid(user) || !tenant_valid ||
+		    !origin || origin->protocol != "https:" || origin->origin() != issuer || issuer != c.oidc_issuer ||
+		    !connect::is_connectable(c, host))
+			throw core::ConfigError("Invalid CERNERE_CONNECT_CONCORDIA_PIN");
+		c.connect_owner = Config::ConnectOwner{issuer, user, kind == "personal" ? "personal" : tenant, host};
+	}
+}
+
+Config load_project_registration_config(const core::EnvSource& env) {
+	Config c;
+	c.is_development = read_is_development(env);
+	if (env("CERNERE_CONNECT_CONCORDIA_PIN")) {
+		read_connect_origins(c, env);
+		load_connect_settings(c, env);
+	}
+	return c;
+}
+
 Config load_config(const core::EnvSource& env) {
 	Config c;
 	const std::string e = app_env(env);
@@ -130,8 +181,7 @@ Config load_config(const core::EnvSource& env) {
 	c.database_url = core::env_string(env, "DATABASE_URL", std::string("postgres://cernere:cernere@localhost:5432/cernere"));
 	c.redis_url = core::env_string(env, "REDIS_URL", std::string("redis://127.0.0.1:6379"));
 	c.redis_db = read_redis_db(env);
-	c.listen_port = static_cast<int>(core::env_int(env, "LISTEN_PORT", 8080, 1, 65535));
-	c.frontend_url = core::env_string(env, "FRONTEND_URL", std::string("http://localhost:5173"));
+	read_connect_origins(c, env);
 	const auto frontend = lapilli::url::parse(c.frontend_url);
 	c.rp_name = core::env_string(env, "WEBAUTHN_RP_NAME", core::env_string(env, "APP_NAME", "Cernere"));
 	c.rp_id = core::env_string(env, "WEBAUTHN_RP_ID", frontend ? frontend->hostname : "localhost");
@@ -202,13 +252,8 @@ Config load_config(const core::EnvSource& env) {
 		c.concordia_bind = Config::ConcordiaBind{*owner, *org, site};
 	}
 	c.secret_key = core::secret_box::load_key(env);
-	c.public_url = without_trailing_slash(
-	    core::env_string(env, "CERNERE_PUBLIC_URL", "http://localhost:" + std::to_string(c.listen_port)));
-	c.connect_domain = core::env_string(env, "CERNERE_CONNECT_DOMAIN", connect::default_domain(c.frontend_url));
-	if (!c.connect_domain.empty() && (!connect::is_domain(c.connect_domain) || !c.frontend_url.starts_with("https://"))) {
-		throw core::ConfigError("CERNERE_CONNECT_DOMAIN must be a lowercase domain name, and FRONTEND_URL must be https");
-	}
-	c.oidc_issuer = without_trailing_slash(core::env_string(env, "CERNERE_OIDC_ISSUER", c.public_url));
+
+	load_connect_settings(c, env);
 	c.oidc_keys = load_oidc_keys(env);
 	c.mcp_dcr_hosts = load_dcr_hosts(env, c);
 	c.github = load_oauth_client(env, "GITHUB", c.github);

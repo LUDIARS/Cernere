@@ -602,7 +602,7 @@ Json issue_project_launch_credential(AuthDeps& d, const std::string& issuer_key,
 			throw AppError(403, "Project \"" + issuer_key + "\" may not issue credentials for \"" + target_key + "\"");
 		}
 		const auto target = tx.query(
-		    "SELECT client_id, is_active, credential_generation FROM managed_projects WHERE key = $1 LIMIT 1", {target_key});
+		    "SELECT client_id, is_active, credential_generation FROM managed_projects WHERE key = $1 FOR UPDATE", {target_key});
 		if (target.empty() || target.at(0, "is_active") != std::optional<std::string>("t")) {
 			throw AppError(404, "Target project not found");
 		}
