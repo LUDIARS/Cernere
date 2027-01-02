@@ -95,7 +95,7 @@ void ProjectWsSession::handle_text(const std::string& text) {
 			return;
 		}
 		ProjectCommandContext ctx{claims_.project_key, server_->deps.db, server_->deps.config, server_->deps.projects,
-		                          server_->deps.redis, server_->deps.external};
+		                          server_->deps.redis, server_->deps.external, &claims_};
 		Json result = server_->deps.project_dispatcher.dispatch(ctx, module, action, payload);
 		Json reply = Json::object();
 		reply["type"] = "module_response";

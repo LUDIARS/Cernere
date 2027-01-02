@@ -84,7 +84,7 @@ const char *const admin_fields[] = {"data_sharing",      "identity_claims", "ser
                                     "profile_access",    "onsite_mfa",      "consent_mode",
                                     "composite_origins", "hub_url",         "service_operations",
                                     "session_operations",
-                                    "connected_host"};
+                                    "connected_host",    "operator_tenant"};
 const Json &get(const Json &j, std::string_view key) {
 	static const Json nil = nullptr;
 	auto it = j.find(std::string(key));
@@ -226,6 +226,10 @@ void check_admin(Json &d, const Json &columns) {
 		auto mode = str(d, "consent_mode");
 		valid(mode == "off" || mode == "warn" || mode == "enforce", "consent_mode");
 	}
+	if (d.contains("operator_tenant")) {
+		const auto tenant = str(d, "operator_tenant");
+		valid(tenant == "personal" || is_uuid(tenant), "operator_tenant");
+	}
 	if (d.contains("connected_host"))
 		valid(connect::is_domain(str(d, "connected_host")), "connected_host");
 	if (d.contains("composite_origins"))
@@ -341,6 +345,8 @@ Json update_schema(io::Database &db, io::Redis &redis, const Config &config, con
 	Json registration;
 	Json ignored = Json::array(), added;
 	valid(payload.is_object(), "(root)");
+	if (by_admin && !change.service_connect && payload.contains("connected_host"))
+		throw AppError(403, "Service connection must use the registration flow");
 	if (!by_admin) {
 		if (cmd::js_truthy(get(payload, "key")) && payload.at("key") != key)
 			throw AppError(400, "project key mismatch");
@@ -363,20 +369,28 @@ Json update_schema(io::Database &db, io::Redis &redis, const Config &config, con
 				str(meta, "description");
 			// Serialize slug allocation with other registrars.
 			tx.query("LOCK TABLE managed_projects IN SHARE ROW EXCLUSIVE MODE");
-			auto previous = tx.query("SELECT is_active FROM managed_projects WHERE key=$1", {key});
+			const auto reserved = tx.query("SELECT cr_concordia_reserved_key($1)", {key});
+			if (!change.service_connect && reserved.rows.at(0).at(0) == "t")
+				throw AppError(403, "Service connection must use the registration flow");
+			const auto initial_schema = change.service_connect
+			    ? pick(payload, {"connected_host", "operator_tenant"}).dump() : "{}";
+			auto previous = tx.query("SELECT is_active, schema_definition ? 'connected_host' AS connected "
+			                         "FROM managed_projects WHERE key=$1 FOR UPDATE", {key});
 			if (!previous.empty()) {
 				if (previous.rows.front()[0] == "t")
 					throw AppError(409, "Project '" + key + "' already exists");
+				if (!change.service_connect && previous.at(0, "connected") == "t")
+					throw AppError(403, "Service connection must use the registration flow");
 				// The definition is replaced as a whole; credentials and stored columns stay as they were.
-				tx.query("UPDATE managed_projects SET is_active=true,description='',schema_definition='{}'::jsonb WHERE key=$1", {key});
+				tx.query("UPDATE managed_projects SET is_active=true,description='',schema_definition=$2::jsonb WHERE key=$1", {key, initial_schema});
 				reactivated = true;
 				registration = Json{{"message", "Project reactivated"}, {"key", key}};
 			} else {
 				auto slug = allocate_slug(tx, key);
 				issued = ProjectCredentials{key, "proj_" + key + "_" + random_uuid().substr(0, 8), random_uuid()};
 				tx.query("INSERT INTO managed_projects(key,storage_slug,name,client_id,client_secret_hash,schema_definition) "
-				         "VALUES($1,$2,$3,$4,$5,'{}'::jsonb)",
-				         {key, slug, str(meta, "name"), issued->client_id, core::bcrypt::hash(issued->client_secret, 12)});
+				         "VALUES($1,$2,$3,$4,$5,$6::jsonb)",
+				         {key, slug, str(meta, "name"), issued->client_id, core::bcrypt::hash(issued->client_secret, 12), initial_schema});
 				registration = Json{{"message", "Project registered"}, {"key", key},
 				                    {"name", str(meta, "name")},       {"clientId", issued->client_id},
 				                    {"clientSecret", issued->client_secret}, {"tableCreated", false}};

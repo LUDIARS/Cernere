@@ -28,6 +28,7 @@ struct CommandContext {
 	const Config& config;
 	ProjectRegistry* projects; // /ws/project の接続状態 (managed_project.list)。無ければ接続 0 として扱う
 	const SessionRegistry* presence = nullptr;
+	const Json* verified_claims = nullptr; // HTTP の検証済み本人情報。要求本文からは受けない。
 };
 
 using CommandHandler = std::function<Json(CommandContext& ctx, const Json& payload)>;
@@ -57,6 +58,7 @@ public:
 		const std::string& module;
 		const std::string& action;
 		const Json& payload;
+		const Json* verified_claims = nullptr;
 	};
 	/** dispatch と同じ確かめ (回数の上限・許可待ち・操作の証明)。通らなければ、監査に残して AppError。 */
 	void authorize(const HttpCall& call, const std::string& proof);

@@ -163,3 +163,32 @@ LAPILLI_TEST("config: mail and AWS settings left over from the Node version are 
 	});
 	LAPILLI_CHECK_EQ(config.jwt_secret, std::string("fixture"));
 }
+
+LAPILLI_TEST("config: Concordia registration requires a complete canonical owner and target pin") {
+	const std::string pin = R"({"issuer":"https://id.example.test","host":"cc.example.test","userId":"aaaaaaaa-0000-4000-8000-000000000001","tenantKind":"personal","tenantId":"aaaaaaaa-0000-4000-8000-000000000001"})";
+	std::map<std::string, std::string> env{{"JWT_SECRET","fixture"}, {"FRONTEND_URL","https://id.example.test"},
+	                                       {"CERNERE_OIDC_ISSUER","https://id.example.test"}};
+	LAPILLI_CHECK(!app::load_config(env_of(env)).connect_owner);
+	env["CERNERE_CONNECT_CONCORDIA_PIN"] = pin;
+	const auto installed = app::load_config(env_of(env)).connect_owner;
+	LAPILLI_CHECK(installed && installed->tenant == "personal" && installed->host == "cc.example.test");
+	for (const auto& [find, replace] : {std::pair{"cc.example.test", "cc.other.test"}, {"id.example.test", "bad.example.test"},
+	                                  {"personal", "default"}, {"000000000001", "000000000002"}}) {
+		auto malformed = pin;
+		malformed.replace(malformed.find(find), std::string_view(find).size(), replace);
+		env["CERNERE_CONNECT_CONCORDIA_PIN"] = malformed;
+		LAPILLI_CHECK_THROWS_AS(app::load_config(env_of(env)), core::ConfigError);
+	}
+	const std::string nil = "00000000-0000-0000-0000-000000000000";
+	const std::string max = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+	for (const auto& id : {nil, max}) {
+		auto fields = lapilli::json::parse(pin);
+		fields["userId"] = id;
+		fields["tenantId"] = id;
+		env["CERNERE_CONNECT_CONCORDIA_PIN"] = fields.dump();
+		LAPILLI_CHECK_THROWS_AS(app::load_config(env_of(env)), core::ConfigError);
+	}
+	env["CERNERE_CONNECT_CONCORDIA_PIN"] = pin.substr(0, pin.size() - 1) + R"(,"host":"cc.example.test"})";
+	LAPILLI_CHECK_THROWS_AS(app::load_config(env_of(env)), core::ConfigError);
+	LAPILLI_CHECK_THROWS_AS(app::load_project_registration_config(env_of(env)), core::ConfigError);
+}
